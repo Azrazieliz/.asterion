@@ -174,11 +174,15 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
     }
     check_last_sample(receipt, request, step)?;
     let base=&receipt["refinementBase"];
+    let mut fresh=std::collections::BTreeSet::new();
     if !base.is_null(){
         let mut fields=vec!["schema","requestSha256","checkpointSha256","signerSha256","parameters"];
         if let Some(growth)=base.get("capacityMigration"){
-            if growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
+            if growth["schema"]!=super::architecture_growth::RECORD&&growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
             match growth["schema"].as_str(){
+                Some(super::architecture_growth::RECORD)=>{
+                    fresh=super::architecture_growth::check_record(growth,request)?;
+                },
                 Some("asterion.writing-window-growth/1") if request["profile"]=="E07"=>{
                     exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;
                     let from:[u64;2]=serde_json::from_value(growth["previous"].clone())?;
@@ -246,7 +250,14 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
                     operative::field(prior,"tensorSha256")?.parse::<Digest>()?==Digest::default(){
                     return Err("E_INTEGRITY: missing restart provenance".into())
                 }
-            }else if prior.get("priorUpdates").is_some()||prior["step"]==0{
+            }else if fresh.contains(name){
+                exact(prior,&["origin","step","acquisition","tensorSha256"])?;
+                if prior["origin"]!="initialized-component/1"||prior["step"]!=0||
+                    prior["acquisition"]!=json!({"updates":0,"evidence":[],"objectives":[]})||
+                    operative::field(prior,"tensorSha256")?.parse::<Digest>()?==Digest::default(){
+                    return Err("E_INTEGRITY: fresh component cannot inherit fabricated learning history".into())
+                }
+            }else if prior.get("origin").is_some()||prior.get("priorUpdates").is_some()||prior["step"]==0{
                 return Err("E_INTEGRITY: unmarked optimizer restart".into())
             }
         }

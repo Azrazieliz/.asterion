@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 #[path="native_independent_audio.rs"]mod audio;
 #[path="native_independent_writing.rs"]mod writing;
+#[path="native_independent_structure.rs"]mod structure;
 
 fn number(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite independent measurement scalar".into())}
 fn positive(value:&Value)->Result<f64>{let v=number(value)?;if v<=0.{return Err("E_RANGE: positive measurement scale".into());}Ok(v)}
@@ -32,10 +33,16 @@ fn flatten(value:&Value,out:&mut Vec<f64>,maximum:usize,depth:u32,b:&mut Budget<
     Ok(())
 }
 fn values(value:&Value,maximum:usize,b:&mut Budget<'_>)->Result<Vec<f64>>{let mut result=Vec::new();flatten(value,&mut result,maximum,0,b)?;Ok(result)}
-#[derive(Debug)]struct Measurement{loss:f64,count:usize,detail:Value}
+#[derive(Debug)]struct Measurement{loss:f64,count:usize,detail:Value,interval:Option<[f64;2]>}
 fn measured(loss:f64,count:usize,detail:Value)->Result<Option<Measurement>>{
     if !loss.is_finite()||loss<0.{return Err("E_NUMERIC: independent loss overflow".into());}
-    Ok(if count==0{None}else{Some(Measurement{loss,count,detail})})
+    Ok(if count==0{None}else{Some(Measurement{loss,count,detail,interval:None})})
+}
+fn measured_interval(lower:f64,upper:f64,count:usize,detail:Value)->Result<Option<Measurement>>{
+    if !lower.is_finite()||!upper.is_finite()||lower<0.||upper<lower{
+        return Err("E_NUMERIC: independent measurement uncertainty interval".into())
+    }
+    Ok(if count==0{None}else{Some(Measurement{loss:upper,count,detail,interval:Some([lower,upper])})})
 }
 fn numeric(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let maximum=count(&spec["maximumElements"])?;let a=values(actual,maximum,b)?;let t=values(truth,maximum,b)?;
@@ -572,6 +579,8 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         "stem-additivity"=>audio::stem_sum(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
         "selective-text-edits"=>writing::selected_text(actual,truth,spec,b),
         "writing-commitments"=>writing::commitments(actual,truth,spec,b),
+        "kinematic-constraints"=>structure::kinematics(side,actual,truth,spec,b),
+        "musical-motif-structure"=>structure::motifs(side,actual,truth,spec,b),
         "owner-review"=>owner_review::measure(actual,truth,spec,b),
         "process-observation"=>process_observation(actual,truth,spec,b),
         _=>Err("E_UNSUPPORTED: independent measurement algorithm".into()),
@@ -593,14 +602,28 @@ pub fn measure(spec:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
         if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"|"owner-review"|"selective-text-edits"|"writing-commitments"|"process-observation"))&&tolerance!=0.{
             return Err("E_RANGE: required exact observations cannot admit a failed invariant".into());
         }
-        if let Some(value)=candidate{result["verdict"]=json!(if value.loss<=tolerance{"true"}else{"false"});result["loss"]=json!(value.loss);
+        if let Some(value)=candidate{
+            let verdict=match value.interval{
+                Some([_,upper])if upper<=tolerance=>"true",
+                Some([lower,_])if lower>tolerance=>"false",
+                Some(_)=>"unknown",
+                None=>if value.loss<=tolerance{"true"}else{"false"},
+            };
+            result["verdict"]=json!(verdict);result["loss"]=json!(value.loss);
+            if let Some(bounds)=value.interval{result["lossBounds"]=json!(bounds);}
+            if verdict=="unknown"{result["reason"]=json!("observed-uncertainty-crosses-independent-acceptance-boundary");}
             result["samples"]=json!(value.count);result["measurementDetail"]=value.detail;
         }else{result["verdict"]=json!("unknown");result["reason"]=json!("required-actual-observation-missing-or-empty");}
     }else if spec["kind"]=="empirical"{
         let baseline=observation(&request["baseline"],&request["truth"],spec,b)?;
         let(Some(candidate),Some(baseline))=(candidate,baseline)else{return Err("E_UNAVAILABLE: paired independent measurement lacks actual observations".into())};
         let scale=positive(&spec["lossNormalization"])?;
-        result["kind"]=json!("empirical");result["baseline_loss"]=json!((baseline.loss/scale).min(1.));result["candidate_loss"]=json!((candidate.loss/scale).min(1.));
+        let baseline_loss=baseline.interval.map_or(baseline.loss,|bounds|bounds[0]);
+        let candidate_loss=candidate.interval.map_or(candidate.loss,|bounds|bounds[1]);
+        result["kind"]=json!("empirical");result["baseline_loss"]=json!((baseline_loss/scale).min(1.));result["candidate_loss"]=json!((candidate_loss/scale).min(1.));
+        if let Some(bounds)=baseline.interval{result["baselineLossBounds"]=json!(bounds);}
+        if let Some(bounds)=candidate.interval{result["candidateLossBounds"]=json!(bounds);}
+        if baseline.interval.is_some()||candidate.interval.is_some(){result["uncertaintyPolicy"]=json!("candidate-upper-versus-baseline-lower");}
         result["baselineRawLoss"]=json!(baseline.loss);result["candidateRawLoss"]=json!(candidate.loss);
         result["baselineSamples"]=json!(baseline.count);result["candidateSamples"]=json!(candidate.count);
         result["baselineDetail"]=baseline.detail;result["candidateDetail"]=candidate.detail;

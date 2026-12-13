@@ -478,6 +478,10 @@ class OwnedNeutralMaterializer:
                     "policy": descriptor["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[descriptor["operation"]]},*dependencies]}
                 records["mechanisms"][operations[descriptor["operation"]]]["payload"]["mode"] = descriptor.get("mode", "creative")
                 records["mechanisms"][operations[descriptor["operation"]]]["payload"]["inputDefaults"] = descriptor.get("input_defaults", {})
+                if descriptor.get("kind") == "native-neutral-file":
+                    # The host discovery input and this actual full-file
+                    # compiler consume the same authenticated prior laws.
+                    records["mechanisms"][operations[descriptor["operation"]]]["payload"]["cumulativeMechanismDiscovery"] = True
                 if descriptor.get("continuation_protocol") is not None:
                     if descriptor["continuation_protocol"] != "asterion.continuation/1":
                         raise OwnedFault("unsupported_protocol", "Owned production task uses an unknown continuation protocol")

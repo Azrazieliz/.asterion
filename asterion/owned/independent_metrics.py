@@ -17,7 +17,7 @@ from .resolver_native import const, record
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
     "waveform", "spectral-window", "acoustic-decay", "acoustic-arrivals", "voice-periodicity", "voice-recognition-edits",
     "stem-additivity", "assertions", "owner-review", "selective-text-edits", "writing-commitments", "process-observation",
-    "d25-intervention-lattice"})
+    "d25-intervention-lattice", "kinematic-constraints", "musical-motif-structure"})
 
 
 def fail(message, **details):
@@ -108,6 +108,28 @@ def validate(specification):
     if measure=="writing-commitments" and not all(isinstance(spec.get(key),str) and 0<len(spec[key])<=1024
             for key in ("semanticObserverNamespace","semanticObserverRevision","semanticObserverMechanism")):
         fail("Independent Writing commitments need the exact owner, revision and mechanism of a separate observer")
+    if measure in {"kinematic-constraints", "musical-motif-structure"}:
+        if not all(isinstance(spec.get(key), str) and 0 < len(spec[key]) <= 1024
+                   for key in ("observerNamespace", "observerRevision", "observerMechanism")):
+            fail("Structural measurements require a separately pinned observer of actual completed artifacts")
+        actual = spec["actual"]
+        if not actual.startswith(("/conventional/", "/native_state/steps/", "/independentVisual/")):
+            fail("Structural measurements require independently decoded or actually executed observations")
+        if actual.startswith("/native_state/steps/") and (len(actual.split("/")) < 6 or actual.split("/")[4] != "result"):
+            fail("An observed structure cannot select a producer request or desired construction")
+        binding = spec.get("artifactSha256Pointer")
+        pointer(binding)
+        if (not binding or not binding.startswith(("/conventional/", "/native_state/steps/", "/independentVisual/"))
+                or not binding.endswith("/sha256")):
+            fail("A structural observation must bind to the actual decoded or retained artifact digest")
+        if binding.startswith("/native_state/steps/") and (len(binding.split("/")) < 6 or binding.split("/")[4] != "result"):
+            fail("Artifact binding cannot select a producer request or desired construction")
+        if spec.get("aggregation") not in {"mean", "maximum"}:
+            fail("Structural aggregation is independently frozen before output observation")
+        quantities = ({"distance", "speed", "joint-angle", "proportion", "relative-displacement", "signed-plane-distance"}
+                      if measure == "kinematic-constraints" else {"pitch-contour", "onset-rhythm", "duration-rhythm"})
+        if spec.get("quantity") not in quantities:
+            fail("Each structural instrument measures one explicit spatial or musical dimension")
     if measure == "protected-rgba":
         if spec.get("sampleFormat", "rgba8") not in ("rgba8", "rgba16", "rgba16-expanded"):
             fail("Protected pixels require a frozen exact integer RGBA sample domain")

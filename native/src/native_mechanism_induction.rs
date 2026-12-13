@@ -12,6 +12,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_composition.rs"]mod composition;
 #[path="native_mechanism_row_laws.rs"]mod row_laws;
 #[path="native_mechanism_affine.rs"]mod affine;
+#[path="native_mechanism_reuse.rs"]mod reuse;
 
 const MAX_SAMPLES:usize=256;
 const MAX_FIELDS:usize=48;
@@ -451,6 +452,9 @@ fn switch_laws(ins:&[Field<'_>],samples:&[Sample<'_>],target:&[f64],base:&[(Valu
     Ok((result,searched))
 }
 fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
+    numeric_law_with_basis(out,ins,samples,&[],budget)
+}
+fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],reused:&[MeasuredNumeric],budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
     if let Some(actual)=affine::hypothesis(out,ins,samples,budget)?{return Ok(actual);}
     let target=samples.iter().map(|s|numeric(typed(s.output,out)?)).collect::<Result<Vec<_>>>()?;
     let varying=target.iter().zip(samples).filter(|(_,s)|!s.selection).map(|(v,_)|*v).collect::<Vec<_>>();
@@ -471,6 +475,10 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
         let values=samples.iter().map(|s|numeric(typed(s.input,field)?)).collect::<Result<Vec<_>>>()?;
         Ok(MeasuredNumeric{expr:input(field.path),values,unit:field.unit.clone()})
     }).collect::<Result<Vec<_>>>()?;
+    // A prior discovered term becomes a typed input to the same numerical
+    // composition search. New discoveries can therefore depend on whole
+    // previous mechanisms rather than restarting from scalar primitives.
+    measured.extend(reused.iter().cloned());
     // Collection statistics are measured features, not a domain-specific
     // output guess. Search over them jointly with direct native ports.
     let (aggregate_terms,aggregate_report)=composition::aggregates(ins,samples,budget)?;
@@ -1531,6 +1539,9 @@ pub(crate) fn expanded_induced_body(program:&Value,budget:&mut Budget<'_>)->Resu
     }
     Ok(body)
 }
+pub(crate) fn reused_source_lineage(source:&Value,budget:&mut Budget<'_>)->Result<(BTreeSet<String>,BTreeSet<String>)>{
+    reuse::lineage(source,budget)
+}
 fn selected_alternative(body:&Value,witness:&Value,out:&Field<'_>)->bool{
     witness["path"]==out.path&&witness["alternatives"].as_array().is_some_and(|rows|rows.iter().any(|row|
         if out.kind=="number"{row["body"]==*body}else{row==body}))
@@ -1628,6 +1639,11 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     // Detect observational aliasing before fitting: identical measured input
     // fields but incompatible outcomes require an additional explanatory
     // variable rather than a fictitious deterministic mechanism.
+    let representation_deficiency=reuse::deficiency(&ins,&outs,&samples,budget)?;
+    let fit_conflicts=representation_deficiency["conflicts"].as_array().is_some_and(|rows|!rows.is_empty());
+    if fit_conflicts&&action!="advance"{
+        return Err("E_UNIDENTIFIED: declared inputs alias conflicting measured outcomes; advance discovery for grounded missing-variable witnesses".into());
+    }
     let mut projected=BTreeMap::new();
     for s in &samples{
         let x=ins.iter().map(|f|typed(s.input,f)).collect::<Result<Vec<_>>>()?;
@@ -1635,7 +1651,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
         if let Some(old)=projected.insert(key,s.output){
             for f in &outs{
                 let a=typed(old,f)?;let b=typed(s.output,f)?;
-                if !measured_match(f,a,b,2.0,budget)?{
+                if !measured_match(f,a,b,2.0,budget)?&&!fit_conflicts{
                     return Err("E_UNIDENTIFIED: measured input equivalence has conflicting outcomes; additional explanatory variables required".into());
                 }
             }
@@ -1650,11 +1666,17 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
             return Err("E_EVIDENCE: measurement ports differ from operative contract".into());
         }
     }
-    let scope=operative::digest("native-mechanism-search-scope/1",&json!({
+    let(reusable_basis,cumulative_basis)=reuse::acquire(sources,&ins,&samples,&group_split,budget)?;
+    let mut scope_value=json!({
         "mechanism":id,"derivative":derivative,"contract":contract,"inputs":input_fields,"outputs":output_fields,
         "roots":roots,"measurementSourceRoots":measurement_sources,"measurementBindings":measurement_bindings,
-        "partitions":group_split,"lineageComponents":lineage_components,"observationOrder":samples.iter().map(|s|json!([s.root,s.id,s.selection])).collect::<Vec<_>>()
-    }))?;
+        "partitions":group_split,"lineageComponents":lineage_components,
+        "observationOrder":samples.iter().map(|s|json!([s.root,s.id,s.selection])).collect::<Vec<_>>()
+    });
+    // Historical searches with no reusable primitives keep their exact
+    // scope digest. A changed cumulative basis requires an explicit rebase.
+    if !reusable_basis.is_empty(){scope_value["cumulativeBasis"]=cumulative_basis.clone();}
+    let scope=operative::digest("native-mechanism-search-scope/1",&scope_value)?;
     let mut checkpoint=if prior.is_null(){
         json!({"schema":"asterion.mechanism-search/1","scope":scope,"mechanism":id,"derivative":derivative,
             "sourceRoots":roots,"measurementSourceRoots":measurement_sources,
@@ -1673,6 +1695,12 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     let cursor=completed.len();
     if checkpoint["nextField"]!=cursor||checkpoint["state"]!=if cursor==outs.len(){"ready"}else{"searching"}{
         return Err("E_INTEGRITY: discovery checkpoint cursor".into());
+    }
+    if fit_conflicts{
+        return Ok(json!({"schema":"asterion.mechanism-discovery-result/1","state":"unidentified",
+            "checkpoint":checkpoint,"failure":{"reason":"additional-explanatory-variables-required",
+                "representationDiagnosis":representation_deficiency,"additionalEvidenceOrSearchRequired":true},
+            "independentlyAccepted":false,"canonicalWrite":false}));
     }
     let mut laws=BTreeMap::new();let mut witnesses=Vec::new();let mut variable=false;
     for (out,row) in outs.iter().zip(completed){
@@ -1693,7 +1721,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     if action=="advance"{
         if let Some(out)=outs.get(cursor){
             budget.check()?;
-            let found=if out.kind=="number"{numeric_law(out,&ins,&samples,budget)}else{structural_law(out,&ins,&samples,budget)};
+            let found=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,budget)}else{structural_law(out,&ins,&samples,budget)};
             let (body,witness,changes)=match found{
                 Ok(found)=>found,
                 Err(error)if ["E_UNIDENTIFIED","E_FALSIFIED"].iter().any(|prefix|error.to_string().starts_with(*prefix))=>{
@@ -1722,7 +1750,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     if action=="atomic"{
         for out in &outs{
             budget.check()?;
-            let (body,witness,changes)=if out.kind=="number"{numeric_law(out,&ins,&samples,budget)?}else{structural_law(out,&ins,&samples,budget)?};
+            let (body,witness,changes)=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,budget)?}else{structural_law(out,&ins,&samples,budget)?};
             variable|=changes;laws.insert(out.path.to_owned(),body);witnesses.push(witness);
         }
     }
@@ -1834,6 +1862,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
         "sourceRoots":roots,"measurementSourceRoots":measurement_sources,"measurementBindings":measurement_bindings,
         "sourceWorkPartitions":group_split,"sourceLineageComponents":lineage_components,"measurementScope":{"inputs":input_fields,"outputs":output_fields},"measurements":witnesses,"constructionReplays":replays,
         "searchCheckpointDigest":checkpoint_digest,"searchScope":scope,"expandedBodyDigest":expanded_digest,"abstractions":abstractions,
+        "cumulativeBasis":cumulative_basis,"representationDiagnosis":representation_deficiency,
         "counterfactuals":interventions,"observedControlledContrasts":controlled,"independentlyAccepted":false,"canonicalWrite":false,
         "unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]});
     value_bytes(&result,budget.limits.memory_bytes,0)?;Ok(result)

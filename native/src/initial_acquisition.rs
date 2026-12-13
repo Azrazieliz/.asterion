@@ -36,6 +36,10 @@ mod sequence;
 mod storage;
 #[path = "initial_refinement.rs"]
 mod refinement;
+#[path = "initial_architecture_growth.rs"]
+mod architecture_growth;
+#[path = "initial_architecture_bridge.rs"]
+mod architecture_bridge;
 use crate::owned_training::CheckpointStorage;
 use storage::Grant;
 const REQUEST: usize = 1 << 20;
@@ -43,6 +47,12 @@ const PROGRESS: usize = 2 << 20;
 const MEMORY: u64 = 128 << 20;
 const DOMAIN: &str = "asterion.initial-native-acquisition/1";
 const RECEIPT: &str = "asterion.initial-native-progress/1";
+
+/// Pure source construction. The host signs the resulting proposal through
+/// the same acquisition authority; this confers no qualification or activation.
+pub(crate) fn construct_architecture(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<Value>{
+    architecture_growth::construct(proposal,plan,b)
+}
 
 struct NoParents;
 impl ParameterSource for NoParents {
@@ -104,7 +114,15 @@ fn lineage_roots(value:&Value)->Result<BTreeSet<Digest>>{
 fn inherited_roots(proof:&Value)->Result<BTreeSet<Digest>>{
     let mut out=BTreeSet::new();
     if let Some(rows)=proof["refinementBase"]["parameters"].as_object(){
-        for row in rows.values(){out.extend(lineage_roots(&row["acquisition"]["evidence"])?);}
+        for row in rows.values(){
+            if row["origin"]=="initialized-component/1"{
+                if row["step"]!=0||row["acquisition"]!=json!({"updates":0,"evidence":[],"objectives":[]}){
+                    return Err("E_INTEGRITY: new component cannot carry inherited evidence".into())
+                }
+                continue
+            }
+            out.extend(lineage_roots(&row["acquisition"]["evidence"])?);
+        }
     }Ok(out)
 }
 
@@ -241,8 +259,7 @@ fn check_fields(row: &Value, maximum: u64, b: &mut Budget<'_>) -> Result<()> {
 // The application may narrow this policy in its signed proposal, never widen
 // it. This entry is a bounded component curriculum, not a bulk model import.
 fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
-    let limits = json!({"maximum_nodes":4096,"maximum_parameters":4096,
-        "maximum_tensor_elements":1048576,"maximum_total_elements":4194304});
+    let limits = architecture_growth::limits(request,b);
     let enrollment = json!({"derivatives":[request["profile"]],"architectureLimits":limits,
         "policy":{"maximumStepsPerCall":64,"optimizer":{"kind":"adamw","beta1":0.9,
                     "beta2":0.999,"epsilon":1e-8}}});
@@ -345,9 +362,9 @@ fn measure(
         let n = crate::owned_inference::extent(&crate::owned_inference::integers(
             &descriptor["shape"],
         )?)? as u64;
-        b.reserve(n * 8 + 4096)?;
-        b.charge(n * 8 + 1, c)?;
-        let origin = owned_training::initialize(name, descriptor, seed, b, c)?;
+        let held=if disk.is_some(){4096}else{n.checked_mul(8).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: initializer comparison")?};
+        b.reserve(held)?;
+        let origin = owned_training::initializer_digest(name, descriptor, seed, b, c)?;
         let hash = |tensor: &Tensor| {
             let mut digest = Sha256::new();
             for v in &tensor.values {
@@ -382,7 +399,7 @@ fn measure(
             (digest, signal)
         } else {
             let tensor = tensor_for(&row["tensor"], &Value::Null)?;
-            if tensor.shape != origin.shape {
+            if json!(tensor.shape) != descriptor["shape"] {
                 return Err("E_INTEGRITY: acquired component topology".into());
             }
             let signal = row["second"]["bytes"]["nativeBytes"]
@@ -392,14 +409,14 @@ fn measure(
                 .any(|word| word.iter().any(|x| x.as_u64().is_some_and(|v| v > 0)));
             (hash(&tensor), signal)
         };
-        let changed = digest != hash(&origin);
+        let changed = digest != origin;
         if changed && signal {
             moved.push(name.clone());
             gradient_signal = true;
         }
-        total += n;
+        total=total.checked_add(n).ok_or("E_LIMIT: measured parameter extent")?;
         digests.insert(name.clone(), json!(digest));
-        b.release(n * 8 + 4096);
+        b.release(held);
     }
     output["tensorSha256"] = Value::Object(digests);
     output["movedParameters"] = json!(moved);

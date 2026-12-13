@@ -1224,6 +1224,22 @@ impl NativeSession {
             "nativeLearningOrigin"=>self.learning_origin(&q,&mut b),
             "nativeStereoWindow"=>self.stereo_window(&q,&mut b,&cancel),
             "nativeProductionProbe"=>self.production_probe(&q,&mut b,cancel.clone()),
+            "nativeCompetenceReview"=>{
+                if self.output_only||self.source.reader.authority()!=AuthorityState::Authorized {
+                    return Err("E_PERMISSION: authenticated producer opening required".into());
+                }
+                use sha2::{Digest,Sha256};
+                let mut file=std::fs::File::open(&self.path)?;
+                let before=file.metadata()?;let mut digest=Sha256::new();let mut bytes=0u64;let mut block=[0u8;65536];
+                loop {
+                    b.check()?;let n=file.read(&mut block)?;if n==0{break;}
+                    b.charge(n as u64,n as u64)?;digest.update(&block[..n]);
+                    bytes=bytes.checked_add(n as u64).ok_or("E_LIMIT: producer bytes")?;
+                }
+                if bytes!=before.len()||file.metadata()?.modified()?!=before.modified()? {return Err("E_STALE: producer changed during qualification verification".into());}
+                crate::native_competence::verify_certificate(&q["certificate"],self.source.namespace(),self.source.revision(),
+                    &format!("{:x}",digest.finalize()),&self.trust,&mut b)
+            }
             "nativeCharacterEnvelope"=>self.character_envelope(&q,&mut b,cancel.clone()),
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
             "nativeOriginalCharacter"=>self.original_character(&q,&mut b,cancel.clone()),

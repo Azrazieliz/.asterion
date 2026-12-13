@@ -577,6 +577,18 @@ pub(super) fn compile(
     let profile=em.object("asterion.profile","asterion:profile",json!({
         "content":{"executable.production":[em.id("production")],"executable.mechanisms":evidence,"executable.evolution":[evolution]},
         "operations":em.ops,"data":{"domain":"E05","ownedModelState":"trained_candidate","acquisitionSteps":registry["step"],
+            "soundSequence":{"schema":"asterion.sound-sequence/1",
+                "frames":arch["source"]["soundProfile"]["extent"][0],
+                "prefix":arch["source"]["soundProfile"]["long_form"]["prefixSamples"],
+                "rate":arch["source"]["ownedArchitecture"]["sample_rate"],
+                "channels":arch["source"]["ownedArchitecture"]["input_channels"],
+                "latentChannels":arch["programs"]["audio-flow"]["inputs"]["state"]["shape"][1],
+                "latentFrames":arch["programs"]["audio-flow"]["inputs"]["state"]["shape"][2],
+                "context":arch["source"]["soundProfile"]["context_capacity"].as_u64().ok_or("E_MODEL: Sound context")?
+                    .checked_add(arch["source"]["soundProfile"]["construction"]["nodes"].as_u64().ok_or("E_MODEL: Sound construction")?).ok_or("E_LIMIT: Sound context")?,
+                "width":arch["source"]["ownedArchitecture"]["context_width"],
+                "score":arch["source"]["soundProfile"]["token_capacity"],
+                "form":arch["source"]["soundProfile"]["long_form"]["formTokenCapacity"]},
             "ownedArchitecture":registry["manifest"]["architecture"],
             "initialOwnedAcquisition":{"profile":"E05","modelRevision":registry["modelRevision"],
                 "selectorDigest":registry["selectorDigest"],"tokenizerRevision":token_pin,

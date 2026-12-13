@@ -1,0 +1,217 @@
+//! Construct and independently reconstruct neutral native graph extensions.
+//! This is an algebraic topology proof, never a claim of learned improvement.
+//! Existing weights, port contracts and optimizer identities are unchanged.
+use super::*;
+
+pub(super) const PLAN: &str = "asterion.native-component-expansion-plan/1";
+pub(super) const RECORD: &str = "asterion.native-component-expansion/1";
+
+fn name(value:&Value,key:&str)->Result<String>{
+    let value=operative::field(value,key)?;
+    if value.is_empty()||value.len()>128||!value.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'_'|b'-')){
+        return Err("E_TYPE: bounded native component identity".into())
+    }
+    Ok(value.to_owned())
+}
+fn positive(value:&Value,key:&str)->Result<usize>{
+    usize::try_from(value[key].as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive component extent")?).map_err(Into::into)
+}
+fn digest(value:&Value,b:&mut Budget<'_>)->Result<String>{
+    let length=host::count_json(value,b.limits.memory_bytes,b.cancellation())?;
+    b.charge(length as u64*3,0)?;
+    Ok(format!("{:x}",Sha256::digest(host::encode_json(value,length,b.cancellation())?)))
+}
+fn elements(shape:&Value)->Result<u64>{
+    shape.as_array().ok_or("E_SHAPE: component shape")?.iter().try_fold(1u64,|n,v|
+        n.checked_mul(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: component axis")?).ok_or_else(||"E_LIMIT: component extent".into()))
+}
+
+/// Resource ceilings derive from the already admitted host memory and private
+/// storage capability. These are admission ceilings, not architecture defaults.
+pub(super) fn limits(request:&Value,b:&Budget<'_>)->Value{
+    let metadata=(b.limits.memory_bytes/4096).max(1);
+    let storage=request["authority"]["maximumStorageBytes"].as_u64().unwrap_or(b.limits.memory_bytes);
+    // Graph extent also includes ephemeral activations. The span store accounts
+    // actual masters, moments and transactional writes independently; a graph
+    // declaration is not a reservation of all these arrays simultaneously.
+    let numerical=(storage.max(b.limits.memory_bytes)/4).max(1);
+    json!({"maximum_nodes":metadata,"maximum_parameters":metadata,
+        "maximum_tensor_elements":numerical,"maximum_total_elements":numerical})
+}
+
+/// The returned architecture can be admitted, acquired, lowered and reopened
+/// by the existing paths. Branch parameters are normal owned parameters, not
+/// external models, executable source text or privileged operators.
+pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<Value>{
+    exact(plan,&["schema","components"])?;
+    if plan["schema"]!=PLAN{return Err("E_TYPE: native component expansion plan".into())}
+    let components=plan["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_MODEL: actual component expansions")?;
+    let cost=value_bytes(proposal,b.limits.memory_bytes,0)?.checked_mul(3)
+        .and_then(|n|n.checked_add(components.len()as u64*2048)).ok_or("E_LIMIT: architecture construction metadata")?;
+    if cost>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: architecture construction metadata".into())}
+    b.charge(cost.div_ceil(32),0)?;
+    let parent=digest(&proposal["architecture"],b)?;
+    let mut result=proposal.clone();let mut identities=BTreeSet::new();let mut added=BTreeSet::new();let mut count=0u64;
+    for spec in components{
+        b.branch()?;exact(spec,&["id","graph","edge","width","depth","attentionHeads","causal"])?;
+        let id=name(spec,"id")?;
+        if !identities.insert(id.clone()){return Err("E_CONFLICT: repeated expansion identity".into())}
+        let graph=operative::field(spec,"graph")?.to_owned();let edge=operative::field(spec,"edge")?.to_owned();
+        let width=positive(spec,"width")?;let depth=positive(spec,"depth")?;
+        let heads=usize::try_from(spec["attentionHeads"].as_u64().ok_or("E_SHAPE: attention heads")?)?;
+        let causal=spec["causal"].as_bool().ok_or("E_TYPE: attention causality")?;
+        let original=result["architecture"]["programs"].get(&graph).ok_or("E_MODEL: existing expansion graph required")?.clone();
+        let nodes=original["nodes"].as_array().ok_or("E_MODEL: ordered expansion graph")?;
+        let position=nodes.iter().position(|v|v["id"].as_str()==Some(edge.as_str()));
+        let shape=if let Some(i)=position{nodes[i]["shape"].clone()}else{
+            let input=original["inputs"].get(&edge).ok_or("E_MODEL: expansion edge must already exist")?;
+            if input["dtype"]=="int32"||input["conversion"].is_object(){return Err("E_TYPE: numerical feature edge required".into())}
+            input["shape"].clone()
+        };
+        let dimensions:Vec<usize>=serde_json::from_value(shape.clone())?;
+        if !(2..=3).contains(&dimensions.len())||dimensions.contains(&0)||heads>0&&(dimensions.len()!=3||width%heads!=0){
+            return Err("E_SHAPE: feature branch rank or attention head partition".into())
+        }
+        let channels=*dimensions.last().ok_or("E_SHAPE: feature width")?;
+        let node_bound=depth.checked_mul(if heads==0{5}else{6}).ok_or("E_LIMIT: expansion depth")?;
+        let predicted=value_bytes(&result,b.limits.memory_bytes,0)?.checked_add(node_bound as u64*2048)
+            .ok_or("E_LIMIT: expanded topology metadata")?;
+        if predicted>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: expanded topology metadata".into())}
+        let mut hidden=dimensions.clone();*hidden.last_mut().ok_or("E_SHAPE: branch width")?=width;
+        let mut new_nodes=Vec::new();let mut last=edge.clone();let mut declarations=serde_json::Map::new();
+        for layer in 0..depth{
+            b.branch()?;let prefix=format!("evolution.{id}.{layer}");
+            let norm=format!("parameter/{prefix}.norm");let up=format!("parameter/{prefix}.up");let down=format!("parameter/{prefix}.down");
+            for (key,s,init) in [
+                (norm.clone(),json!([channels]),json!({"kind":"constant","value":1.0})),
+                (up.clone(),json!([width,channels]),json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(channels as f64)})),
+                (down.clone(),json!([channels,width]),json!({"kind":"constant","value":0.0})),
+            ]{
+                if result["architecture"]["parameters"].get(&key).is_some()||!added.insert(key.clone()){
+                    return Err("E_CONFLICT: existing parameter identity cannot be replaced by expansion".into())
+                }
+                count=count.checked_add(elements(&s)?).ok_or("E_LIMIT: expanded parameter count")?;
+                declarations.insert(key,json!({"shape":s,"dtype":"f32le","trainable":true,"initializer":init}));
+            }
+            let normalized=format!("{prefix}.normalized");let lifted=format!("{prefix}.lifted");let nonlinear=format!("{prefix}.nonlinear");
+            let projected=format!("{prefix}.projected");let residual=format!("{prefix}.residual");
+            new_nodes.push(json!({"id":normalized,"op":"rms_norm","inputs":[last,norm],"shape":shape,"attrs":{"epsilon":1e-6}}));
+            new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[normalized,up],"shape":hidden,"attrs":{}}));
+            new_nodes.push(json!({"id":nonlinear,"op":"silu","inputs":[lifted],"shape":hidden,"attrs":{}}));
+            let transformed=if heads>0{
+                let attended=format!("{prefix}.attended");
+                new_nodes.push(json!({"id":attended,"op":"attention","inputs":[nonlinear,nonlinear,nonlinear],"shape":hidden,"attrs":{"heads":heads,"causal":causal}}));
+                attended
+            }else{nonlinear};
+            new_nodes.push(json!({"id":projected,"op":"linear","inputs":[transformed,down],"shape":shape,"attrs":{}}));
+            new_nodes.push(json!({"id":residual,"op":"add","inputs":[last,projected],"shape":shape,"attrs":{}}));
+            last=residual;
+        }
+        // Every old consumer is rebound, including public outputs. Input ports,
+        // tokenization, objective names and canonical parameter keys stay exact.
+        let mut rewritten=Vec::new();let insertion=position.map(|i|i+1).unwrap_or(0);
+        for (i,node) in nodes.iter().enumerate(){
+            if i==insertion{rewritten.extend(new_nodes.iter().cloned());}
+            let mut node=node.clone();
+            if i>=insertion{for input in node["inputs"].as_array_mut().ok_or("E_MODEL: operator edges")?{
+                if input.as_str()==Some(edge.as_str()){*input=json!(last);}
+            }}
+            rewritten.push(node);
+        }
+        if insertion==nodes.len(){rewritten.extend(new_nodes);}
+        let target=&mut result["architecture"]["programs"][&graph];target["nodes"]=json!(rewritten);
+        for output in target["outputs"].as_object_mut().ok_or("E_MODEL: graph outputs")?.values_mut(){
+            if output.as_str()==Some(edge.as_str()){*output=json!(last);}
+        }
+        for (key,descriptor) in &declarations{
+            target["parameters"][key]=json!({"shape":descriptor["shape"],"dtype":"f32le","owned_name":key.strip_prefix("parameter/").unwrap_or(key)});
+        }
+        for (key,descriptor) in declarations{
+            result["architecture"]["parameters"][&key]=descriptor;
+            result["architecture"]["source"]["parameterNames"][&key]=json!(key.strip_prefix("parameter/").unwrap_or(&key));
+        }
+    }
+    // Production graph cuts use stable topological ordinals. Alpha-rename
+    // only after every requested insertion so plan edges still name the
+    // authenticated predecessor, then rewrite every consumer consistently.
+    for graph in result["architecture"]["programs"].as_object_mut().ok_or("E_MODEL: native programs")?.values_mut(){
+        let nodes=graph["nodes"].as_array_mut().ok_or("E_MODEL: native nodes")?;
+        let mut aliases=std::collections::BTreeMap::new();
+        for (i,node) in nodes.iter().enumerate(){
+            let old=operative::field(node,"id")?;
+            if aliases.insert(old.to_owned(),format!("value/{i:08}")).is_some(){return Err("E_CONFLICT: expansion node identity collision".into())}
+        }
+        for node in nodes{
+            b.branch()?;node["id"]=json!(aliases[operative::field(node,"id")?]);
+            for input in node["inputs"].as_array_mut().ok_or("E_MODEL: node inputs")?{
+                if let Some(alias)=input.as_str().and_then(|id|aliases.get(id)){*input=json!(alias);}
+            }
+        }
+        for output in graph["outputs"].as_object_mut().ok_or("E_MODEL: graph outputs")?.values_mut(){
+            if let Some(alias)=output.as_str().and_then(|id|aliases.get(id)){*output=json!(alias);}
+        }
+    }
+    // Grow declaration limits to the actual proposal. Native admission still
+    // compares them with independent resource grants before any computation.
+    let arch=&mut result["architecture"];let mut max_nodes=0u64;let mut max_local=0u64;let mut max_tensor=0u64;let mut max_total=0u64;
+    for graph in arch["programs"].as_object().ok_or("E_MODEL: native programs")?.values(){
+        let mut total=0u64;
+        max_nodes=max_nodes.max(graph["nodes"].as_array().ok_or("E_MODEL: native nodes")?.len()as u64);
+        max_local=max_local.max(graph["parameters"].as_object().ok_or("E_MODEL: native parameters")?.len()as u64);
+        for value in graph["inputs"].as_object().ok_or("E_MODEL: inputs")?.values()
+            .chain(graph["parameters"].as_object().ok_or("E_MODEL: parameters")?.values())
+            .chain(graph["nodes"].as_array().ok_or("E_MODEL: nodes")?.iter()){
+            b.branch()?;let n=elements(&value["shape"])?;max_tensor=max_tensor.max(n);total=total.checked_add(n).ok_or("E_LIMIT: graph storage")?;
+        }max_total=max_total.max(total);
+    }
+    max_local=max_local.max(arch["parameters"].as_object().ok_or("E_MODEL: parameter catalog")?.len()as u64);
+    for (field,n) in [("maximum_nodes",max_nodes),("maximum_parameters",max_local),("maximum_tensor_elements",max_tensor),("maximum_total_elements",max_total)]{
+        arch["limits"][field]=json!(arch["limits"][field].as_u64().unwrap_or(0).max(n));
+    }
+    arch["source"]["nativeEvolution"]=json!({"schema":RECORD,"parentArchitectureSha256":parent,"plan":plan,
+        "newParameters":added,"newLearnedParameters":count,"behaviorAtInitialization":"residual-identity-over-finite-operands","empiricallyQualified":false});
+    Ok(result)
+}
+
+pub(super) fn transition(source:&Value,request:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let before=&source["proposal"]["architecture"];let after=&request["proposal"]["architecture"];
+    let record=&after["source"]["nativeEvolution"];
+    if record==&before["source"]["nativeEvolution"]{return Ok(None)}
+    if record["schema"]!=RECORD{return Err("E_INCOMPATIBLE: unproved architecture transition".into())}
+    let rebuilt=construct(&source["proposal"],&record["plan"],b)?;
+    // A new acquisition has its own independently approved evidence and asset
+    // preparation. Do not copy the predecessor's approval or supervised data
+    // into it. Computational shape/name authority and acquired token meaning
+    // remain exact; normal per-profile admission validates the fresh sources.
+    for key in ["ownedArchitecture","parameterNames","nativeEvolution"]{
+        if rebuilt["architecture"]["source"][key]!=after["source"][key]{
+            return Err("E_INCOMPATIBLE: successor changed retained computational identity".into())
+        }
+    }
+    if before["source"]["ownedAssets"]["tokenizer"]!=after["source"]["ownedAssets"]["tokenizer"]{
+        return Err("E_INCOMPATIBLE: acquired token identities cannot change during exact expansion".into())
+    }
+    let mut rebuilt=rebuilt["architecture"].clone();rebuilt["source"]=after["source"].clone();
+    if rebuilt!=*after{return Err("E_INCOMPATIBLE: successor differs from independently reconstructed neutral expansion".into())}
+    let mut migration=record.clone();migration["qualityEvaluated"]=json!(false);
+    Ok(Some(migration))
+}
+
+pub(super) fn check_record(growth:&Value,request:&Value)->Result<BTreeSet<String>>{
+    exact(growth,&["schema","parentArchitectureSha256","plan","newParameters","newLearnedParameters","behaviorAtInitialization","empiricallyQualified","qualityEvaluated"])?;
+    let mut record=growth.clone();record.as_object_mut().ok_or("E_TYPE: growth record")?.remove("qualityEvaluated");
+    if growth["schema"]!=RECORD||growth["qualityEvaluated"]!=false||growth["empiricallyQualified"]!=false||
+        growth["behaviorAtInitialization"]!="residual-identity-over-finite-operands"||
+        record!=request["proposal"]["architecture"]["source"]["nativeEvolution"]||
+        operative::field(growth,"parentArchitectureSha256")?.parse::<Digest>()?==Digest::default(){
+        return Err("E_INTEGRITY: exact authenticated architecture growth record".into())
+    }
+    let mut names=BTreeSet::new();let mut total=0u64;
+    for value in growth["newParameters"].as_array().filter(|v|!v.is_empty()).ok_or("E_MODEL: expanded parameter set")?{
+        let name=value.as_str().ok_or("E_TYPE: new parameter identity")?;
+        if !names.insert(name.to_owned()){return Err("E_INTEGRITY: duplicate expansion parameter".into())}
+        total=total.checked_add(elements(&request["proposal"]["architecture"]["parameters"][name]["shape"])?).ok_or("E_LIMIT: expanded elements")?;
+    }
+    if growth["newLearnedParameters"]!=total{return Err("E_INTEGRITY: expanded parameter count".into())}
+    Ok(names)
+}

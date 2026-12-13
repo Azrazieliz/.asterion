@@ -18,9 +18,15 @@ fn tensor(v:&Value,rank:usize,max:usize)->Result<(Vec<usize>,Vec<f64>)>{
     }
     Ok((shape,a.iter().map(number).collect::<Result<Vec<_>>>()?))
 }
+fn observation_capacity(b:&Budget<'_>,bytes_per_element:u64)->Result<usize>{
+    let bound=b.limits.memory_bytes/bytes_per_element;
+    if bound==0{return Err("E_RESOURCE_EXHAUSTED: observation scratch".into())}
+    Ok(usize::try_from(bound)?)
+}
 fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mesh=&p["asset"];
-    let rows=array(&mesh["vertices"],65536)?;
+    let maximum=observation_capacity(b,512)?;
+    let rows=array(&mesh["vertices"],maximum)?;
     let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
     let mut vertices=Vec::new();
     for row in rows{
@@ -35,7 +41,8 @@ fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut unique=BTreeSet::new();let mut repeated=0;
     let mut surface=0.;
     let mut used=BTreeSet::new();let mut collapsed=0;let mut worst=0f64;
-    for face in array(&mesh["faces"],131072)?{
+    for face in array(&mesh["faces"],maximum)?{
+        if face.as_array().is_none_or(|v|v.len()!=3){return Err("E_TOPOLOGY: exact triangle indices".into())}
         b.charge(1024,0)?;
         let mut ids=[0;3];
         for i in 0..3{
@@ -66,7 +73,7 @@ fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut unbound=0;let mut defect=0f64;
     for row in weights{
         let mut sum=0f64;let mut influence=Vec::new();
-        for w in array(row,256)?{b.charge(8,0)?;let w=number(w)?;sum+=w;defect=defect.max(-w);influence.push(w);}
+        for w in array(row,maximum/rows.len().max(1))?{b.charge(8,0)?;let w=number(w)?;sum+=w;defect=defect.max(-w);influence.push(w);}
         bones.push(influence);
         if sum<=0.{unbound+=1}
         defect=defect.max((sum-1.).abs());
@@ -87,7 +94,7 @@ fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
 }
 
 fn motion(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let (s,v)=tensor(&p["rawFrames"],5,1<<21)?;
+    let (s,v)=tensor(&p["rawFrames"],5,observation_capacity(b,96)?)?;
     let (frames,h,w)=(s[2],s[3],s[4]);
     if s[1]<3||frames<3||h<8||w<8{return Err("E_SHAPE: need adjacent RGB frames".into())}
     let n=h*w;
@@ -144,9 +151,14 @@ fn motion(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
 // Compare energy envelopes, lag structure and band redistribution separately.
 // Reference samples are planar PCM normalized by the host. Channels stay
 // independent, including phase opposition which a mono mix would erase.
-fn acoustic(p:&Value,target:&Value,voice:bool,b:&mut Budget<'_>)->Result<Value>{
-    let (s,out)=tensor(&p["audio"],3,1<<19)?;
-    let (r,truth)=tensor(target,3,1<<19)?;
+fn acoustic(p:&Value,target:&Value,voice:bool,rate:usize,b:&mut Budget<'_>)->Result<Value>{
+    let reference_rate=match target.get("sampleRate"){
+        Some(value)=>usize::try_from(value.as_u64().filter(|v|*v>0).ok_or("E_TYPE: independent reference clock")?)?,
+        None=>if voice{8000}else{16000},
+    };
+    if reference_rate!=rate{return Err("E_INCOMPATIBLE: independently captured reference and production use different clocks".into())}
+    let (s,out)=tensor(&p["audio"],3,observation_capacity(b,160)?)?;
+    let (r,truth)=tensor(target,3,observation_capacity(b,160)?)?;
     let n=if voice{p["timeline"]["end"].as_u64().ok_or("E_SHAPE: vocal crop")? as usize}else{s[2]};
     if n<128||n>s[2]||r[2]<128||s[1]!=r[1]{return Err("E_SHAPE: audio duration or channel layout".into())}
     let features=|x:&[f64],b:&mut Budget<'_>|->Result<(Vec<f64>,Vec<f64>,Vec<f64>,f64)>{
@@ -181,7 +193,7 @@ fn acoustic(p:&Value,target:&Value,voice:bool,b:&mut Budget<'_>)->Result<Value>{
             let power=z.iter().map(|v|(v-dc).powi(2)).sum::<f64>();
             attack[i]=libm::sqrt(z.windows(2).map(|p|(p[1]-p[0]).powi(2)).sum::<f64>()/power.max(1e-10));
             let mut best=0.35f64;
-            let rate:usize=if voice{8000}else{16000};
+            if rate==0{return Err("E_SHAPE: actual acoustic sample rate required".into())}
             for d in rate/1000..=(rate/65).min(z.len()/2){
                 b.charge(z.len()as u64*16,0)?;
                 let mut xy=0f64;let mut norm=0f64;
@@ -217,7 +229,8 @@ fn acoustic(p:&Value,target:&Value,voice:bool,b:&mut Budget<'_>)->Result<Value>{
 }
 
 fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let nodes=array(&tree["nodes"],1024)?;
+    let maximum=observation_capacity(b,768)?;
+    let nodes=array(&tree["nodes"],maximum)?;
     let mut ids=std::collections::BTreeMap::new();
     for node in nodes{
         let id=node["id"].as_u64().ok_or("E_TREE: node address")?;
@@ -244,7 +257,7 @@ fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     }
     let mut lookup=|path:&Value|->Result<Option<Value>>{
         let mut at=Some(root);
-        for key in array(path,32)?{
+        for key in array(path,usize::try_from(b.limits.depth)?)?{
             let Some(node)=at.and_then(|id|ids.get(&id))else{return Ok(None)};
             at=if let Some(entries)=node["entries"].as_array(){
                 b.charge(entries.len()as u64*256,0)?;
@@ -258,7 +271,7 @@ fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
         Ok(leaf.cloned())
     };
     let mut missing=0;let mut wrong=0;let mut inconsistent=0;
-    for assertion in array(target,32)?{
+    for assertion in array(target,maximum)?{
         let Some(value)=lookup(&assertion["path"])? else{missing+=1;continue};
         if let Some(path)=assertion.get("related"){
             let Some(other)=lookup(path)? else{missing+=1;continue};
@@ -313,8 +326,8 @@ fn entailment(v:&Value,target:&Value)->Result<Value>{
     Ok(json!({"competingLabelsAtOrAboveTruth":stronger,"squaredProbabilityError":error,
         "negativeLogLikelihood":largest-scores[label]+libm::log(sum)}))
 }
-fn localization(v:&Value,target:&Value)->Result<Value>{
-    let (s,masks)=tensor(v,4,65536)?;
+fn localization(v:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let (s,masks)=tensor(v,4,observation_capacity(b,96)?)?;
     let a=[number(&target[0])?,number(&target[1])?,number(&target[2])?,number(&target[3])?];
     if !(0.<=a[0]&&a[0]<a[2]&&a[2]<=1.&&0.<=a[1]&&a[1]<a[3]&&a[3]<=1.){
         return Err("E_FRAME: normalized foreground rectangle".into())
@@ -323,6 +336,7 @@ fn localization(v:&Value,target:&Value)->Result<Value>{
     // best mask with the answer key would reward extra distractors.
     let mut union=vec![0f64;s[2]*s[3]];
     for mask in masks.chunks_exact(s[2]*s[3]){
+        b.charge((s[2]*s[3])as u64*24,0)?;
         for (peak,z) in union.iter_mut().zip(mask){*peak=(*peak).max(1./(1.+libm::exp(-z.clamp(-60.,60.))));}
     }
     let mut calibration=0.;let mut intersection=0.;let mut area=0.;
@@ -338,6 +352,19 @@ fn localization(v:&Value,target:&Value)->Result<Value>{
         "boxBrier":calibration/union.len()as f64,"softOverlapLoss":1.-intersection/area}))
 }
 impl NativeSession{
+    fn probe_input_slots(&self,op:&str,port:&str,b:&mut Budget<'_>)->Result<usize>{
+        let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed comparison operation")?.object.to_string();
+        let m=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: comparison mechanism")?;
+        let p=self.source.record("objects",operative::field(&m["payload"],"program")?,b)?.ok_or("E_INCOMPLETE: comparison graph")?;
+        let graph=&p["payload"];
+        let shape=if graph["inputs"][port].is_object(){&graph["inputs"][port]["shape"]}
+            else if graph["encoder"]["inputs"][port].is_object(){&graph["encoder"]["inputs"][port]["shape"]}
+            else{&graph["field"]["inputs"][port]["shape"]};
+        let dimensions=shape.as_array().filter(|v|v.len()==2&&v[0]==1).ok_or("E_SHAPE: exact signed comparison token input")?;
+        let extent=usize::try_from(dimensions[1].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: nonempty comparison token window")?)?;
+        if extent>observation_capacity(b,64)?{return Err("E_RESOURCE_EXHAUSTED: comparison lexical workspace".into())}
+        Ok(extent)
+    }
     pub(super) fn production_probe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
@@ -345,7 +372,12 @@ impl NativeSession{
             return Err("E_PERMISSION: current signed self-contained trial required".into())
         }
         let profile=match m.profile{Some(Profile::Executable(n @ 3..=9))=>n,_=>return Err("E_TYPE: probe profile".into())};
-        let _held=self.reserve_external(16<<20)?;
+        let available=self.available_memory()?.min(b.limits.memory_bytes);
+        let scratch=q.get("maximumObservationBytes").map(|v|v.as_u64().ok_or("E_TYPE: observation resource grant")).transpose()?
+            .unwrap_or(available/3);
+        if scratch==0||scratch>available{return Err("E_RESOURCE_EXHAUSTED: complete production comparison workspace".into())}
+        let _held=self.reserve_external(scratch)?;
+        b.with_memory_cap(scratch,|b|{
         let case=&q["case"];let target=&q["target"];
         let brief=operative::field(case,"brief")?;
         let seed=array(&q["seed"],32)?;
@@ -359,18 +391,18 @@ impl NativeSession{
             Ok(r["result"].take())
         };
         let (output,errors,scope)=if profile==7{
-            let r=call("writing/semantic-entailment",json!({"brief_tokens":text_input(brief,256,true)?,
-                "plan_tokens":text_input(operative::field(case,"argument")?,256,true)?,
-                "statement_tokens":text_input(operative::field(case,"statement")?,256,true)?}),b)?;
+            let r=call("writing/semantic-entailment",json!({"brief_tokens":text_input(brief,self.probe_input_slots("writing/semantic-entailment","brief_tokens",b)?,true)?,
+                "plan_tokens":text_input(operative::field(case,"argument")?,self.probe_input_slots("writing/semantic-entailment","plan_tokens",b)?,true)?,
+                "statement_tokens":text_input(operative::field(case,"statement")?,self.probe_input_slots("writing/semantic-entailment","statement_tokens",b)?,true)?}),b)?;
             let errors=entailment(&r["outputs"]["logits"],target)?;
             (r,errors,"three-way semantic consistency only")
         }else if profile==8{
             let mut labels=m.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/perception"));
             let label=labels.next().ok_or("E_INCOMPLETE: perception")?;
             if labels.next().is_some(){return Err("E_AMBIGUOUS: perception".into())}
-            let ctx=call(&format!("owned/{label}/context"),json!({"tokens":text_input(brief,32,false)?}),b)?;
+            let ctx=call(&format!("owned/{label}/context"),json!({"tokens":text_input(brief,self.probe_input_slots(&format!("owned/{label}/context"),"tokens",b)?,false)?}),b)?;
             let r=call(&format!("owned/{label}/perception"),json!({"image":q["image"],"native":ctx["outputs"]["context"]}),b)?;
-            let errors=localization(&r["outputs"]["mask_logits"],target)?;
+            let errors=localization(&r["outputs"]["mask_logits"],target,b)?;
             (r,errors,"mask support for an annotated rectangle, no identity decision")
         }else{
             let mut input=json!({"instruction":brief,"revision":self.source.revision(),"seed":seed});
@@ -388,7 +420,7 @@ impl NativeSession{
             let (errors,scope)=match profile{
                 3=>(geometry(p,target,b)?,"mesh incidence, proportions and skin binding"),
                 4=>(motion(p,target,b)?,"short-range screen motion, excludes articulated contacts"),
-                5|6=>(acoustic(p,target,profile==6,b)?,"acoustic reference only, excludes musical intent, language and speaker identity"),
+                5|6=>(acoustic(p,target,profile==6,usize::try_from(r["objects"][0]["payload"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual produced audio clock")?)?,b)?,"acoustic reference only, excludes musical intent, language and speaker identity"),
                 _=>(tree_errors(&p["typedTree"],target,b)?,"proposal tree and expected facts only, downstream operation untested")
             };
             (r,errors,scope)
@@ -397,5 +429,6 @@ impl NativeSession{
         let r=json!({"revision":self.source.revision(),"outputDigest":digest,"errors":errors,"scope":scope,
             "qualityAccepted":false,"canonicalWrite":false});
         b.output(&r)?;Ok(r)
+        })
     }
 }

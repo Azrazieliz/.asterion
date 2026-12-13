@@ -346,7 +346,7 @@ impl<'a> Model<'a> {
         let shapes = &arch["parameters"];
         let catalog = shapes
             .as_object()
-            .filter(|m| !m.is_empty() && m.len() <= 4096)
+            .filter(|m| !m.is_empty() && m.len() as u64 <= b.limits.memory_bytes/4096)
             .ok_or("E_MODEL: exact slot catalog")?;
         let mapping = src["parameterNames"]
             .as_object()
@@ -1056,7 +1056,13 @@ fn confirm_refined(row: &Value, reachable: u128, records: &[Record<'_>], base:&V
         objectives.insert(record.digest.as_str());
     }
     if updates==0{return Err("E_INCOMPLETE: refinement must actually visit each selected parameter".into());}
-    if !base.is_null(){
+    if base["origin"]=="initialized-component/1"{
+        // check_catalog proves that this identity belongs to the independently
+        // reconstructed expansion and starts with an empty acquisition origin.
+        if base["step"]!=0||base["acquisition"]!=json!({"updates":0,"evidence":[],"objectives":[]}){
+            return Err("E_INTEGRITY: newly allocated component learning origin".into())
+        }
+    }else if !base.is_null(){
         let inherited=base["step"].as_u64().filter(|n|*n>0||base["priorUpdates"].as_u64().unwrap_or(0)>0).ok_or("E_INTEGRITY: inherited optimizer clock")?;
         if base["acquisition"]["updates"]!=inherited{return Err("E_INTEGRITY: inherited update lineage".into());}
         updates=updates.checked_add(inherited).ok_or("E_LIMIT: cumulative parameter updates")?;

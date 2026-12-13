@@ -135,6 +135,29 @@ pub(crate) fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c
     Tensor::new(shape,values)
 }
 
+/// The same named initializer, streamed into an immutable native record.
+/// A newly allocated component receives no invented historical moments.
+pub(crate) fn initialize_record(name:&str,descriptor:&Value,seed:&Value,store:&dyn CheckpointStorage,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let shape=integers(&descriptor["shape"])?;
+    let init=Initializer::new(name,descriptor,seed,b,c)?;
+    let tensor=b.with_live_scope(|b|store.generate_f32(&shape,init.work(),&mut |i|init.value(i),b,c))?;
+    let zero=b.with_live_scope(|b|store.zero_f64(&shape,b,c))?;
+    Ok(json!({"step":0,"acquisition":{"updates":0,"evidence":[],"objectives":[]},"tensor":tensor,"first":zero,"second":zero}))
+}
+
+/// Initializer comparisons must not recreate a whole parameter in RAM after
+/// the training engine has streamed that parameter successfully.
+pub(crate) fn initializer_digest(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;
+    let init=Initializer::new(name,descriptor,seed,b,c)?;let mut hash=Sha256::new();
+    for start in (0..n).step_by(4096){
+        let end=(start+4096).min(n);
+        b.charge(((end-start)as u64).checked_mul(init.work()+4).ok_or("E_LIMIT: streamed initializer digest")?,c)?;
+        for i in start..end{hash.update(init.value(i)?.to_le_bytes());}
+    }
+    Ok(format!("{:x}",hash.finalize()))
+}
+
 /// Collect only this call's successful updates. Fold them into the established
 /// sorted checkpoint arrays once at publication, not once per optimizer step.
 #[derive(Default)]

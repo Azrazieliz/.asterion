@@ -48,9 +48,16 @@ impl Partition {
                 while let Some(parent)=frontier.pop_first() {
                     budget.charge(1,0)?;
                     if !visited.insert(parent.clone()){continue;}
-                    if visited.len()>100_000{return Err("E_LIMIT: evidence ancestry".into());}
+                    if (visited.len() as u64).checked_mul(192).is_none_or(|bytes|bytes>budget.limits.memory_bytes/4){return Err("E_RESOURCE_EXHAUSTED: evidence ancestry working set".into());}
                     let p=self.evidence.get(&parent).ok_or("E_EVIDENCE: unknown lineage parent")?;
-                    if lineage.insert(p.source_digest.clone(),split).is_some_and(|x|x!=split){return Err("E_EVIDENCE: ancestor leakage".into());}
+                    for key in [&p.source_digest,&p.provenance_group]{
+                        if key.is_empty()||lineage.insert(key.clone(),split).is_some_and(|x|x!=split){return Err("E_EVIDENCE: ancestor source-family leakage".into());}
+                    }
+                    for group in &p.subject_groups{
+                        budget.charge(1,0)?;
+                        if subjects.insert(group.clone(),split).is_some_and(|x|x!=split){return Err("E_EVIDENCE: ancestor subject-family leakage".into());}
+                    }
+                    if split==2&&matches!(p.kind,EvidenceKind::Synthetic){return Err("E_EVIDENCE: synthetic ancestry cannot become independent sealed truth".into());}
                     frontier.extend(p.derived_from.clone());
                 }
                 if split==2 && matches!(e.kind,EvidenceKind::Synthetic|EvidenceKind::Derived) {
@@ -121,7 +128,8 @@ impl SealedLedger {
 fn release_disposition(failures:&[Value])->&'static str{
     if failures.is_empty(){"eligible"}
     else if failures.iter().all(|row| row["reason"]=="insufficient_independent_groups" ||
-        row["reason"]=="insufficient_completed_coverage"){
+        row["reason"]=="insufficient_completed_coverage"||row["reason"]=="uncertain_protection"||
+        row["reason"]=="uncertain_gain"||row["reason"]=="no_meaningful_gain"){
         "deferred_for_insufficient_independent_evidence"
     }else{"failed_or_unverified_requirement"}
 }
@@ -192,11 +200,17 @@ pub fn admit_bounded(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_wei
             // Distribution-free one-sided Hoeffding bound on independent group
             // means. Within-group variants never inflate the sample count.
             let range=2.0*(m.loss_max-m.loss_min);
-            let upper=mean+range*((-alpha.ln())/(2.0*means.len() as f64)).sqrt();
+            let radius=range*((-alpha.ln())/(2.0*means.len() as f64)).sqrt();
+            let upper=mean+radius;let lower=mean-radius;
             let passes=upper<=m.allowed_degradation&&m.required_gain.is_none_or(|gain|upper<=-gain);
             summaries.push(json!({"metric":m.id,"stratum":stratum,"groups":means.len(),"pairedMean":mean,
-                "upperBound":upper,"alpha":alpha,"pass":passes}));
-            if !passes{failures.push(json!({"metric":m.id,"stratum":stratum,"reason":"protected_or_gain_bound","upperBound":upper}));}
+                "lowerBound":lower,"upperBound":upper,"alpha":alpha,"pass":passes}));
+            if !passes{
+                let reason=if lower>m.allowed_degradation{"measured_regression"}
+                    else if upper>m.allowed_degradation{"uncertain_protection"}
+                    else if m.required_gain.is_some_and(|gain|lower> -gain){"no_meaningful_gain"}else{"uncertain_gain"};
+                failures.push(json!({"metric":m.id,"stratum":stratum,"reason":reason,"lowerBound":lower,"upperBound":upper}));
+            }
         }
     }
     Ok(json!({"candidate":batch.candidate,"baseline":batch.baseline,"policy":policy.id,

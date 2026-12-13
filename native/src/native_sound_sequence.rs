@@ -1,162 +1,224 @@
-//! Streaming the acquired stereo curriculum. No external latent, clock,
-//! decoder or prefix size can be selected by a caller.
+//! Restartable acoustic windows from the actually admitted E05 architecture.
+//! Every dimension comes from its signed profile and is checked against the
+//! exported learned graphs; a caller cannot substitute weights or a decoder.
 use super::*;
 use sha2::{Sha256,Digest as _};
 
-const FRAMES:usize=2048;
-const PREFIX:usize=512;
-const RATE:u32=16000;
+struct Layout{
+    label:String,frames:usize,prefix:usize,rate:u32,channels:usize,
+    latent_channels:usize,latent_frames:usize,context:usize,width:usize,score:usize,form:usize,
+}
+fn dimension(v:&Value)->Result<usize>{
+    Ok(usize::try_from(v.as_u64().filter(|v|*v>0).ok_or("E_SHAPE: positive admitted Sound dimension")?)?)
+}
 fn tokens(raw:&str,n:usize,complete:bool)->Result<Value>{
-    if raw.trim().is_empty()||raw.len()+1+usize::from(complete)>n{return Err("E_CAPACITY: full Sound phrase required".into())}
-    let mut ids=vec![1u32];
+    if raw.trim().is_empty()||raw.len().checked_add(1+usize::from(complete)).is_none_or(|v|v>n){
+        return Err("E_CAPACITY: full Sound phrase required".into())
+    }
+    let mut ids=Vec::new();ids.try_reserve_exact(n)?;ids.push(1u32);
     ids.extend(raw.bytes().map(|x|x as u32+8));
     if complete{ids.push(2)}
-    ids.resize(n,0);
-    Ok(json!({"shape":[1,n],"dtype":"int32","values":ids}))
+    ids.resize(n,0);Ok(json!({"shape":[1,n],"dtype":"int32","values":ids}))
 }
 fn evidence(logits:&Value,phrase:&str,capacity:usize,b:&mut Budget<'_>)->Result<f64>{
-    let s=&logits["shape"];
-    let classes=s[2].as_u64().filter(|v|(264..=65536).contains(v)).ok_or("E_SHAPE: Sound vocabulary")? as usize;
-    let v=logits["values"].as_array().filter(|v|s==&json!([1,capacity,classes])&&v.len()==capacity*classes)
+    let classes=dimension(&logits["shape"][2])?;
+    if classes<264{return Err("E_SHAPE: complete Sound byte vocabulary".into())}
+    let extent=capacity.checked_mul(classes).ok_or("E_LIMIT: Sound logits extent")?;
+    let v=logits["values"].as_array().filter(|v|logits["shape"]==json!([1,capacity,classes])&&v.len()==extent)
         .ok_or("E_SHAPE: arranged sequence")?;
     let mut loss=0.;
     for (i,id) in phrase.bytes().map(|x|x as usize+8).chain(std::iter::once(2)).enumerate(){
-        b.charge(classes as u64*24,0)?;
-        let row=&v[i*classes..(i+1)*classes];
-        let mut max=f64::NEG_INFINITY;
-        for x in row{max=max.max(x.as_f64().ok_or("E_NUMERIC: arrangement")?)}
-        let mut norm=0.;
-        for x in row{norm+=libm::exp(x.as_f64().ok_or("E_NUMERIC: arrangement")?-max);}
+        if i>=capacity{return Err("E_CAPACITY: complete arrangement cannot be measured in this head".into())}
+        b.charge((classes as u64).checked_mul(24).ok_or("E_LIMIT: Sound logit work")?,0)?;
+        let row=&v[i*classes..(i+1)*classes];let mut max=f64::NEG_INFINITY;
+        for x in row{max=max.max(x.as_f64().filter(|n|n.is_finite()).ok_or("E_NUMERIC: arrangement")?)}
+        let mut norm=0.;for x in row{norm+=libm::exp(x.as_f64().ok_or("E_NUMERIC: arrangement")?-max);}
         loss+=libm::log(norm)+max-row[id].as_f64().ok_or("E_NUMERIC: arrangement")?;
     }
     Ok(loss/(phrase.len()+1)as f64)
 }
-fn context(mut brief:Value)->Result<Value>{
-    let width=brief["context"]["shape"][2].as_u64().filter(|x|*x>0&&*x<=1024).ok_or("E_SHAPE: Sound context")? as usize;
-    for (key,n,shape) in [("context",width,json!([1,100,width])),("mask",1,json!([1,1,1,100]))]{
-        let v=brief[key]["values"].as_array_mut().filter(|v|v.len()==96*n).ok_or("E_SHAPE: Sound prompt")?;
-        v.resize(100*n,json!(0));brief[key]["shape"]=shape;
+fn context(mut brief:Value,layout:&Layout)->Result<Value>{
+    let count=dimension(&brief["context"]["shape"][1])?;
+    if count>layout.context||brief["context"]["shape"]!=json!([1,count,layout.width])||
+        brief["mask"]["shape"]!=json!([1,1,1,count]){
+        return Err("E_SHAPE: Sound context differs from admitted producer".into())
+    }
+    for (key,n,shape) in [("context",layout.width,json!([1,layout.context,layout.width])),
+        ("mask",1,json!([1,1,1,layout.context]))]{
+        let before=count.checked_mul(n).ok_or("E_LIMIT: Sound context extent")?;
+        let after=layout.context.checked_mul(n).ok_or("E_LIMIT: Sound context extent")?;
+        let v=brief[key]["values"].as_array_mut().filter(|v|v.len()==before).ok_or("E_SHAPE: Sound prompt")?;
+        v.resize(after,json!(0));brief[key]["shape"]=shape;
     }
     Ok(json!({"native":brief["context"],"native_mask":brief["mask"]}))
 }
 impl NativeSession{
+    fn sound_sequence_program(&self,op:&str,b:&mut Budget<'_>)->Result<Value>{
+        let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed Sound head")?.object.to_string();
+        let mechanism=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: Sound mechanism")?;
+        if mechanism["payload"]["acquisitionState"]!="trained_candidate"{
+            return Err("E_UNAVAILABLE: acquired Sound graph required".into())
+        }
+        let program=operative::field(&mechanism["payload"],"program")?;
+        Ok(self.source.record("objects",program,b)?.ok_or("E_INCOMPLETE: Sound graph")?["payload"].clone())
+    }
+    fn sound_sequence_layout(&self,b:&mut Budget<'_>)->Result<Layout>{
+        let manifest=&self.source.reader.manifest().manifest;
+        let id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed E05 profile")?.object.to_string();
+        let profile=self.source.record("objects",&id,b)?.ok_or("E_INCOMPLETE: E05 profile")?;
+        let mut heads=manifest.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-continuation"));
+        let label=heads.next().ok_or("E_INCOMPLETE: Sound continuation head")?.to_owned();
+        if heads.next().is_some(){return Err("E_AMBIGUOUS: multiple admitted Sound continuation families".into())}
+        let descriptor=&profile["payload"]["data"]["soundSequence"];
+        let legacy;
+        let d=if descriptor.is_null(){
+            // Legacy editions encoded one specific stereo curriculum. Keep
+            // that compatibility only after verifying all its actual graphs.
+            if label!="nexus.sound.stereo.v1"{return Err("E_INCOMPLETE: signed Sound continuation dimensions required".into())}
+            legacy=json!({"schema":"asterion.sound-sequence/1","frames":2048,"prefix":512,"rate":16000,
+                "channels":2,"latentChannels":2,"latentFrames":256,"context":100,"width":profile["payload"]["data"]["ownedArchitecture"]["context_width"],
+                "score":128,"form":96});&legacy
+        }else{descriptor};
+        if d["schema"]!="asterion.sound-sequence/1"{return Err("E_INCOMPATIBLE: Sound continuation protocol".into())}
+        let layout=Layout{label,frames:dimension(&d["frames"])?,prefix:dimension(&d["prefix"])?,
+            rate:u32::try_from(dimension(&d["rate"])?)?,channels:dimension(&d["channels"])?,
+            latent_channels:dimension(&d["latentChannels"])?,latent_frames:dimension(&d["latentFrames"])?,
+            context:dimension(&d["context"])?,width:dimension(&d["width"])?,score:dimension(&d["score"])?,form:dimension(&d["form"])?};
+        if layout.prefix<2||layout.prefix>layout.frames/2||layout.frames-layout.prefix<4||layout.score<3||layout.form<3{
+            return Err("E_SHAPE: continuation needs complete retained and generated intervals".into())
+        }
+        let latent=json!([1,layout.latent_channels,layout.latent_frames]);
+        for(key,port,expected)in [
+            ("source-audio-context","media",json!([1,layout.channels,layout.frames])),("decode","latent",latent.clone()),
+            ("structure","tokens",json!([1,layout.score])),("long-form","tokens",json!([1,layout.form])),
+            ("score-context","tokens",json!([1,layout.score]))]{
+            let graph=self.sound_sequence_program(&format!("owned/{}/{key}",layout.label),b)?;
+            if graph["inputs"][port]["shape"]!=expected{return Err("E_INTEGRITY: Sound sequence dimensions differ from signed graph".into())}
+            if matches!(key,"structure"|"long-form"|"score-context")&&
+                (graph["inputs"]["native"]["shape"]!=json!([1,layout.context,layout.width])||
+                 graph["inputs"]["native_mask"]["shape"]!=json!([1,1,1,layout.context])){
+                return Err("E_INTEGRITY: Sound sequence conditioning dimensions differ".into())
+            }
+        }
+        let flow_context=layout.context.checked_add(layout.score).ok_or("E_LIMIT: Sound conditioned slots")?;
+        for key in ["flow","flow-continuation"]{
+            let graph=self.sound_sequence_program(&format!("owned/{}/{key}",layout.label),b)?;
+            let inputs=&graph["field"]["inputs"];
+            if inputs["state"]["shape"]!=latent||inputs["native"]["shape"]!=json!([1,flow_context,layout.width])||
+                inputs["native_mask"]["shape"]!=json!([1,1,1,flow_context])||
+                key=="flow-continuation"&&inputs["source"]["shape"]!=latent{
+                return Err("E_INTEGRITY: Sound flow continuation dimensions differ".into())
+            }
+        }
+        Ok(layout)
+    }
     pub(super) fn sound_sequence(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||m.profile!=Some(Profile::Executable(5)){
             return Err("E_PERMISSION: current signed E05 required".into())
         }
-        let _held=self.reserve_external(16<<20)?;
+        let layout=self.sound_sequence_layout(b)?;
+        let Layout{frames,prefix,rate,channels,latent_channels,latent_frames,..}=layout;
+        let samples=frames.checked_mul(channels).ok_or("E_LIMIT: Sound sample extent")?;
+        let latent=latent_channels.checked_mul(latent_frames).ok_or("E_LIMIT: Sound latent extent")?;
+        let slots=layout.context.checked_add(layout.score).and_then(|n|n.checked_mul(layout.width)).ok_or("E_LIMIT: Sound conditioned extent")?;
+        let reserve=(samples as u64).checked_mul(256).and_then(|n|n.checked_add((latent as u64).checked_mul(192)?))
+            .and_then(|n|n.checked_add((slots as u64).checked_mul(192)?)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Sound workspace")?;
+        let _held=self.reserve_external(reserve)?;
         let call=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
-            let op=format!("owned/nexus.sound.stereo.v1/{key}");
-            if !m.exports.contains_key(&op){return Err("E_INCOMPATIBLE: acquired stereo curriculum required".into())}
+            let op=format!("owned/{}/{key}",layout.label);
             let mut r=self.invoke_metered(&json!({"operation":op,"inputs":inputs}),b,cancel.clone())?;
-            if r["revision"]!=self.source.revision()||r["namespace"]!=self.source.namespace(){
-                return Err("E_STALE: sound source".into())
-            }
-            self.check_output_retention(&r["dependencies"],"export",&cancel)?;
-            Ok(r["result"].take())
+            if r["revision"]!=self.source.revision()||r["namespace"]!=self.source.namespace(){return Err("E_STALE: sound source".into())}
+            self.check_output_retention(&r["dependencies"],"export",&cancel)?;Ok(r["result"].take())
         };
+        if q["mode"]=="inspect"{
+            let result=json!({"revision":self.source.revision(),"frames":frames,"prefix":prefix,"sampleRate":rate,"channels":channels,
+                "scoreCapacity":layout.score,"formCapacity":layout.form,"contextCapacity":layout.context,"workspaceBytes":reserve});
+            b.output(&result)?;return Ok(result)
+        }
         let prompt=operative::field(q,"instruction")?;
-        let mut ctx=context(call("context",json!({"text":prompt}),b)?)?;
+        let mut ctx=context(call("context",json!({"text":prompt}),b)?,&layout)?;
         let phrase=operative::field(q,"score")?;
         if q["mode"]=="arrange"{
-            let form=operative::field(q,"form")?;
-            ctx["tokens"]=tokens(form,96,false)?;
-            let sequence=call("long-form",ctx.clone(),b)?;
-            let form_loss=evidence(&sequence["outputs"]["logits"],form,96,b)?;
-            drop(sequence);
-            ctx["tokens"]=tokens(phrase,128,false)?;
-            let score=call("structure",ctx,b)?;
-            let score_loss=evidence(&score["outputs"]["logits"],phrase,128,b)?;
+            let form=operative::field(q,"form")?;ctx["tokens"]=tokens(form,layout.form,false)?;
+            let sequence=call("long-form",ctx.clone(),b)?;let form_loss=evidence(&sequence["outputs"]["logits"],form,layout.form,b)?;
+            drop(sequence);ctx["tokens"]=tokens(phrase,layout.score,false)?;
+            let score=call("structure",ctx,b)?;let score_loss=evidence(&score["outputs"]["logits"],phrase,layout.score,b)?;
             let result=json!({"revision":self.source.revision(),"formNll":form_loss,"scoreNll":score_loss});
             b.output(&result)?;return Ok(result)
         }
         if q["mode"]!="continue"{return Err("E_TYPE: Sound operation".into())}
-        ctx["tokens"]=tokens(phrase,128,true)?;
+        ctx["tokens"]=tokens(phrase,layout.score,true)?;
         let mut condition=call("score-context",ctx,b)?;
         let mut args=json!({"native":condition["outputs"]["context"].take(),"native_mask":condition["outputs"]["mask"].take(),
             "time":{"shape":[1],"values":[0]}});
-        let mut seed=Sha256::new();
-        seed.update(b"asterion.sound-continuation/1");seed.update(super::canvas::bytes(operative::field(q,"seed")?,32)?);
-        let mut noise=Vec::new();
-        for ch in 0..2{for i in 0..256{noise.push(super::canvas::gaussian(&seed,ch,i,0)as f32);}}
-        args["state"]=json!({"shape":[1,2,256],"values":noise});
-        let mut prior=[[0f64;PREFIX];2];
-        let continued=q.get("prefix").is_some();
-        let recalled=q.get("motif").is_some();
+        let mut seed=Sha256::new();seed.update(b"asterion.sound-continuation/1");
+        seed.update(super::canvas::bytes(operative::field(q,"seed")?,32)?);
+        let mut noise=Vec::new();noise.try_reserve_exact(latent)?;
+        for ch in 0..latent_channels{for i in 0..latent_frames{b.charge(32,0)?;noise.push(super::canvas::gaussian(&seed,ch,i,0)as f32);}}
+        args["state"]=json!({"shape":[1,latent_channels,latent_frames],"values":noise});
+        let mut prior=vec![vec![0f64;prefix];channels];
+        let continued=q.get("prefix").is_some();let recalled=q.get("motif").is_some();
         if recalled&&!continued{return Err("E_TYPE: recurrence requires retained sound".into())}
         if continued{
-            let prefix=q["prefix"].as_array().filter(|v|v.len()==PREFIX*2).ok_or("E_SHAPE: exact retained prefix")?;
-            let mut padded=vec![0f32;2*FRAMES];
-            for ch in 0..2{for i in 0..PREFIX{
-                let x=prefix[ch*PREFIX+i].as_i64().filter(|v|(-8388608..8388608).contains(v)).ok_or("E_RANGE: prefix PCM")?;
-                let x=x as f64/8388608.;
-                prior[ch][i]=x;padded[ch*FRAMES+i]=x as f32;
+            let retained=q["prefix"].as_array().filter(|v|v.len()==prefix*channels).ok_or("E_SHAPE: exact retained prefix")?;
+            let mut padded=vec![0f32;samples];
+            for ch in 0..channels{for i in 0..prefix{
+                b.charge(8,0)?;
+                let x=retained[ch*prefix+i].as_i64().filter(|v|(-8388608..8388608).contains(v)).ok_or("E_RANGE: prefix PCM")? as f64/8388608.;
+                prior[ch][i]=x;padded[ch*frames+i]=x as f32;
             }}
             if recalled{
-                b.charge(65536,0)?;
-                let motif=q["motif"].as_array().filter(|v|v.len()==PREFIX*2).ok_or("E_SHAPE: stereo recurrence")?;
+                let motif=q["motif"].as_array().filter(|v|v.len()==prefix*channels).ok_or("E_SHAPE: retained motif channels and duration")?;
                 let mut level=0.;let mut energy=0.;
-                for ch in 0..2{for i in 0..PREFIX{
-                    let x=motif[ch*PREFIX+i].as_i64().filter(|v|(-8388608..8388608).contains(v)).ok_or("E_RANGE: recalled PCM")? as f64/8388608.;
-                    level+=prior[ch][i].powi(2);energy+=x*x;
-                    padded[ch*FRAMES+PREFIX+i]=x as f32;
+                for ch in 0..channels{for i in 0..prefix{
+                    b.charge(16,0)?;
+                    let x=motif[ch*prefix+i].as_i64().filter(|v|(-8388608..8388608).contains(v)).ok_or("E_RANGE: recalled PCM")? as f64/8388608.;
+                    level+=prior[ch][i].powi(2);energy+=x*x;padded[ch*frames+prefix+i]=x as f32;
                 }}
-                // Put a tapered, level-bounded hint into the source encoder.
-                // Keep both the retained prefix and the decoded output independent of copying.
                 let gain=(0.45*libm::sqrt((level+0.001)/(energy+0.001))).min(0.65);
-                for i in 0..PREFIX{
-                    let t=i.min(PREFIX-1-i).min(64)as f64/64.;
-                    for ch in 0..2{padded[ch*FRAMES+PREFIX+i]*=(gain*t*t*(3.-2.*t))as f32;}
-                }
+                let taper=(rate as usize/250).max(1).min(prefix);
+                for i in 0..prefix{let t=i.min(prefix-1-i).min(taper)as f64/taper as f64;
+                    for ch in 0..channels{padded[ch*frames+prefix+i]*=(gain*t*t*(3.-2.*t))as f32;}}
             }
-            let mut src=call("source-audio-context",json!({"media":{"shape":[1,2,FRAMES],"values":padded}}),b)?;
+            let mut src=call("source-audio-context",json!({"media":{"shape":[1,channels,frames],"values":padded}}),b)?;
             args["source"]=src["outputs"]["latent"].take();
         }
         let mut flow=call(if continued{"flow-continuation"}else{"flow"},args,b)?;
         let mut decoded=call("decode",json!({"latent":flow["outputs"]["state"].take()}),b)?;
-        let wave=crate::knowledge_audio::apply(decoded["outputs"]["media"].take(),&q["knowledge"],RATE,false,b)?;
-        let values=wave["values"].as_array().filter(|v|v.len()==FRAMES*2&&wave["shape"]==json!([1,2,FRAMES]))
+        let wave=crate::knowledge_audio::apply(decoded["outputs"]["media"].take(),&q["knowledge"],rate,false,b)?;
+        let values=wave["values"].as_array().filter(|v|v.len()==samples&&wave["shape"]==json!([1,channels,frames]))
             .ok_or("E_SHAPE: acquired Sound decoder")?;
-        b.charge(4_000_000,0)?;
-        let mut pcm=[[0f64;FRAMES];2];let mut peak=1f64;
-        for (i,x) in values.iter().enumerate(){
+        let mut pcm=vec![vec![0f64;frames];channels];let mut peak=1f64;
+        for (i,x) in values.iter().enumerate(){b.charge(4,0)?;
             let v=x.as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: Sound output")?;
-            pcm[i/FRAMES][i%FRAMES]=v;peak=peak.max(v.abs());
-        }
+            pcm[i/frames][i%frames]=v;peak=peak.max(v.abs());}
         for row in &mut pcm{for x in row{*x/=peak;}}
-        // Seek a shared stereo phase around the acquired boundary. Compare
-        // both sample and first-difference errors on the known tail.
         let mut start=0;
         if continued{
+            let radius=(rate as usize*3/1000).min(prefix/4).min((frames-prefix-2)/2);
+            let compare=(rate as usize*6/1000).max(1).min(prefix-radius-1);
+            let taper=(rate as usize*3/1000).max(1).min(frames-prefix-radius);
             let mut best=f64::INFINITY;
-            for k in PREFIX-48..=PREFIX+48{
-                let mut mismatch=0.;
-                for ch in 0..2{for j in 1..=96{
-                    let a=prior[ch][PREFIX-j]-pcm[ch][k-j];
-                    let z=prior[ch][PREFIX-j-1]-pcm[ch][k-j-1];
-                    mismatch+=a*a+(a-z)*(a-z);
-                }}
+            for k in prefix-radius..=prefix+radius{let mut mismatch=0.;
+                for ch in 0..channels{for j in 1..=compare{b.charge(16,0)?;
+                    let a=prior[ch][prefix-j]-pcm[ch][k-j];let z=prior[ch][prefix-j-1]-pcm[ch][k-j-1];
+                    mismatch+=a*a+(a-z)*(a-z);}}
                 if mismatch<best{best=mismatch;start=k;}
             }
-            for ch in 0..2{
-                // Cubic taper of value and finite-difference mismatch.
-                // No previously retained sample is rewritten.
-                let a=prior[ch][PREFIX-1];
-                let slope=a-prior[ch][PREFIX-2];
-                let correction=a-pcm[ch][start-1];
-                let delta=slope-(pcm[ch][start]-pcm[ch][start-1]);
-                for i in 0..48{
-                    let t=(i+1)as f64/48.;
-                    pcm[ch][start+i]+=(1.-t).powi(2)*((1.+2.*t)*correction+48.*t*delta.clamp(-0.02,0.02));
-                }
+            for ch in 0..channels{
+                let a=prior[ch][prefix-1];let slope=a-prior[ch][prefix-2];
+                let correction=a-pcm[ch][start-1];let delta=slope-(pcm[ch][start]-pcm[ch][start-1]);
+                for i in 0..taper{b.charge(16,0)?;let t=(i+1)as f64/taper as f64;
+                    pcm[ch][start+i]+=(1.-t).powi(2)*((1.+2.*t)*correction+taper as f64*t*delta.clamp(-0.02,0.02));}
             }
         }
-        let mut codes=Vec::with_capacity((FRAMES-start)*2);
-        for i in start..FRAMES{for row in &pcm{codes.push((row[i]*8388608.).round().clamp(-8388608.,8388607.)as i32);}}
-        let result=json!({"revision":self.source.revision(),"sampleRate":RATE,"frames":FRAMES-start,
-            "recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
+        let mut codes=Vec::new();codes.try_reserve_exact((frames-start)*channels)?;
+        for i in start..frames{b.charge(channels as u64*4,0)?;
+            for row in &pcm{codes.push((row[i]*8388608.).round().clamp(-8388608.,8388607.)as i32);}}
+        let result=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,"frames":frames-start,
+            "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
         b.output(&result)?;Ok(result)
     }
 }

@@ -238,10 +238,18 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     if resident>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: compatible parent verification workspace".into());}
 
-    // No implicit topology migration, parameter truncation or optimizer reset.
-    // Rejection preserves the operational revision and its complete journal.
-    let migration=compatible_windows(&mut prior,checked,&source,request,b)?;
-    if prior.parameters!=checked.parameters||
+    // Reconstruct a neutral expansion independently from the authenticated
+    // predecessor. A declaration of preservation alone grants nothing.
+    let migration=if let Some(growth)=architecture_growth::transition(&source,request,b)?{growth}
+        else{compatible_windows(&mut prior,checked,&source,request,b)?};
+    let fresh=if migration["schema"]==architecture_growth::RECORD{
+        architecture_growth::check_record(&migration,request)?
+    }else{BTreeSet::new()};
+    let old_catalog=prior.parameters.as_object().ok_or("E_MODEL: inherited parameter catalog")?;
+    let new_catalog=checked.parameters.as_object().ok_or("E_MODEL: successor parameter catalog")?;
+    if old_catalog.len().checked_add(fresh.len())!=Some(new_catalog.len())||
+        old_catalog.iter().any(|(name,desc)|new_catalog.get(name)!=Some(desc)||fresh.contains(name))||
+        fresh.iter().any(|name|!new_catalog.contains_key(name))||
         !same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"]){
         return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
     }
@@ -277,6 +285,15 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
             old["secondSha256"]=row["second"]["sha256"].clone();
         }
         lineage.insert(name.clone(),old);
+    }
+    if !fresh.is_empty(){
+        let mut numeric=Numeric::new(b.limits.memory_bytes/2,b.limits.work-b.work);
+        for name in &fresh{
+            let hash=owned_training::initializer_digest(name,&checked.parameters[name],&checked.recipe["seed"],&mut numeric,b.cancellation())?;
+            lineage.insert(name.clone(),json!({"origin":"initialized-component/1","step":0,
+                "acquisition":{"updates":0,"evidence":[],"objectives":[]},"tensorSha256":hash}));
+        }
+        b.charge(numeric.work,0)?;
     }
     let mut base=json!({"schema":"asterion.native-refinement-base/1","requestSha256":format!("{:x}",Sha256::digest(parent.request)),
         "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress)),"signerSha256":key.to_string(),"parameters":lineage});
@@ -336,6 +353,22 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
             row["step"]=json!(0);row["acquisition"]["updates"]=json!(0);
             row["first"]=Value::Null;row["second"]=Value::Null;
         }
+    }
+    if !fresh.is_empty(){
+        // Populate the complete warm bank before evidence projection, which
+        // may itself execute the expanded graph. Existing spans stay exact.
+        let store=crate::native_session::acquisition_storage::Storage::open(&target.root,target.storage,Some(&proof["checkpoint"]),b)?;
+        store.admit_metadata((b.limits.memory_bytes/12).min(8<<20))?;
+        store.grant(b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2),target.storage.min(2u64<<30))?;
+        let mut numeric=Numeric::new(b.limits.memory_bytes/2,b.limits.work-b.work);
+        for name in &fresh{
+            let row=owned_training::initialize_record(name,&checked.parameters[name],&checked.recipe["seed"],&store,&mut numeric,b.cancellation())?;
+            if row["tensor"]["sha256"]!=base["parameters"][name]["tensorSha256"]{
+                return Err("E_INTEGRITY: named component initializer changed".into())
+            }
+            proof["checkpoint"]["parameters"][name]=row;
+        }
+        b.charge(numeric.work,0)?;
     }
     Ok((proof["checkpoint"].take(),base))
 }

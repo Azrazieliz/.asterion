@@ -19,6 +19,16 @@ import java.security.interfaces.ECPublicKey;
 public final class InitialAcquisition {
     private InitialAcquisition() {}
 
+    /** Construct an inspectable successor proposal without numerical work,
+     * file publication or acceptance. Normal enrollment authenticates it. */
+    public static byte[] expandArchitecture(byte[] proposal, byte[] plan) throws IOException {
+        if (proposal == null || plan == null || proposal.length == 0 || plan.length == 0 ||
+                proposal.length > (1 << 20) || plan.length > (1 << 20))
+            throw new IOException("E_LIMIT: bounded architecture construction inputs required");
+        System.loadLibrary("asterion_store");
+        return expand0(proposal.clone(), plan.clone());
+    }
+
     /** Capability of this exact admitted Java/native artifact. No job is
      * started, and this marker is not a training or publication grant. */
     public static String initialImageProjectionSchema() {
@@ -274,4 +284,5 @@ public final class InitialAcquisition {
             byte[] privatePath, long maximumBytes, boolean verify) throws IOException;
     private static native byte[] advance0(byte[] request, byte[] previous, byte[] keyDigest)
             throws IOException;
+    private static native byte[] expand0(byte[] proposal, byte[] plan) throws IOException;
 }

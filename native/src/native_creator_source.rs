@@ -508,6 +508,31 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
             row["actualInputDigest"].clone()).collect::<Vec<_>>();
         let mut construction_groups=BTreeSet::<String>::new();
         if let Some(groups)=witness["sourceWorkPartitions"].as_object(){construction_groups.extend(groups.keys().cloned());}
+        // A reused discovered term carries its complete original lineage.
+        // An intermediate signed program is not an independent fresh source
+        // family and must never launder exposed originals into qualification.
+        let mut reused_originals=BTreeSet::new();
+        if let Some(primitives)=witness["cumulativeBasis"]["sources"].as_array(){
+            for primitive in primitives{
+                b.branch()?;let root=operative::field(primitive,"root")?;
+                let source=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["root"]==root)
+                    .ok_or("E_EVIDENCE: actual cumulative mechanism source was not retained")?;
+                if source["epistemic"]!="retained-signed-native-source"||
+                    operative::digest("native-creator-evidence-record",&source["native"])?!=root{
+                    return Err("E_INTEGRITY: reused mechanism source differs from authenticated construction evidence".into());
+                }
+                let prior=&source["native"]["payload"];
+                crate::native_program::mechanism_induction::expanded_induced_body(prior,b)?;
+                let(originals,groups)=crate::native_program::mechanism_induction::reused_source_lineage(source,b)?;
+                if primitive["expandedBodyDigest"]!=prior["induction"]["expandedBodyDigest"]||
+                    primitive["priorSearchScope"]!=prior["induction"]["searchScope"]||
+                    primitive["originalSourceClosure"]!=json!(originals)||primitive["sourceGroupClosure"]!=json!(groups){
+                    return Err("E_INTEGRITY: cumulative induction altered transitive original provenance".into());
+                }
+                construction_groups.extend(groups);construction_groups.extend(originals.iter().map(|root|format!("native-measurement-root:{root}")));
+                reused_originals.extend(originals);
+            }
+        }
         for source in state["sourceEvidence"].as_array().into_iter().flatten(){
             if let Some(groups)=source["groups"].as_array(){for group in groups{construction_groups.insert(group.as_str().ok_or("E_EVIDENCE: original lineage")?.to_owned());}}
         }
@@ -515,6 +540,7 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
             requirements.push(json!({"mechanism":mechanism,"program":program,"observationIdentity":identity,
                 "operation":exercise["operation"],"task":exercise["id"],"sourceRoots":roots,"measurementSourceRoots":references,
                 "constructionGroups":construction_groups,"constructionInputDigests":construction_inputs,
+                "reusedOriginalSourceClosure":reused_originals,
                 "measurementScope":scope,"independentMeasurement":exercise["independentMeasurement"]}));
         }
     }
@@ -583,7 +609,19 @@ impl NativeSession{
             if previous["state"]=="ready"{continue;}
             let roots=declared_roots.get(identity).ok_or("E_INTEGRITY: actual mechanism declaration roots")?;
             let references=referenced_roots.get(identity).ok_or("E_INTEGRITY: actual mechanism measurement roots")?;
-            let selected=roots.union(references).cloned().collect::<BTreeSet<_>>();
+            let mut selected=roots.union(references).cloned().collect::<BTreeSet<_>>();
+            // Older embedded full-file compilers cannot consume this new
+            // basis during finalization. Enroll only constructors whose
+            // actual signed mechanism declares the matching implementation.
+            if constructor_record["payload"]["cumulativeMechanismDiscovery"]==true{
+                for source in state["sourceEvidence"].as_array().into_iter().flatten(){
+                    if source["epistemic"]=="retained-signed-native-source"&&
+                        source["native"]["payload"]["schema"]=="asterion.program/1"&&
+                        source["native"]["payload"]["induction"]["schema"]=="asterion.induced-mechanism/1"{
+                        selected.insert(operative::field(source,"root")?.to_owned());
+                    }
+                }
+            }
             let evidence=state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: mechanism discovery originals")?.iter()
                 .filter(|row|row["root"].as_str().is_some_and(|root|selected.contains(root))).cloned().collect::<Vec<_>>();
             let actual=evidence.iter().map(|row|operative::field(row,"root").map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;

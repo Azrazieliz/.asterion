@@ -74,17 +74,9 @@ fn moved(
     c: &AtomicBool,
 ) -> Result<bool> {
     let mut numeric = Numeric::new(b.limits.memory_bytes / 2, b.limits.work - b.work);
-    let extent = row["tensor"]["bytes"]
-        .as_u64()
-        .ok_or("E_INTEGRITY: registered tensor size")?;
-    numeric.reserve(extent.checked_mul(2).ok_or("E_LIMIT: initializer")?)?;
-    let initial = owned_training::initialize(name, d, seed, &mut numeric, c)?;
-    b.charge(numeric.work + extent * 2, 0)?;
-    let mut h = Sha256::new();
-    for x in initial.values {
-        h.update(x.to_le_bytes());
-    }
-    if row["tensor"]["sha256"] == format!("{:x}", h.finalize()) {
+    let initial = owned_training::initializer_digest(name, d, seed, &mut numeric, c)?;
+    b.charge(numeric.work, 0)?;
+    if row["tensor"]["sha256"] == initial {
         return Ok(false);
     }
     for s in row["second"]["nativeSpans"]
