@@ -25,6 +25,7 @@ pub mod native_program;
 mod visual_transfer;
 mod visual_structure;
 mod knowledge_media;
+mod knowledge_proportions;
 mod knowledge_audio;
 mod knowledge_relations;
 mod knowledge_appearance;

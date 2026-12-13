@@ -560,6 +560,12 @@ impl NativeSession{
             }
             report["dependencyChanges"]=Value::Array(changes);
         }
+        if let Some(raw)=q.get("meshes"){
+            if profile!="K02"{return Err("E_TYPE: paired rest shapes require Methodology".into())}
+            let (law,assessment)=crate::knowledge_proportions::discover(raw,b)?;
+            report["proportions"]=assessment;
+            rule["fields"]["proportions"]=json!({"op":"const","value":law});
+        }
         report["contextWindows"]=json!(coverage);
         let relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
         if !relations.is_null(){
@@ -599,7 +605,8 @@ impl NativeSession{
             let mut data=json!({"schema":"asterion.character-regions/1","instruction":brief,"creator":self.source.namespace(),
                 "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
                 "parents":[],"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
-            if let Some(written)=q["written"].as_array(){data["written"]=json!(written);}
+            if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
+        if let Some(written)=q["written"].as_array(){data["written"]=json!(written);}
             em.mechanism("character.observations",json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "body":{"op":"record","fields":{"observations":{"op":"const","value":data}}}}),"native.program",
                 finish::contract("character","character.observations",&[],&["observations"]),true,b)?;
@@ -617,6 +624,7 @@ impl NativeSession{
         data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
              "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
+        if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
         if let Some(written)=q["written"].as_array(){
             data["visualStudy"]["written"]=json!(written);
         }

@@ -165,6 +165,11 @@ fn window(
     crate::knowledge_media::bind(&mut program,&mut boundary,
         contract("e03","produce/geometry",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
         "decoded","image.transfer")?;
+    let proposal=program["body"]["value"]["bindings"].as_array_mut()
+        .and_then(|v|v.iter_mut().find(|row|row["name"]=="proposal")).ok_or("E_MODEL: E03 rest proposal")?;
+    let raw=proposal["value"].take();
+    proposal["value"]=json!({"op":"geometry.proportions","vertices":v,"joints":j,"tensor":raw,"models":{"op":"get",
+        "value":{"op":"input","path":""},"path":"/visualKnowledge","default":{"op":"const","value":[]}}});
     let id = em.mechanism(
         "produce/geometry",
         program,
