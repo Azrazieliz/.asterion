@@ -276,7 +276,7 @@ impl<'a> Parameters<'a>{
         self.store.retain_live(&live,b,c)
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn step(&mut self,graph:&Value,stage:&Value,sample:&Value,step:u64,ordinal:u64,trainable:&BTreeSet<String>,catalog:&Rows,source:&dyn ParameterSource,parse:&Parse<'_>,controls:[f64;6],changed:&mut BTreeSet<String>,lineage:&mut LineageBatch,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    pub(super) fn step(&mut self,graph:&Value,stage:&Value,sample:&Value,step:u64,ordinal:u64,trainable:&BTreeSet<String>,catalog:&Rows,source:&dyn ParameterSource,parse:&Parse<'_>,controls:[f64;6],attenuate:Option<&str>,changed:&mut BTreeSet<String>,lineage:&mut LineageBatch,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let base=b.live_bytes;let previous=self.held;let before=lineage.held;
         let result=(||->Result<Value>{
             if graph["version"]!=1||graph["origin"]!="asterion-developed"{return Err("E_MODEL: owned typed graph required for streamed acquisition".into());}
@@ -459,7 +459,15 @@ impl<'a> Parameters<'a>{
             // All adjoints and the global clipping scale are now frozen. Each
             // update consumes the same pre-step parameter generation. No later
             // derivative can observe a partially updated parameter.
+            if let Some(key)=attenuate{
+                if merged.len()<2||!merged.contains_key(key)||rate<2e-10{
+                    return Err("E_INTEGRITY: isolated learning-rate comparison changed its active gradient set".into())
+                }
+            }
             for name in merged.keys().cloned().collect::<Vec<_>>(){
+                // Keep the full shared gradient norm, moments and every
+                // optimizer clock identical to the declared-rate control.
+                let rate=if attenuate==Some(name.as_str()){rate*0.5}else{rate};
                 let record=merged.get(&name).ok_or("E_INVARIANT: exact staged gradient")?;
                 let old=self.rows.get(&name).ok_or("E_INVARIANT: streamed selected parameter state")?;
                 let next_step=old["step"].as_u64().ok_or("E_INTEGRITY: optimizer step")?.checked_add(1).ok_or("E_LIMIT: optimizer step")?;

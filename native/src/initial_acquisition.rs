@@ -183,7 +183,7 @@ fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Resu
             allowed.push("maximumSliceWork");
         }
         if let Some(mode)=authority.get("optimizerInvestigation"){
-            if mode!="paired-step/1"{return Err("E_PERMISSION: unknown diagnostic intervention".into())}
+            if mode!="paired-step/1"&&mode!="component-step/1"{return Err("E_PERMISSION: unknown diagnostic intervention".into())}
             allowed.push("optimizerInvestigation");
         }
         exact(authority,&allowed)?;
@@ -651,7 +651,7 @@ fn advance_with_recovery(
         private.as_ref().map(|w| &w.samples),
         warm.as_ref(),
         owned_training::response_spec(&base["capacityMigration"]),
-        request["authority"]["optimizerInvestigation"]=="paired-step/1",
+        request["authority"]["optimizerInvestigation"].as_str(),
     )?;
     if let Some(window) = &private {
         window.store.verify_result(&output, &mut b)?;

@@ -500,14 +500,14 @@ fn reverse(program:&Value,tape:&mut Tape,b:&mut Budget,c:&AtomicBool)->Result<()
 /// moments from descriptive counters or accepting an unrelated cursor is refused.
 pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
     parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>)->Result<Value>{
-    acquire_seeded(program,graphs,inputs,source,b,c,parse,storage,batch,None,None,false)
+    acquire_seeded(program,graphs,inputs,source,b,c,parse,storage,batch,None,None,None)
 }
 
 /// Only an authenticated host acquisition boundary may supply an inherited
 /// parameter bank. A new evidence schedule starts at zero while each owned
 /// parameter retains its exact tensor, optimizer moments, clock and lineage.
 pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
-    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>,transfer:Option<&Value>,paired:bool)->Result<Value>{
+    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>,transfer:Option<&Value>,paired:Option<&str>)->Result<Value>{
     acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,batch,warm,None,transfer,paired)
 }
 
@@ -517,11 +517,11 @@ pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,input
 pub(crate) fn acquire_windowed(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
     parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:&SampleBatch,slice:&AcquisitionSlice)->Result<Value>{
     if storage.is_none(){return Err("E_PERMISSION: adaptive acquisition requires authenticated checkpoint storage".into());}
-    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,Some(batch),None,Some(slice),None,false)
+    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,Some(batch),None,Some(slice),None,None)
 }
 
 fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
-    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>,slice:Option<&AcquisitionSlice>,transfer:Option<&Value>,paired:bool)->Result<Value>{
+    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>,slice:Option<&AcquisitionSlice>,transfer:Option<&Value>,paired:Option<&str>)->Result<Value>{
     if program["schema"]!="asterion.native-acquisition/1"||program["origin"]!="asterion-developed"{
         return Err("E_MODEL: independently owned native acquisition program".into());
     }
@@ -647,7 +647,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let last_memory=actual.map(|sample|crate::native_program::value_bytes(&sample["evidence"],b.max_bytes,0)).collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0);
         b.reserve(last_memory.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained actual acquisition observation")?)?;
         let mut experiment=Value::Null;let mut response_loss=0.0f64;let mut matched=0u64;
-        let investigate=paired&&batch.is_some()&&storage.is_some();
+        let investigate=paired.is_some()&&batch.is_some()&&storage.is_some();
         if investigate{b.reserve(8192)?;}
         let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
         for step in start..end{
@@ -662,6 +662,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             if let Some(disk)=disk.as_mut(){
                 let mut policy=[rate,decay,beta1,beta2,epsilon,clipping];
                 let mut consulted=None;
+                let mut attenuate=None;
                 if investigate&&experiment.is_null()&&!active.is_empty(){
                     // A second already admitted role sharing updated parameters
                     // is a guard against interference. Never widen the window.
@@ -682,13 +683,17 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                         }
                     }
                     let (factor,receipt)=disk.investigate(graph,stage,sample,step,ordinal,active,declarations,
-                        source,parse,policy,guard,b,c)?;
+                        source,parse,policy,guard,
+                        (paired==Some("component-step/1")).then_some(start/call_steps),b,c)?;
                     consulted=guard.map(|(_,_,row,_)|&row["evidence"]);
                     policy[0]*=factor;
                     experiment=receipt;
+                    if experiment["component"]["selected"]==true{
+                        attenuate=Some(field(&experiment["component"],"parameter")?);
+                    }
                 }
                 let mut updated=BTreeSet::new();
-                last=disk.step(graph,stage,sample,step,ordinal,active,declarations,source,parse,policy,&mut updated,&mut lineage,b,c)?;
+                last=disk.step(graph,stage,sample,step,ordinal,active,declarations,source,parse,policy,attenuate,&mut updated,&mut lineage,b,c)?;
                 if let Some(value)=last.get("responseLoss"){
                     response_loss+=value.as_f64().ok_or("E_NUMERIC: matched activation loss")?;
                     matched+=1;
