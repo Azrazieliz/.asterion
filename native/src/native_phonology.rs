@@ -158,6 +158,27 @@ pub fn resolve(model: &Value, request: &Value, policy: &Value, budget: &mut Budg
         policy_rows.is_empty()||policy_rows.len()>extent(&policy["maximumEdges"])? {
         return Err("E_BUDGET: complete captured pronunciation frontier".into());
     }
+    // A selected language span keeps its real neighbors. Otherwise slicing
+    // a word could fabricate a word boundary or discard an acquired rule's
+    // original left/right context. Edges still emit only inside this span.
+    let literal_scope=if let Some(scope)=request.get("literalScope").filter(|v|!v.is_null()){
+        if scope.as_object().is_none_or(|fields|fields.len()!=3||
+            !["text","startScalar","endScalar"].iter().all(|key|fields.contains_key(*key))){
+            return Err("E_TYPE: exact original pronunciation literal scope".into());
+        }
+        let original=text(&scope["text"])?;
+        budget.charge(u64::try_from(original.len())?.saturating_add(1),cancel)?;
+        let original=original.chars().collect::<Vec<_>>();
+        let start=extent(&scope["startScalar"])?;let end=extent(&scope["endScalar"])?;
+        if original.len()>extent(&policy["maximumScalars"])?||start>=end||
+            original.get(start..end)!=Some(utterance.as_slice()){
+            return Err("E_SCOPE: pronunciation span differs from its complete original transcript".into());
+        }
+        Some((original,start))
+    }else{None};
+    let (literal,origin):(&[char],usize)=match &literal_scope{
+        Some((original,start))=>(original.as_slice(),*start),None=>(utterance.as_slice(),0),
+    };
     let mut tags=BTreeMap::<(usize,usize), BTreeSet<&str>>::new();
     if let Some(context)=request.get("context") {
         for source in rows(context)? {
@@ -201,14 +222,16 @@ pub fn resolve(model: &Value, request: &Value, policy: &Value, budget: &mut Budg
             let (after, match_cost)=match candidate {
                 Some(e)=>{
                     let end=position.checked_add(e.surface.len()).ok_or("E_LIMIT: pronunciation literal span")?;
+                    let original_start=origin.checked_add(position).ok_or("E_LIMIT: pronunciation original scalar start")?;
+                    let original_end=origin.checked_add(end).ok_or("E_LIMIT: pronunciation original scalar end")?;
                     let match_cost=e.surface.len().saturating_add(e.left.len()).saturating_add(e.right.len())
                         .saturating_add(e.context.len()).saturating_add(16);
                     budget.charge(match_cost as u64,cancel)?;
                     let word_break=|p:Option<&char>|!p.is_some_and(|c|c.is_alphanumeric());
                     if utterance.get(position..end)!=Some(e.surface.as_slice()) ||
-                        (e.whole_word&&(!word_break(position.checked_sub(1).and_then(|i|utterance.get(i)))||!word_break(utterance.get(end)))) ||
-                        position.checked_sub(e.left.len()).and_then(|i|utterance.get(i..position))!=Some(e.left.as_slice()) ||
-                        end.checked_add(e.right.len()).and_then(|i|utterance.get(end..i))!=Some(e.right.as_slice()) ||
+                        (e.whole_word&&(!word_break(original_start.checked_sub(1).and_then(|i|literal.get(i)))||!word_break(literal.get(original_end)))) ||
+                        original_start.checked_sub(e.left.len()).and_then(|i|literal.get(i..original_start))!=Some(e.left.as_slice()) ||
+                        original_end.checked_add(e.right.len()).and_then(|i|literal.get(original_end..i))!=Some(e.right.as_slice()) ||
                         (!e.context.is_empty()&&!tags.get(&(position,end)).is_some_and(|set|e.context.iter().all(|v|v.as_str().is_some_and(|tag|set.contains(tag))))) {continue;}
                     (end, e.cost)
                 },

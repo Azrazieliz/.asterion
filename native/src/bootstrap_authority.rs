@@ -316,6 +316,16 @@ fn stages(
     if !inherited.is_disjoint(held_out){return Err("E_EVIDENCE: held-out evidence overlaps inherited learning".into());}
     let mut expected=originals.clone();expected.extend(inherited);
     let mut observed = BTreeSet::new();
+    // A verified embedded weight restart retains the source edition's
+    // historical evidence separately from its deliberately fresh numerical
+    // update lineage. Preserve those authenticated roots without inventing
+    // optimizer visits to originals which this job has never consumed.
+    if let Some(origin)=proof.get("recoveryBase"){
+        observed.extend(lineage_roots(&origin["sourceEvidence"])?);
+    }
+    if let Some(evidence)=proof["refinementBase"].get("priorEvidence"){
+        observed.extend(lineage_roots(evidence)?);
+    }
     let mut used = BTreeSet::new();
     let rows = saved["parameters"]
         .as_object()
@@ -342,8 +352,12 @@ fn stages(
                     .ok_or("E_LIMIT: Genesis updates")?;
             }
         }
-        let base=&proof["refinementBase"]["parameters"][name];
-        if !base.is_null(){
+        let base=&super::recovery::optimizer_origin(proof)["parameters"][name];
+        if base["origin"]=="initialized-component/1"{
+            if base["step"]!=0||base["acquisition"]!=json!({"updates":0,"evidence":[],"objectives":[]}){
+                return Err("E_INTEGRITY: new component cannot carry inherited visits".into())
+            }
+        }else if !base.is_null(){
             maximum=maximum.checked_add(base["step"].as_u64().ok_or("E_INTEGRITY: inherited optimizer clock")?)
                 .ok_or("E_LIMIT: cumulative optimizer clock")?;
             eligible.extend(lineage_roots(&base["acquisition"]["evidence"])?);

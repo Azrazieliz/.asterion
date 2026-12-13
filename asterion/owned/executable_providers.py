@@ -351,7 +351,7 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E05":
                 defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto",referenceRole=None,referenceWindow=None,voiceLyrics=[])
             elif item.derivative=="E06":
-                defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True,deliveryMode="auto",locale=None,pronunciationContext=[])
+                defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True,deliveryMode="auto",locale=None,localeSpans=[],pronunciationContext=[])
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],revisionEditSpans=[],
@@ -2882,7 +2882,7 @@ class ExecutableNativeConstructor:
                     profile_id=assembly.identity("asterion.profile")
                     production_id=plan.setdefault("identity",assembly.identity("mechanism/"+operation))
                     study_operation="study/character-voice/"+label
-                    comparison_defaults={"deliveryMode":"auto","score":None,"locale":None,"pronunciationContext":[]}
+                    comparison_defaults={"deliveryMode":"auto","score":None,"locale":None,"localeSpans":[],"pronunciationContext":[]}
                     assembly.program(study_operation,study_program(assembly.namespace,profile_id,production_id,defaults),
                         study_contract(),dependencies=[profile_id,{"table":"mechanisms","id":production_id}],creative=True)
                     audio_study_operations[label]={"operation":assembly.operation(study_operation),"producer":production_id,

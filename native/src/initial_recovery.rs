@@ -5,6 +5,21 @@ use crate::native_session::{acquisition_storage,learning_cycle::Work};
 
 const SCHEMA:&str="asterion.native-recovery-base/1";
 
+pub(super) fn same_representation(before:&Value,after:&Value)->bool{
+    !before.is_null()&&["profile","programs","boundaries","parameters"].iter().all(|key|before[*key]==after[*key])&&
+        ["ownedArchitecture","parameterNames","nativeEvolution"].iter().all(|key|before["source"][*key]==after["source"][*key])&&
+        architecture_growth::same_profile_contracts(&before["source"],&after["source"])&&
+        before["source"]["ownedAssets"]["tokenizer"]==after["source"]["ownedAssets"]["tokenizer"]
+}
+
+/// Both same-host refinement and verified portable re-enrollment preserve
+/// historical parameter clocks. Fresh-optimizer recovery deliberately does
+/// not contribute inherited numerical updates to the next curriculum.
+pub(super) fn optimizer_origin(proof:&Value)->&Value{
+    if proof["recoveryBase"]["schema"]==super::portable_recovery::BASE{&proof["recoveryBase"]}
+    else{&proof["refinementBase"]}
+}
+
 fn pin(v:&Value,key:&str)->Result<()>{
     if operative::field(v,key)?.parse::<Digest>()?==Digest::default(){return Err("E_INTEGRITY: recovery origin pin".into())}Ok(())
 }
@@ -15,6 +30,7 @@ fn zero_digest(size:u64,b:&mut Budget<'_>)->Result<String>{
 }
 
 pub(super) fn check_base(base:&Value,request:&Value,signer:&Value)->Result<()>{
+    if base["schema"]==super::portable_recovery::BASE{return super::portable_recovery::check_base(base,request,signer)}
     exact(base,&["schema","receiptSha256","signerSha256","sourceNamespace","sourceRevision","modelRevision",
         "sourceLineage","sourceEvidence","sourceParameterAcquisition","parameters","representationPreserved","optimizerHistoryPreserved","qualificationRequired"])?;
     if base["schema"]!=SCHEMA||base["signerSha256"]!=*signer||base["optimizerHistoryPreserved"]!=false||
@@ -34,6 +50,9 @@ pub(super) fn check_base(base:&Value,request:&Value,signer:&Value)->Result<()>{
 
 pub(super) fn prepare(raw:&[u8],request:&Value,checked:&owned_graph::Checked,signer:&str,work:&Work,initial:bool,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let receipt=parse(raw,b)?;
+    if receipt["recoveryClass"]==super::portable_recovery::CLASS{
+        return super::portable_recovery::prepare(&receipt,raw,request,checked,signer,work,initial,b)
+    }
     if receipt["schema"]!="asterion.embedded-learning-recovery/1"||receipt["job"]!=request["job"]||
         receipt["profile"]!=request["profile"]||receipt["maximumStorageBytes"]!=request["authority"]["maximumStorageBytes"]||
         receipt["maximumStorageBytes"]!=work.storage||receipt["recoveryClass"]!="verified-embedded-weights-new-optimizer"||
@@ -75,11 +94,7 @@ pub(super) fn prepare(raw:&[u8],request:&Value,checked:&owned_graph::Checked,sig
             baseline[name]=json!({"origin":"new-parameter","step":0,"tensorSha256":hash});fresh.push(name.clone());
         }
     }
-    let old=&receipt["proposal"]["architecture"];let now=&request["proposal"]["architecture"];
-    let representation=!old.is_null()&&fresh.is_empty()&&["profile","programs","boundaries","parameters"].iter().all(|key|old[*key]==now[*key])&&
-        ["ownedArchitecture","parameterNames","nativeEvolution"].iter().all(|key|old["source"][*key]==now["source"][*key])&&
-        architecture_growth::same_profile_contracts(&old["source"],&now["source"])&&
-        old["source"]["ownedAssets"]["tokenizer"]==now["source"]["ownedAssets"]["tokenizer"];
+    let representation=fresh.is_empty()&&same_representation(&receipt["proposal"]["architecture"],&request["proposal"]["architecture"]);
     let base=json!({"schema":SCHEMA,"receiptSha256":format!("{:x}",Sha256::digest(raw)),"signerSha256":signer,
         "sourceNamespace":receipt["sourceNamespace"],"sourceRevision":receipt["sourceRevision"],"modelRevision":receipt["modelRevision"],
         "sourceLineage":receipt["sourceLineage"],"sourceEvidence":receipt["sourceEvidence"],"sourceParameterAcquisition":receipt["sourceParameterAcquisition"],

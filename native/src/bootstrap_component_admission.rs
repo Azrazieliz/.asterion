@@ -1251,7 +1251,7 @@ pub(super) fn admit_checked(
                 .get(wire.as_str())
                 .ok_or("E_MODEL: unobserved parameter")?,
             &records,
-            &proof["refinementBase"]["parameters"][wire],
+            &super::recovery::optimizer_origin(proof)["parameters"][wire],
             b,
         )?;
     }

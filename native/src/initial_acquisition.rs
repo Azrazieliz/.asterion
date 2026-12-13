@@ -40,6 +40,8 @@ mod refinement;
 mod architecture_growth;
 #[path = "initial_recovery.rs"]
 mod recovery;
+#[path = "initial_portable_recovery.rs"]
+mod portable_recovery;
 #[path = "initial_architecture_bridge.rs"]
 mod architecture_bridge;
 use crate::owned_training::CheckpointStorage;
@@ -54,6 +56,14 @@ const RECEIPT: &str = "asterion.initial-native-progress/1";
 /// the same acquisition authority; this confers no qualification or activation.
 pub(crate) fn construct_architecture(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<Value>{
     architecture_growth::construct(proposal,plan,b)
+}
+
+/// Historical P-256 signatures have already crossed the same trusted Java
+/// boundary as ordinary acquisition. The selected, authenticated edition is
+/// the independent native anchor; an imported public key is never authority.
+pub(super) fn verify_portable_journal(request:&[u8],progress:&[u8],origin:&Value,
+    blueprint:Option<&Value>,profile:&str,historical_signer:&str,b:&mut Budget<'_>)->Result<Value>{
+    portable_recovery::authenticate(request,progress,origin,blueprint,profile,historical_signer,b)
 }
 
 struct NoParents;

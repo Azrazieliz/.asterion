@@ -53,6 +53,29 @@ public final class InitialAcquisition {
         return copy;
     }
 
+    /** Authenticate a portable historical journal against the signer digest
+     * independently recovered from its signed embedded edition. The archive's
+     * public key never becomes package authority or the new local enrollment.
+     * Native recovery separately checks these exact bytes against the edition
+     * and revalidates every parameter and optimizer span. */
+    public static byte[][] verifyPortableJournal(byte[] requestUtf8, byte[] requestSignature,
+            byte[] progressUtf8, byte[] progressSignature, PublicKey historicalKey,
+            byte[] independentlyPinnedSignerDigest) throws IOException {
+        if (independentlyPinnedSignerDigest == null || independentlyPinnedSignerDigest.length != 32)
+            throw new IOException("E_PERMISSION: independently pinned historical signer required");
+        try {
+            byte[] expected = independentlyPinnedSignerDigest.clone();
+            if (!MessageDigest.isEqual(expected, fingerprint(historicalKey)))
+                throw new IOException("E_PERMISSION: portable signer differs from authenticated edition");
+            return new byte[][] {
+                checked(requestUtf8, requestSignature, 1 << 20, historicalKey),
+                checked(progressUtf8, progressSignature, 2 << 20, historicalKey)
+            };
+        } catch (GeneralSecurityException ex) {
+            throw new IOException("E_PERMISSION: portable historical journal authentication", ex);
+        }
+    }
+
     /** Advance one explicitly enrolled numerical slice, not a package build. */
     public static byte[] advance(byte[] requestUtf8, byte[] requestSignature,
                                  byte[] previousUtf8, byte[] previousSignature,

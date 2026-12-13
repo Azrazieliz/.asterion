@@ -1,19 +1,26 @@
-//! Reconcile an imported edition with its original private optimizer journal.
-//! No weights, optimizer state or enrollment authority leave the package here.
+//! Authenticate embedded learning origins and restore private learning state.
+//! File content never supplies a storage path or a new source authorization.
 use super::*;
 use sha2::{Digest as _,Sha256};
 use crate::owned_training::CheckpointStorage;
 use std::{fs,io::Write};
 
+#[path="native_portable_recovery.rs"]
+mod portable;
+
 /// A private destination supplied by the independently trusted opening host.
 /// Nothing in a package, mechanism argument or recovery query grants a path.
-pub(super) struct RecoveryGrant{root:PathBuf,maximum:u64,job:String,profile:String,revision:String}
+pub(super) struct RecoveryGrant{root:PathBuf,maximum:u64,job:String,profile:String,revision:String,portable:Option<portable::Grant>}
 impl RecoveryGrant{
     pub(super) fn new(value:&Value)->Result<Self>{
-        if value.as_object().is_none_or(|v|v.len()!=7||v.keys().any(|k|!matches!(k.as_str(),
-            "schema"|"directory"|"maximumStorageBytes"|"job"|"profile"|"sourceRevision"|"allowNewOptimizer")))||
-            value["schema"]!="asterion.embedded-learning-recovery-grant/1"||value["allowNewOptimizer"]!=true{
-            return Err("E_PERMISSION: exact opening-host weight recovery grant".into())
+        let is_portable=value["schema"]=="asterion.portable-learning-recovery-grant/1";
+        let fields=if is_portable{vec!["schema","directory","maximumStorageBytes","job","profile","sourceRevision","restoreOptimizer","portable"]}
+            else{vec!["schema","directory","maximumStorageBytes","job","profile","sourceRevision","allowNewOptimizer"]};
+        let allowed=if is_portable{value["restoreOptimizer"]==true}
+            else{value["schema"]=="asterion.embedded-learning-recovery-grant/1"&&value["allowNewOptimizer"]==true};
+        if value.as_object().is_none_or(|v|v.len()!=fields.len()||fields.iter().any(|key|!v.contains_key(*key)))||
+            !allowed{
+            return Err("E_PERMISSION: exact opening-host learning recovery grant".into())
         }
         let job=operative::field(value,"job")?.to_owned();NamespaceId::from_str(&job)?;
         let profile=operative::field(value,"profile")?.to_owned();
@@ -25,7 +32,8 @@ impl RecoveryGrant{
             root.parent().and_then(|v|v.file_name()).and_then(|v|v.to_str())!=Some(job.as_str())||
             root.parent().and_then(|v|v.parent()).and_then(|v|v.file_name()).and_then(|v|v.to_str())!=Some("nexus-creator-components")||
             root.canonicalize()?!=root||!root.is_dir(){return Err("E_PERMISSION: dedicated private recovery job required".into())}
-        Ok(Self{root,maximum,job,profile,revision})
+        let portable=if is_portable{Some(portable::Grant::new(&value["portable"],&root)?)}else{None};
+        Ok(Self{root,maximum,job,profile,revision,portable})
     }
 }
 
@@ -183,9 +191,9 @@ impl NativeSession {
         Ok(json!({"dtype":"f32le","shape":d["shape"],"bytes":size,"sha256":d["sha256"],"nativeSpans":spans}))
     }
 
-    /// Reconstructs weights directly from the authenticated package. The
-    /// result is a fresh learning origin; it cannot masquerade as an old
-    /// completed curriculum or a recovered historical optimizer checkpoint.
+    /// Reconstruct weights, or restore separately supplied exact moments under
+    /// this edition's historical pins. Both variants enroll a fresh learning
+    /// job and never masquerade as a newly completed historical curriculum.
     pub(super) fn recover_learning_state(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let grant=self.learning_recovery.as_deref().ok_or("E_PERMISSION: no opening-host learning recovery grant")?;
         let profile=format!("E{:02}",match self.source.reader.manifest().manifest.profile{Some(Profile::Executable(n))=>n,_=>0});
@@ -195,6 +203,14 @@ impl NativeSession {
         let directory=grant.root.parent().ok_or("E_PERMISSION: recovery job directory")?;
         let work=learning_cycle::Work::open(&json!({"journal":directory,"maximumJournalBytes":grant.maximum,"maximumStateBytes":2<<20}),"spans",true)?;
         if work.root!=grant.root{return Err("E_PERMISSION: recovery storage changed".into())}
+        if let Some(portable)=&grant.portable{
+            drop(descriptors);
+            let held=crate::native_program::value_bytes(&origin,b.limits.memory_bytes,0)?.checked_add(
+                blueprint.as_ref().map(|plan|crate::native_program::value_bytes(plan,b.limits.memory_bytes,0)).transpose()?.unwrap_or(0))
+                .ok_or("E_LIMIT: retained portable edition anchor")?;
+            let available=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: portable verification after edition anchors")?;
+            return b.with_memory_cap(available,|b|portable::restore(self,grant,portable,&work,&origin,blueprint.as_ref(),b))
+        }
         let mut footprint=work.storage_footprint(b)?.bytes;let mut parameters=json!({});
         for (name,d) in &descriptors{
             b.branch()?;let wire=format!("parameter/{name}");

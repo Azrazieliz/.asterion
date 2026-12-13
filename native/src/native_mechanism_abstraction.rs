@@ -1,9 +1,10 @@
-//! Typed least-general-generalization of actual discovered numerical terms.
+//! Typed least-general-generalization of actual discovered native terms.
 //! This operates on the emitted native AST, never on a description of a
-//! mechanism. It retains arithmetic heads and operand order, abstracts
+//! mechanism. It retains operation heads, scopes and operand order, abstracts
 //! compatible measured leaves only, and proves exact expansion before any
 //! portable function is installed. No independent quality claim is made.
 use super::*;
+#[path="native_mechanism_fragments.rs"]mod fragments;
 
 const PREFIX:&str="induction.abstraction.";
 const MAX_HOLES:usize=32;
@@ -16,12 +17,15 @@ fn leaf_type(term:&Value,inputs:&[Field<'_>])->Option<Value>{
     match term["op"].as_str()?{
         "input" if term.as_object()?.len()==2=>{
             let path=term["path"].as_str()?;
-            let field=inputs.iter().find(|f|f.path==path&&f.kind=="number")?;
-            Some(json!({"kind":"measured-numeric-port","semanticType":field.semantic,"unit":field.unit}))
+            let field=inputs.iter().find(|f|f.path==path)?;
+            Some(json!({"kind":"measured-native-port","nativeKind":field.kind,"semanticType":field.semantic,"unit":field.unit,
+                "rowPorts":field.row_ports.iter().map(|p|json!({"path":p.path,"kind":p.kind,"semanticType":p.semantic,"unit":p.unit})).collect::<Vec<_>>()}))
         },
         "const" if term.as_object()?.len()==2=>{
-            let value=&term["value"];numeric(value).ok()?;
-            Some(json!({"kind":"numeric-literal","representation":if value.is_f64(){"real"}else if value.is_i64(){"signed"}else{"unsigned"}}))
+            let value=&term["value"];
+            let kind=if value.is_number(){numeric(value).ok()?;if value.is_f64(){"real"}else if value.is_i64(){"signed"}else{"unsigned"}}
+                else if value.is_string(){"text"}else if value.is_boolean(){"boolean"}else if value.is_null(){"null"}else{return None;};
+            Some(json!({"kind":"native-literal","representation":kind}))
         },
         _=>None,
     }
@@ -35,25 +39,52 @@ fn arithmetic(term:&Value)->Option<(&str,&Vec<Value>)>{
     let args=term["args"].as_array()?;
     (!args.is_empty()&&args.len()<=16).then_some((operator,args))
 }
+// Only these operands are unconditionally evaluated by the existing
+// native evaluator. Iteration bodies, conditional arms, default values
+// and short-circuit operands remain exact opaque structure. Abstracting
+// one of their leaves into an eager call argument would change behavior.
+fn form(term:&Value,b:&mut Budget<'_>)->Result<Option<(Value,Vec<String>)>>{
+    let Some(op)=term["op"].as_str()else{return Ok(None);};
+    let mut paths=Vec::new();
+    match op{
+        "arithmetic"=>{let Some((_,args))=arithmetic(term)else{return Ok(None);};for i in 0..args.len(){paths.push(format!("/args/{i}"));}},
+        "compare"|"concat"=>{let Some(args)=term["args"].as_array()else{return Ok(None);};for i in 0..args.len(){paths.push(format!("/args/{i}"));}},
+        "array"=>{let Some(items)=term["items"].as_array()else{return Ok(None);};for i in 0..items.len(){paths.push(format!("/items/{i}"));}},
+        "record"=>{let Some(fields)=term["fields"].as_object()else{return Ok(None);};for key in fields.keys(){paths.push(format!("/fields/{}",escape(key)));}},
+        "get"=>{paths.push("/value".into());if !term["path"].is_string(){paths.push("/path".into());}},
+        "at"=>{paths.push("/value".into());paths.push("/key".into());},
+        "length"|"not"|"map"|"filter"|"sort"|"unique"|"group"=>paths.push("/value".into()),
+        "fold"=>{paths.push("/value".into());paths.push("/initial".into());},
+        "if"|"assert"=>paths.push("/condition".into()),
+        "let"|"and"|"or"|"linear.solve"|"linear.rowProjection"=>{},
+        _=>return Ok(None),
+    }
+    let bytes=value_bytes(term,b.limits.memory_bytes,0)?;b.charge(bytes.div_ceil(8)+paths.len()as u64+1,0)?;
+    if bytes>b.limits.memory_bytes/16{return Ok(None);}
+    let mut skeleton=term.clone();
+    for path in &paths{let Some(value)=skeleton.pointer_mut(path)else{return Ok(None);};*value=Value::Null;}
+    Ok(Some((skeleton,paths)))
+}
 fn generalize(left:&Value,right:&Value,inputs:&[Field<'_>],holes:&mut Vec<Hole>,b:&mut Budget<'_>,depth:u32)->Result<Option<Value>>{
     b.branch()?;
     if depth>b.limits.depth.min(32){return Ok(None);}
+    if left==right{return Ok(Some(left.clone()));}
     if let (Some(a),Some(z))=(leaf_type(left,inputs),leaf_type(right,inputs)){
         if a!=z{return Ok(None);}
-        if left==right{return Ok(Some(left.clone()));}
         let index=if let Some(index)=holes.iter().position(|h|h.left==*left&&h.right==*right&&h.kind==a){index}else{
             if holes.len()>=MAX_HOLES{return Ok(None);}
             holes.push(Hole{left:left.clone(),right:right.clone(),kind:a});holes.len()-1
         };
         return Ok(Some(json!({"op":"var","name":format!("measured{index}")})));
     }
-    let (Some((a,aa)),Some((z,za)))=(arithmetic(left),arithmetic(right))else{return Ok(None);};
-    if a!=z||aa.len()!=za.len(){return Ok(None);}
-    let mut args=Vec::new();
-    for (x,y) in aa.iter().zip(za){
-        let Some(term)=generalize(x,y,inputs,holes,b,depth+1)?else{return Ok(None);};args.push(term);
+    let (Some((mut a,paths)),Some((z,other)))=(form(left,b)?,form(right,b)?)else{return Ok(None);};
+    if a!=z||paths!=other{return Ok(None);}
+    for path in paths{
+        let Some(term)=generalize(left.pointer(&path).ok_or("E_INTEGRITY: abstraction operand")?,
+            right.pointer(&path).ok_or("E_INTEGRITY: matching abstraction operand")?,inputs,holes,b,depth+1)?else{return Ok(None);};
+        *a.pointer_mut(&path).ok_or("E_INTEGRITY: abstraction operand layout")?=term;
     }
-    Ok(Some(ar(a,args)))
+    Ok(Some(a))
 }
 fn match_term(pattern:&Value,term:&Value,inputs:&[Field<'_>],holes:&[Hole],args:&mut [Option<Value>],b:&mut Budget<'_>,depth:u32)->Result<bool>{
     b.branch()?;
@@ -65,11 +96,13 @@ fn match_term(pattern:&Value,term:&Value,inputs:&[Field<'_>],holes:&[Hole],args:
         if let Some(old)=&args[index]{return Ok(old==term);}
         args[index]=Some(term.clone());return Ok(true);
     }
-    if let Some((operator,children))=arithmetic(pattern){
-        let Some((actual,values))=arithmetic(term)else{return Ok(false);};
-        if operator!=actual||children.len()!=values.len(){return Ok(false);}
-        for (x,y) in children.iter().zip(values){
-            if !match_term(x,y,inputs,holes,args,b,depth+1)?{return Ok(false);}
+    if pattern==term{return Ok(true);}
+    if let Some((shape,paths))=form(pattern,b)?{
+        let Some((other,actual))=form(term,b)?else{return Ok(false);};
+        if shape!=other||paths!=actual{return Ok(false);}
+        for path in paths{
+            if !match_term(pattern.pointer(&path).ok_or("E_INTEGRITY: abstraction pattern operand")?,
+                term.pointer(&path).ok_or("E_INTEGRITY: abstraction invocation operand")?,inputs,holes,args,b,depth+1)?{return Ok(false);}
         }
         Ok(true)
     }else{Ok(pattern==term)}
@@ -137,28 +170,18 @@ pub(super) fn mine(laws:&BTreeMap<String,Value>,outputs:&[Field<'_>],inputs:&[Fi
         functions.insert(name,function);
         if attempts>=MAX_ATTEMPTS||functions.len()>=24{break;}
     }
+    let structural=fragments::mine(&mut factored,&mut functions,&mut witnesses,inputs,b)?;
     Ok((factored,Value::Object(functions),json!({"schema":"asterion.native-induced-abstractions/1","attempts":attempts,
-        "boundedFrontier":attempts>=MAX_ATTEMPTS,"functions":witnesses,"independentAcceptance":false})))
+        "boundedFrontier":attempts>=MAX_ATTEMPTS,"functions":witnesses,"nativeFragmentSearch":structural,"independentAcceptance":false})))
 }
 fn expand_function(value:&Value,arguments:&BTreeMap<String,&Value>,b:&mut Budget<'_>,depth:u32)->Result<Value>{
-    b.charge(1,0)?;
-    if depth>b.limits.depth.min(64){return Err("E_RESOURCE_EXHAUSTED: abstraction expansion depth".into());}
-    match value["op"].as_str(){
-        Some("var") if value.as_object().is_some_and(|m|m.len()==2)=>{
-            let name=operative::field(value,"name")?;
-            let argument=arguments.get(name).ok_or("E_INTEGRITY: unbound typed abstraction parameter")?;
-            if !matches!(argument["op"].as_str(),Some("const"|"input"))||argument.as_object().is_none_or(|m|m.len()!=2){
-                return Err("E_INTEGRITY: abstraction argument is not an exact measured leaf".into());
-            }
-            Ok((**argument).clone())
-        },
-        Some("const"|"input") if value.as_object().is_some_and(|m|m.len()==2)=>Ok(value.clone()),
-        _=>{
-            let (operator,children)=arithmetic(value).ok_or("E_INTEGRITY: abstraction contains an unapproved operation or lexical scope")?;
-            let mut args=Vec::new();for child in children{args.push(expand_function(child,arguments,b,depth+1)?);}
-            Ok(ar(operator,args))
+    for argument in arguments.values(){
+        if !matches!(argument["op"].as_str(),Some("const"|"input"))||argument.as_object().is_none_or(|m|m.len()!=2){
+            return Err("E_INTEGRITY: abstraction argument is not an exact measured leaf".into());
         }
     }
+    check_discovered_term(value,b,depth)?;
+    fragments::substitute(value,arguments,&BTreeSet::new(),b,depth)
 }
 fn expand_tree(value:&Value,functions:&Value,used:&mut BTreeSet<String>,b:&mut Budget<'_>,depth:u32,remaining:&mut u64)->Result<Value>{
     b.charge(1,0)?;
@@ -193,7 +216,7 @@ fn expand_tree(value:&Value,functions:&Value,used:&mut BTreeSet<String>,b:&mut B
     }
 }
 pub(super) fn expand(program:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let functions=program["functions"].as_object().filter(|m|m.len()<=24).ok_or("E_INTEGRITY: bounded owned abstraction catalog")?;
+    let functions=program["functions"].as_object().filter(|m|m.len()as u64<=b.limits.memory_bytes/1024).ok_or("E_INTEGRITY: bounded owned abstraction catalog")?;
     if functions.is_empty(){return Ok(program["body"].clone());}
     let mut used=BTreeSet::new();let mut remaining=(b.limits.memory_bytes/128).min(1_000_000);
     let result=expand_tree(&program["body"],&program["functions"],&mut used,b,0,&mut remaining)?;

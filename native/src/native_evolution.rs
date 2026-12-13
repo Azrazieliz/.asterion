@@ -314,6 +314,11 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 frozen_sources(q,&authority,&policy,&namespace,budget)?;
                 let scope:BTreeSet<String>=serde_json::from_value(q["scope"].clone())?;
                 if scope.is_empty()||!scope.is_subset(&policy.authorized_scope){return Err("E_PERMISSION: evaluation scope outside frozen release".into());}
+                let established=state.allocations.values().filter(|old|old.namespace==namespace&&old.candidate==baseline)
+                    .filter_map(|old|old.competence_profile.as_ref()).collect::<BTreeSet<_>>();
+                if !established.is_empty()&&q.get("competence").is_none(){
+                    return Err("E_EVALUATION: established competence cannot be downgraded to a legacy narrow allocation".into());
+                }
                 let competence=if let Some(value)=q.get("competence"){
                     verify_statement(&authority.trust,&authority.namespace,"competence-contract",value,&q["competenceProof"])?;
                     let contract:crate::native_competence::Contract=serde_json::from_value(value.clone())?;
@@ -327,10 +332,16 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                         let old:crate::native_competence::Contract=serde_json::from_value(previous["contract"].clone())?;
                         contract.preserves_inventory(&old)?;
                     }
-                    let established=state.allocations.values().filter(|old|old.namespace==namespace&&old.candidate==baseline)
-                        .filter_map(|old|old.competence_profile.as_ref()).collect::<BTreeSet<_>>();
                     if !established.is_empty()&&!contract.predecessor_profile.as_ref().is_some_and(|id|established.contains(id)){
                         return Err("E_EVALUATION: retained predecessor competence profile cannot be omitted from succession".into());
+                    }
+                    // Several independent qualifications of the same revision
+                    // may protect different capabilities. Selecting one parent
+                    // does not erase the other already established inventories.
+                    for digest in &established{
+                        let previous=authority.retained(digest,"competence-profile",budget)?;
+                        let old:crate::native_competence::Contract=serde_json::from_value(previous["contract"].clone())?;
+                        contract.preserves_inventory(&old)?;
                     }
                     Some(contract)
                 }else{None};
@@ -484,8 +495,18 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
             "promotionWitness"=>{
                 let id=operative::field(q,"allocation")?;let allocation=state.allocations.get(id).ok_or("E_EVALUATION: allocation missing")?;
                 require_release_allocation(allocation.initial_comparison.as_ref())?;
-                if allocation.competence.as_ref().is_some_and(|contract|contract.activation!="whole_revision"){
+                let contract=allocation.competence.as_ref().ok_or("E_SCOPE: whole producer promotion requires an independently qualified competence contract; legacy narrow reviews remain scoped evidence")?;
+                if contract.activation!="whole_revision"{
                     return Err("E_SCOPE: a component qualification cannot replace a whole producer head; retain its scoped certificate for an independently routable consumer".into());
+                }
+                // A qualification added after allocation still protects the
+                // baseline. Never publish a stale comparison that silently
+                // omits its newly established preservation requirements.
+                for digest in state.allocations.values().filter(|old|old.namespace==allocation.namespace&&old.candidate==allocation.baseline)
+                    .filter_map(|old|old.competence_profile.as_ref()).collect::<BTreeSet<_>>(){
+                    let previous=authority.retained(digest,"competence-profile",budget)?;
+                    let old:crate::native_competence::Contract=serde_json::from_value(previous["contract"].clone())?;
+                    contract.preserves_inventory(&old)?;
                 }
                 let digest=allocation.review_digest.as_ref().ok_or("E_PENDING: independent review required")?;
                 let review=authority.retained(digest,"independent-review",budget)?;

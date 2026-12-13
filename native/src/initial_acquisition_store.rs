@@ -246,6 +246,7 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
             if operative::field(base,field)?.parse::<Digest>()?==Digest::default(){return Err("E_INTEGRITY: refinement pin".into());}
         }
     }
+    let inherited=super::recovery::optimizer_origin(receipt);
     for (name, descriptor) in catalog {
         let row = rows
             .get(name)
@@ -271,8 +272,8 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
         if row["tensor"]["sha256"] != receipt["tensorSha256"][name]
             || row["tensor"]["shape"] != descriptor["shape"]
             || row["step"].as_u64().is_none_or(|n| {
-                let inherited=if base.is_null(){Some(0)}else{base["parameters"][name]["step"].as_u64()};
-                inherited.is_none_or(|old|n<old||old.checked_add(step).is_none_or(|end|n>end))
+                let prior=if inherited.is_null(){Some(0)}else{inherited["parameters"][name]["step"].as_u64()};
+                prior.is_none_or(|old|n<old||old.checked_add(step).is_none_or(|end|n>end))
             })
             || row["acquisition"]["updates"] != row["step"]
             || (receipt["complete"] == true

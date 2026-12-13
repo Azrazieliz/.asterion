@@ -534,17 +534,28 @@ def voice_program(namespace, plan, operations):
     pronunciation_decode=learned_route("no-lattice-for-selected-locale")
     if lattices:
         selected_locale=branch(compare("eq",var("requestedLocale"),const(None)),const(lattices["defaultLocale"]),var("requestedLocale"))
-        raw_context=get(inputs,"/pronunciationContext",None)
+        raw_context=var("pronunciationContext")
         lexical_decode={"op":"text.resolve-pronunciation","model":get(var("localeProfile"),"/model"),"policy":get(var("localeProfile"),"/policy"),
-            "request":record(text=var("text"),locale=selected_locale,
-                context=branch(compare("eq",raw_context,const(None)),const([]),raw_context))}
+            "request":merge(record(text=var("text"),locale=selected_locale,
+                context=branch(compare("eq",raw_context,const(None)),const([]),raw_context)),
+                branch(compare("eq",var("literalScope"),const(None)),const({}),record(literalScope=var("literalScope"))))}
         pronunciation_decode=branch(compare("in",selected_locale,const(list(lexical_profiles))),bind([
             ("localeProfile",at(const(lexical_profiles),selected_locale)),("lexicalCandidates",lexical_decode)],
             branch(and_(get(var("lexicalCandidates"), "/complete"), compare("eq", length(get(var("lexicalCandidates"), "/values")), const(0))),
                 learned_route("owned-lattice-has-no-complete-literal-route"),record(decoded=var("lexicalCandidates"),
                     authority=const("source-owned-pronunciation-lattice"),latticeFallback=const(None),
                     sourceRevision=get(var("lexicalCandidates"),"/sourceRevision")))), pronunciation_decode)
+    functions["voice.pronunciation-route"]=function(["text","encoded","requestedLocale","pronunciationContext","literalScope"],pronunciation_decode)
+    from .voice_multilingual_native import multilingual_functions
+    functions.update(multilingual_functions(namespace,plan,entries,supported_locales))
     capture=record(transcript=var("text"),instruction=const("") if observer else get(inputs,"/instruction"),sourceScore=get(inputs,"/score",None))
+    capture=branch(compare("eq",length(var("localeSpans")),const(0)),capture,merge(capture,record(localeSpans=var("localeSpans"))))
+    span_input=get(inputs,"/localeSpans",None)
+    context_input=get(inputs,"/pronunciationContext",None)
+    routed=branch(compare("eq",length(var("localeSpans")),const(0)),
+        call("voice.pronunciation-route",var("text"),var("encoded"),var("requestedLocale"),context_input,const(None)),
+        call("voice.multilingual-pronunciation",var("text"),var("localeSpans"),capture,
+            branch(compare("eq",context_input,const(None)),const([]),context_input),get(inputs,"/seed")))
     supplied_transcript=get(inputs,"/transcript",None)
     transcript_unspecified=branch(compare("eq",supplied_transcript,const(None)),const(True),
         compare("eq",length(supplied_transcript),const(0)))
@@ -567,14 +578,18 @@ def voice_program(namespace, plan, operations):
         ("source", branch(compare("eq", length(var("source_handles")), const(0)), const(None), source_audio)),
         *text_inputs,
         ("text", require(and_(compare("gt", length(var("text")), const(0)), compare("le", length(var("text")), const(plan["maximum_transcript_characters"]))), var("text"), "complete-vocal-transcript-resource-profile")),
-        ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=branch(compare("eq",requested_locale,const(None)),
+        ("localeSpans",call("voice.locale-spans",var("text"),branch(compare("eq",span_input,const(None)),const([]),span_input))),
+        ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=branch(or_(compare("eq",requested_locale,const(None)),
+            compare("gt",length(var("localeSpans")),const(0))),
             capture,merge(capture,record(locale=requested_locale))))), "/result")),
-        ("pronunciationRoute", pronunciation_decode),
+        ("pronunciationRoute", routed),
         ("pronunciationChoice", call("choose",get(var("pronunciationRoute"),"/decoded"),get(inputs,"/seed"),const(True))),
         ("pronunciation", get(var("pronunciationChoice"),"/value")),
-        ("pronunciationAuthority",record(requestedLocale=var("requestedLocale"),effectiveLocale=get(var("pronunciation"),"/language"),
+        ("pronunciationAuthority",merge(record(requestedLocale=var("requestedLocale"),effectiveLocale=get(var("pronunciation"),"/language"),
             route=get(var("pronunciationRoute"),"/authority"),fallback=get(var("pronunciationRoute"),"/latticeFallback"),
-            sourceRevision=get(var("pronunciationRoute"),"/sourceRevision"))),
+            sourceRevision=get(var("pronunciationRoute"),"/sourceRevision")),
+            branch(compare("eq",length(var("localeSpans")),const(0)),const({}),record(localeSpans=var("localeSpans"),
+                spanAuthorities=get(var("pronunciationRoute"),"/spanAuthorities",[]),effectiveLocales=get(var("pronunciation"),"/languages",[]))))),
         ("phonology_order", monotone),
         ("coverage", require(covered, const(True), "complete-literal-pronunciation-coverage")),
     ]

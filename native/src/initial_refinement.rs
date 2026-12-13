@@ -7,7 +7,7 @@ use std::{collections::BTreeMap,fs,io::{Read,Write}};
 
 pub(super) struct Parent<'a>{pub request:&'a [u8],pub progress:&'a [u8],pub grant:&'a Grant}
 
-fn same_moment_dynamics(previous:&Value,next:&Value)->bool{
+pub(super) fn same_moment_dynamics(previous:&Value,next:&Value)->bool{
     // Learning rate, regularization, epsilon and clipping may be refined
     // within the newly admitted numerical policy. Adam's moments and bias
     // correction retain their original beta dynamics and cumulative clocks.

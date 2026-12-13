@@ -7,8 +7,8 @@ from ..knowledge_providers import (
 
 def study_contract():
     contract=ordinary_contract("voice","matched-character-study",
-        ["referenceIdentity","candidateIdentity","transcript","deliveryMode","score","locale","pronunciationContext","seed"],
-        ["artifacts","objects","outputs","studyObject","comparisonReceipt","state"],nullable=["score","locale","pronunciationContext"])
+        ["referenceIdentity","candidateIdentity","transcript","deliveryMode","score","locale","localeSpans","pronunciationContext","seed"],
+        ["artifacts","objects","outputs","studyObject","comparisonReceipt","state"],nullable=["score","locale","localeSpans","pronunciationContext"])
     for role in ("referenceIdentity","candidateIdentity"):
         contract["inputs"][role].update(semantic_id="asterion:voice/character-identity-provider",native_type="asterion:native-operation-handle")
     return contract
@@ -20,10 +20,12 @@ def study_program(namespace,profile_id,producer,defaults):
     owner={"op":"native.query","request":R(namespace=C(namespace),revision=C("self"),
         operation=C("get"),kind=C("objects"),id=C(profile_id),limit=C(1))}
     revision=G(V("owner"),"/revision")
+    raw_spans=G(I(),"/localeSpans",C(None))
+    locale_spans=T(Q("eq",raw_spans,C(None)),C([]),raw_spans)
     def realize(role):
         inputs=Merge(C(defaults),R(instruction=C("Matched Character voice study"),revision=revision,seed=I("/seed"),
             voiceIdentity=I("/"+role),transcript=I("/transcript"),deliveryMode=I("/deliveryMode"),
-            score=I("/score"),locale=I("/locale"),
+            score=I("/score"),locale=I("/locale"),localeSpans=locale_spans,
             pronunciationContext=T(Q("eq",I("/pronunciationContext"),C(None)),C([]),I("/pronunciationContext"))))
         return {"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),operation=C(producer),inputs=inputs)}
     envelope=V("envelope");result=V("result");artifact=V("artifact")
@@ -43,7 +45,8 @@ def study_program(namespace,profile_id,producer,defaults):
         Q("eq",G(artifact,"/mime"),C("audio/wav")),Q("eq",pin(G(payload,"/identity")),pin(role)),
         Q("eq",pin(G(V("realization"),"/source")),pin(role)),
         Q("eq",G(V("realization"),"/receiverAdaptation"),C(False)),Q("gt",G(payload,"/samples"),C(0)),
-        Q("eq",G(payload,"/transcript"),I("/transcript")),Q("gt",G(payload,"/sampleRate"),C(0))),
+        Q("eq",G(payload,"/transcript"),I("/transcript")),
+        Q("eq",G(payload,"/pronunciation/localeSpans",C([])),locale_spans),Q("gt",G(payload,"/sampleRate"),C(0))),
         R(object=V("id"),owner=pin(role),sampleRate=G(payload,"/sampleRate"),samples=G(payload,"/samples"),
             waveformSha256=G(artifact,"/sha256"),clock=R(score=G(payload,"/score"),performanceDigest={
                 "op":"digest","domain":"E06-matched-requested-vocal-performance/1","value":G(payload,"/performance")}),
@@ -54,7 +57,7 @@ def study_program(namespace,profile_id,producer,defaults):
         title=C("Matched Character voice comparison"),role=C("executable.results"),medium=C("audio-study"),
         comparisons=List(R(reference=G(left,"/object"),generated=G(right,"/object"),alignment=R(
             offsetSeconds=C({"numerator":0,"denominator":1})))),comparisonReceipt=V("receipt")))
-    brief=R(transcript=I("/transcript"),score=I("/score"),locale=I("/locale"),deliveryMode=I("/deliveryMode"))
+    brief=R(transcript=I("/transcript"),score=I("/score"),locale=I("/locale"),localeSpans=locale_spans,deliveryMode=I("/deliveryMode"))
     return Program(L([("owner",owner)],Require(Both(Q("eq",Len(G(V("owner"),"/records")),C(1)),
         Q("ne",G(I("/referenceIdentity"),"/namespace"),G(I("/candidateIdentity"),"/namespace")),
         Q("gt",Len(I("/transcript")),C(0)),Q("in",I("/deliveryMode"),C(["auto","speech","singing"]))),
