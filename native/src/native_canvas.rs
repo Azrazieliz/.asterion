@@ -56,7 +56,8 @@ impl NativeSession{
         }
         let config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision()});
         if q["mode"]=="inspect"{return Ok(config)}
-        let overview=q["mode"]=="layout";
+        let stage=q["mode"].as_str().ok_or("E_TYPE: canvas mode")?;
+        let overview=matches!(stage,"layout"|"contextProbe"|"flowProbe"|"decodeProbe");
         if !overview&&q["mode"]!="refine"{return Err("E_TYPE: canvas mode".into())}
         let (cw,ch)=(axis(&q["width"],8192)?,axis(&q["height"],8192)?);
         let x=q["x"].as_u64().filter(|n|*n<cw as u64).ok_or("E_FRAME: window x")? as usize;
@@ -73,9 +74,28 @@ impl NativeSession{
             }
             Ok(r["result"].take())
         };
+        // Controlled component substitution across separately admitted
+        // revisions. Intermediate activations are ephemeral, never weights.
+        // Each call has the same output lease and shape checks as layout.
+        let emit=|key:&str,data:Value,b:&mut Budget<'_>|->Result<Value>{
+            let mut answer=json!({"revision":self.source.revision(),"qualityAccepted":false});
+            answer[key]=data;
+            b.output(&answer)?;
+            Ok(answer)
+        };
+        let mut source=None;
+        let state=if stage=="decodeProbe"{
+            let state=&q["state"];
+            if state["shape"]!=json!([1,lc,lh,lw])||state["values"].as_array().is_none_or(|a|a.len()!=lc*lh*lw){
+                return Err("E_SHAPE: intervention latent".into())
+            }
+            state.clone()
+        }else{
         let text=operative::field(q,"instruction")?;
         if text.trim().is_empty(){return Err("E_TYPE: empty image instruction".into())}
-        let mut brief=call("context",json!({"text":text}),b)?;
+        let mut brief=if stage=="flowProbe"{
+            q["brief"].clone()
+        }else{call("context",json!({"text":text}),b)?};
         let t=axis(&brief["context"]["shape"][1],slots)?;
         if brief["context"]["shape"]!=json!([1,t,dim])||brief["mask"]["shape"]!=json!([1,1,1,t]){
             return Err("E_SHAPE: visual context".into())
@@ -84,6 +104,7 @@ impl NativeSession{
             let v=brief[port]["values"].as_array_mut().filter(|v|v.len()==t*stride).ok_or("E_SHAPE: acquired text features")?;
             v.resize(slots*stride,json!(0));brief[port]["shape"]=shape;
         }
+        if stage=="contextProbe"{return emit("brief",brief,b)}
         let seed=bytes(operative::field(q,"seed")?,32)?;
         let mut key=Sha256::new();
         key.update(b"asterion.canvas-noise/1");key.update(seed);
@@ -106,16 +127,19 @@ impl NativeSession{
         let mut args=json!({"native":brief["context"],"native_mask":brief["mask"],
             "state":{"shape":[1,lc,lh,lw],"values":noise},"time":{"shape":[1],"values":[0]}});
         drop(brief);drop(noise);
-        let source=if overview{None}else{
+        if !overview{
             let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
             let values=(0..channels).flat_map(|k|rgba.chunks_exact(4).map(move|p|(p[k]as f32/127.5)-1.)).collect::<Vec<_>>();
             let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
             args["source"]=encoded["outputs"]["latent"].take();
             if args["source"]["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: encoded parent".into())}
-            Some(rgba)
-        };
+            source=Some(rgba);
+        }
         let mut evolved=call(if overview{"flow"}else{"flow-source"},args,b)?;
         let state=evolved["outputs"]["state"].take();
+        if stage=="flowProbe"{return emit("state",state,b)}
+        state
+        };
         let mut decoded=call("decode",json!({"latent":state}),b)?;
         let raw=decoded["outputs"]["media"].take();
         if raw["shape"]!=json!([1,channels,h,w]){return Err("E_SHAPE: actual decoded region".into())}
