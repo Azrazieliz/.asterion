@@ -591,6 +591,10 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
                 budget.release(parsed);
             }
             if beam.tokens.len()>=capacity&&beam.states.iter().any(|state|!state.is_empty()){capacity_exhausted=true;incomplete=true;}
+            let frontier=if !guide&&guidance.active(){
+                budget.charge(beam.raw.len()as u64*128+1024,cancel)?;
+                guidance.frontier(&beam.raw)
+            }else{(0,0)};
             for (&token,piece)in pieces.iter().filter(|_|beam.tokens.len()<capacity){
                 if token>=vocabulary{return Err("E_MODEL: owned tokenizer exceeds output vocabulary".into());}
                 let states=grammar.consume(&beam.states,&beam.raw,piece,budget,cancel)?;if states.is_empty(){continue;}
@@ -612,7 +616,7 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
                 let mut raw=Vec::new();raw.try_reserve_exact(count)?;raw.extend_from_slice(&beam.raw);raw.extend_from_slice(piece);
                 let remaining=if !guide&&guidance.active(){
                     budget.charge(count as u64+96*48,cancel)?;
-                    guidance.remaining(&raw)
+                    guidance.remaining(&raw,frontier)
                 }else{remaining};
                 insert_beam(&mut expanded,Beam{remaining,score:beam.score+row[token]as f64-normalizer,tokens,states,raw,held,parent:parent.clone()},beam_width,&mut discarded,budget);
             }

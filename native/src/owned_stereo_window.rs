@@ -57,6 +57,20 @@ pub(crate) fn rectified(q:&Value,left:RgbaImage,right:RgbaImage,b:&mut Budget,c:
         observed.push(hit);
     }}
     let mut faces=Vec::new();
+    // Disambiguate diagonals in world coordinates. Area divided by
+    // squared edge length is scale invariant. A folded quad is penalised
+    // by the angle between the two oriented face normals.
+    let shape=|face:[usize;3]|->Option<([f64;3],f64)>{
+        let [Some(a),Some(z),Some(d)]=face.map(|k|points[k])else{return None};
+        let u:[f64;3]=std::array::from_fn(|k|z[k]-a[k]);
+        let v:[f64;3]=std::array::from_fn(|k|d[k]-a[k]);
+        let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+        let area=libm::sqrt(n.iter().map(|x|x*x).sum::<f64>());
+        let size=(0..3).map(|k|u[k]*u[k]+v[k]*v[k]+(v[k]-u[k]).powi(2)).sum::<f64>();
+        if !area.is_finite()||!size.is_finite()||area<=size*1e-8{return None}
+        Some((n.map(|x|x/area),libm::sqrt(12.)*area/size))
+    };
+    b.charge((rows*columns)as u64*1800,c)?;
     for row in 0..rows-1{for col in 0..columns-1{
         let i=row*columns+col;
         let [a0,b0,c0,d0]=[i,i+1,i+columns,i+columns+1];
@@ -65,12 +79,23 @@ pub(crate) fn rectified(q:&Value,left:RgbaImage,right:RgbaImage,b:&mut Budget,c:
             proposed[slot]=triangle_contact(face,&observed,a,z,&[],p,1,true,b,c)?;
         }
         let rank=|set:&[Option<SurfaceCandidate>]|{
-            set.iter().flatten().fold((0usize,0f64,0f64),|(n,q,e),t|(n+1,q+t.confidence,e+t.extent))
+            let mut last:Option<[f64;3]>=None;
+            let (mut n,mut q,mut e)=(0usize,0f64,0f64);
+            for t in set.iter().flatten(){
+                let Some((normal,compactness))=shape(t.face)else{continue};
+                if let Some(other)=last{
+                    let cosine=(0..3).map(|k|normal[k]*other[k]).sum::<f64>().clamp(-1.,1.);
+                    q-=0.18*(1.-cosine);
+                }
+                n+=1;q+=t.confidence+0.12*compactness;e+=t.extent;
+                last=Some(normal);
+            }
+            (n,q,e)
         };
         let l=rank(&proposed[..2]);let r=rank(&proposed[2..]);
         let order=l.0.cmp(&r.0).then(l.1.total_cmp(&r.1)).then(r.2.total_cmp(&l.2));
         for candidate in (if order.is_lt(){&proposed[2..]}else{&proposed[..2]}).iter().flatten(){
-            faces.push(candidate.face);
+            if shape(candidate.face).is_some(){faces.push(candidate.face);}
         }
     }}
     if let Some(camera)=q.get("fraction"){

@@ -157,6 +157,48 @@ fn regional_clock(source:&[f64],t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<
     Ok(clock)
 }
 
+// Build a shared displacement field on the actual decoded frame pair.
+// A reciprocal, distinctive match is needed before moving any samples.
+fn displacement(s:&[f64],plane:usize,w:usize,h:usize,lo:usize,b:&mut Budget<'_>)->Result<Vec<[f64;2]>>{
+    if w<7||h<7{return Ok(Vec::new())}
+    let nx=(w+7)/8;let ny=(h+7)/8;
+    let pixels=w*h;
+    let find=|a:usize,z:usize,x:i32,y:i32|->Option<[i32;2]>{
+        let mut best=f64::INFINITY;let mut next=best;
+        let mut delta=[0,0];let mut same=0.;
+        for v in -3..=3{for u in -3..=3{
+            if !(1..w as i32-1).contains(&(x+u))||!(1..h as i32-1).contains(&(y+v)){continue}
+            let mut err=0.;
+            for j in -1..=1{for i in -1..=1{
+                let p=(y+j)as usize*w+(x+i)as usize;
+                let q=(y+j+v)as usize*w+(x+i+u)as usize;
+                for k in 0..4{err+=(s[k*plane+a*pixels+p]-s[k*plane+z*pixels+q]).powi(2);}
+            }}
+            if u==0&&v==0{same=err;}
+            if err<best{next=best;best=err;delta=[u,v];}else{next=next.min(err);}
+        }}
+        (best+1e-10<0.7*same&&best+1e-10<0.88*next).then_some(delta)
+    };
+    let mut field=vec![[0.;2];nx*ny];
+    for y in 0..ny{
+        b.charge(nx as u64*41000,0)?;
+        for x in 0..nx{
+            let i=(8*x+4).min(w-2)as i32;let j=(8*y+4).min(h-2)as i32;
+            let Some([u,v])=find(lo,lo+1,i,j)else{continue};
+            let Some([r,t])=find(lo+1,lo,i+u,j+v)else{continue};
+            if r+u==0&&t+v==0{field[y*nx+x]=[u as f64,v as f64];}
+        }
+    }
+    Ok(field)
+}
+fn bilinear(x:f64,y:f64,w:usize,h:usize,value:impl Fn(usize)->f64)->f64{
+    let x=x.clamp(0.,(w-1)as f64);let y=y.clamp(0.,(h-1)as f64);
+    let i=x as usize;let j=y as usize;
+    let u=x-i as f64;let v=y-j as f64;
+    let line=|row:usize|value(row*w+i)*(1.-u)+value(row*w+(i+1).min(w-1))*u;
+    line(j)*(1.-v)+line((j+1).min(h-1))*v
+}
+
 // The target's own action determines which frames correspond to a phase.
 // Match cumulative activity, preserving endpoints and every stationary
 // interval in the source law. Never assume source and target share bones.
@@ -187,10 +229,36 @@ fn retime(values:&mut [Value],w:usize,h:usize,t:usize,m:&Motion,gain:f64,b:&mut 
         let desired=if local.is_empty(){global}else{(global+local[f])*0.5};
         let at=(1.-gain)*f as f64+gain*desired;
         let lo=(at as usize).min(t-2);let frac=at-lo as f64;
-        for c in 0..4{for p in 0..pixels{
-            let k=c*plane+lo*pixels+p;
-            values[c*plane+f*pixels+p]=json!((source[k]*(1.-frac)+source[k+pixels]*frac)as f32);
-        }}
+        let field=if frac>1e-8&&frac<1.-1e-8{displacement(&source,plane,w,h,lo,b)?}else{Vec::new()};
+        b.charge(pixels as u64*540,0)?;
+        for p in 0..pixels{
+            if p%4096==0{b.check()?}
+            let x=(p%w)as f64;let y=(p/w)as f64;
+            let shift=|axis:usize|if field.is_empty(){0.}else{
+                bilinear((x-4.)/8.,(y-4.)/8.,(w+7)/8,(h+7)/8,|k|field[k][axis])
+            };
+            let (dx,dy)=(shift(0),shift(1));
+            let registered=|c:usize|{
+                let k=c*plane+lo*pixels;
+                let a=bilinear(x-frac*dx,y-frac*dy,w,h,|i|source[k+i]);
+                let z=bilinear(x+(1.-frac)*dx,y+(1.-frac)*dy,w,h,|i|source[k+pixels+i]);
+                [a,z]
+            };
+            let mut shifted=[[0.;2];4];let mut old=0.;let mut residual=0.;
+            for c in 0..4{
+                let k=c*plane+lo*pixels+p;
+                old+=(source[k]-source[k+pixels]).powi(2);
+                shifted[c]=registered(c);
+                residual+=(shifted[c][0]-shifted[c][1]).powi(2);
+            }
+            let trust=(1.-residual/(old+1e-14)).clamp(0.,1.)*(old/(old+1e-12));
+            for c in 0..4{
+                let k=c*plane+lo*pixels+p;
+                let basic=source[k]*(1.-frac)+source[k+pixels]*frac;
+                let aligned=shifted[c][0]*(1.-frac)+shifted[c][1]*frac;
+                values[c*plane+f*pixels+p]=json!((basic+trust*(aligned-basic))as f32);
+            }
+        }
     }
     Ok(())
 }

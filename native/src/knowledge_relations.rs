@@ -71,6 +71,7 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
 
 pub(crate) struct Guidance{
     targets:Vec<String>,
+    requirements:Vec<u128>,
     pins:Vec<Value>,
     paths:Vec<Value>,
     withheld:Vec<String>,
@@ -87,7 +88,7 @@ struct Link{
 impl Guidance{
     pub(crate) fn bind(input:&Value,brief:&str)->Result<Self>{
         let mut pins=Vec::new();
-        if input.is_null(){return Ok(Self{targets:vec![],pins,paths:vec![],withheld:vec![]})}
+        if input.is_null(){return Ok(Self{targets:vec![],requirements:vec![],pins,paths:vec![],withheld:vec![]})}
         let rows=input.as_array().filter(|r|r.len()<=3).ok_or("E_TYPE: writing Knowledge roster")?;
         let words=terms(brief);
         let mut roles=BTreeSet::new();
@@ -154,24 +155,62 @@ impl Guidance{
             reached.extend(next);
         }
         withheld.retain(|term|!reached.contains_key(term));
-        Ok(Self{targets:reached.into_keys().collect(),pins,paths,withheld:withheld.into_iter().collect()})
+        // Each earlier dependency occupies one bit. Three rosters with
+        // 32 rules each fit without a per-beam graph or term allocation.
+        let targets=reached.into_keys().collect::<Vec<_>>();
+        let mut requirements=vec![0u128;targets.len()];
+        for path in &paths{
+            let target=path["associate"].as_str().ok_or("E_TYPE: association target")?;
+            let k=targets.binary_search_by(|s|s.as_str().cmp(target)).map_err(|_|"E_TYPE: unreachable term")?;
+            for cue in path["when"].as_array().ok_or("E_TYPE: association cue")?{
+                let cue=cue.as_str().ok_or("E_TYPE: cue")?;
+                if let Ok(i)=targets.binary_search_by(|s|s.as_str().cmp(cue)){
+                    requirements[k]|=(1u128<<i)|requirements[i];
+                }
+            }
+        }
+        Ok(Self{targets,requirements,pins,paths,withheld:withheld.into_iter().collect()})
     }
     pub(crate) fn active(&self)->bool{!self.targets.is_empty()}
     // Reserve at most the structural-progress lane. All other beams and
     // final likelihoods remain the decoder's. No new tokens are injected.
-    pub(crate) fn remaining(&self,raw:&[u8])->usize{
+    pub(crate) fn frontier(&self,raw:&[u8])->(u128,usize){
+        let Some(colon)=raw.iter().position(|&x|x==b':')else{return (0,0)};
+        let body=&raw[colon+1..];
+        // An unfinished word or UTF-8 scalar cannot unlock its dependents.
+        let end=body.iter().rposition(|x|x.is_ascii()&&!x.is_ascii_alphanumeric()).map_or(0,|i|i+1);
+        let mut present=0u128;
+        if let Ok(text)=std::str::from_utf8(&body[..end]){
+            for term in text.split(|c:char|!c.is_alphanumeric()).filter(|v|(2..=48).contains(&v.len())){
+                if let Ok(i)=self.targets.binary_search(&term.to_lowercase()){present|=1u128<<i;}
+            }
+        }
+        let mut eligible=0u128;
+        for (i,&needed) in self.requirements.iter().enumerate(){
+            if needed & !present==0&&present&(1u128<<i)==0{eligible|=1u128<<i;}
+        }
+        (eligible,present.count_ones()as usize)
+    }
+    pub(crate) fn remaining(&self,raw:&[u8],frontier:(u128,usize))->usize{
         let Some(colon)=raw.iter().position(|&x|x==b':')else{return 49};
         let suffix=raw[colon+1..].rsplit(|x|x.is_ascii()&&!x.is_ascii_alphanumeric()).next().unwrap_or_default();
-        if suffix.is_empty(){return 49}
-        self.targets.iter().filter(|t|t.as_bytes().get(..suffix.len()).is_some_and(|v|v.eq_ignore_ascii_case(suffix)))
-            .map(|t|t.len()-suffix.len()).min().unwrap_or(49)
+        let base=(self.targets.len()-frontier.1)*50;
+        if suffix.is_empty(){return base+49}
+        base+self.targets.iter().enumerate().filter(|(i,t)|frontier.0&(1u128<<*i)!=0&&
+            t.as_bytes().get(..suffix.len()).is_some_and(|v|v.eq_ignore_ascii_case(suffix)))
+            .map(|(_,t)|t.len()-suffix.len()).min().unwrap_or(49)
     }
     pub(crate) fn annotate(&self,results:&mut [Value]){
         if self.pins.is_empty(){return}
         for row in results{
             let words=terms(row["value"]["text"].as_str().unwrap_or_default());
             let used=self.targets.iter().filter(|t|words.contains(t.as_str())).collect::<Vec<_>>();
-            row["knowledge"]=json!({"sources":self.pins,"matched":used,"activated":self.targets,"paths":self.paths,"withheld":self.withheld,"canonicalClaim":false});
+            let missing=self.paths.iter().filter(|path|{
+                let present=|s:&Value|s.as_str().is_some_and(|v|words.contains(v));
+                present(&path["associate"])&&path["when"].as_array().is_some_and(|cues|cues.iter().any(|cue|
+                    cue.as_str().is_some_and(|s|self.targets.iter().any(|t|t==s))&&!present(cue)))
+            }).collect::<Vec<_>>();
+            row["knowledge"]=json!({"missingBridges":missing,"sources":self.pins,"matched":used,"activated":self.targets,"paths":self.paths,"withheld":self.withheld,"canonicalClaim":false});
         }
     }
 }

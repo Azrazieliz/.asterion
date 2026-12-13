@@ -155,6 +155,38 @@ pub(crate) fn voice(rows:&[Bands])->Result<Value>{
     if targets.iter().all(Option::is_none){return Err("E_CONFLICT: vocal spectral ranges disagree".into())}
     Ok(json!({"kind":"VocalEnvelope","target":targets}))
 }
+// Estimate periodic support on the observed signal, independently of
+// the requested voice. Preserve noisy consonants and sudden attacks.
+fn voicing(mono:&[f64],rate:u32,b:&mut Budget<'_>)->Result<Vec<f64>>{
+    let hop=rate as usize/100;
+    let stride=(rate as usize/8000).max(1);
+    let mut support=Vec::with_capacity(mono.len()/hop+1);
+    for start in (0..mono.len()).step_by(hop){
+        let end=(start+hop).min(mono.len());
+        let mut best=0f64;
+        b.charge(850000,0)?;
+        let mut rise=0.;let mut before=0.;
+        for i in start..end{
+            rise+=mono[i]*mono[i];
+            if i>=hop{before+=mono[i-hop]*mono[i-hop];}
+        }
+        let attack=if start==0{1.}else{libm::sqrt((before+1e-9)/(rise+1e-9)).min(1.)};
+        let lo=start.saturating_sub(hop);
+        let hi=(end+hop).min(mono.len());
+        for lag in (rate as usize/650..=rate as usize/70).step_by(stride){
+            if hi-lo<lag+hop{break}
+            let (mut aa,mut zz,mut az)=(0.,0.,0.);
+            for i in (lo+lag+1..hi).step_by(stride){
+                let a=mono[i]-mono[i-1];let z=mono[i-lag]-mono[i-lag-1];
+                aa+=a*a;zz+=z*z;az+=a*z;
+            }
+            best=best.max(2.*az/(aa+zz+1e-10));
+        }
+        support.push(attack*((best-0.18)/0.55).clamp(0.,1.));
+    }
+    Ok(support)
+}
+
 pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}
     let ops=models.as_array().filter(|v|v.len()<=1).ok_or("E_CONFLICT: one auditory role required")?;
@@ -189,6 +221,8 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         if v.len()<2{return Err("E_CAPACITY: auditory dynamics need two 10 ms windows".into())}
         v
     }else{Vec::new()};
+    if gain==0.{return Ok(tensor)}
+    let periodic=if vocal{voicing(&mono,rate,b)?}else{Vec::new()};
     let step=(rate/100) as f64;
     for channel in values.chunks_exact_mut(n){
         let mut filter=split(rate);
@@ -201,7 +235,21 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
                 let local=(1.-f)*levels[j]+f*levels[j+1];
                 libm::exp((exponent*local).clamp(-0.69,0.69))
             };
-            *x=json!((scale*y.iter().zip(gains).map(|(a,g)|a*g).sum::<f64>())as f32);
+            let wet=scale*y.iter().zip(gains).map(|(a,g)|a*g).sum::<f64>();
+            let result=if vocal{
+                let t=((i as f64+0.5)/step-0.5).clamp(0.,(periodic.len()-1)as f64);
+                let j=t as usize;let u=t-j as f64;
+                let voiced=periodic[j]*(1.-u)+periodic[(j+1).min(periodic.len()-1)]*u;
+                let dry=x.as_f64().ok_or("E_TYPE: vocal sample")?;
+                let shift=(wet-dry)*(0.12+0.88*voiced);
+                let room=if shift>0.{1.-dry}else{1.+dry};
+                let fraction=if shift.abs()>room.max(0.)*0.75{
+                    let cap=room.max(0.);
+                    (cap*0.75+0.25*cap*libm::tanh((shift.abs()-0.75*cap)/(0.25*cap+1e-12)))/(shift.abs()+1e-14)
+                }else{1.};
+                dry+shift*fraction
+            }else{wet};
+            *x=json!(result as f32);
         }
     }
     Ok(tensor)

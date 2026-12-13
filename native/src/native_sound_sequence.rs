@@ -84,6 +84,8 @@ impl NativeSession{
         args["state"]=json!({"shape":[1,2,256],"values":noise});
         let mut prior=[[0f64;PREFIX];2];
         let continued=q.get("prefix").is_some();
+        let recalled=q.get("motif").is_some();
+        if recalled&&!continued{return Err("E_TYPE: recurrence requires retained sound".into())}
         if continued{
             let prefix=q["prefix"].as_array().filter(|v|v.len()==PREFIX*2).ok_or("E_SHAPE: exact retained prefix")?;
             let mut padded=vec![0f32;2*FRAMES];
@@ -92,6 +94,23 @@ impl NativeSession{
                 let x=x as f64/8388608.;
                 prior[ch][i]=x;padded[ch*FRAMES+i]=x as f32;
             }}
+            if recalled{
+                b.charge(65536,0)?;
+                let motif=q["motif"].as_array().filter(|v|v.len()==PREFIX*2).ok_or("E_SHAPE: stereo recurrence")?;
+                let mut level=0.;let mut energy=0.;
+                for ch in 0..2{for i in 0..PREFIX{
+                    let x=motif[ch*PREFIX+i].as_i64().filter(|v|(-8388608..8388608).contains(v)).ok_or("E_RANGE: recalled PCM")? as f64/8388608.;
+                    level+=prior[ch][i].powi(2);energy+=x*x;
+                    padded[ch*FRAMES+PREFIX+i]=x as f32;
+                }}
+                // Put a tapered, level-bounded hint into the source encoder.
+                // Keep both the retained prefix and the decoded output independent of copying.
+                let gain=(0.45*libm::sqrt((level+0.001)/(energy+0.001))).min(0.65);
+                for i in 0..PREFIX{
+                    let t=i.min(PREFIX-1-i).min(64)as f64/64.;
+                    for ch in 0..2{padded[ch*FRAMES+PREFIX+i]*=(gain*t*t*(3.-2.*t))as f32;}
+                }
+            }
             let mut src=call("source-audio-context",json!({"media":{"shape":[1,2,FRAMES],"values":padded}}),b)?;
             args["source"]=src["outputs"]["latent"].take();
         }
@@ -137,7 +156,7 @@ impl NativeSession{
         let mut codes=Vec::with_capacity((FRAMES-start)*2);
         for i in start..FRAMES{for row in &pcm{codes.push((row[i]*8388608.).round().clamp(-8388608.,8388607.)as i32);}}
         let result=json!({"revision":self.source.revision(),"sampleRate":RATE,"frames":FRAMES-start,
-            "splice":start,"pcm24":codes,"qualityAccepted":false});
+            "recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
         b.output(&result)?;Ok(result)
     }
 }
