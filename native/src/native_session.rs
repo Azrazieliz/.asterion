@@ -35,6 +35,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_raster_survey.rs"]mod raster_survey;
 #[path="native_canvas.rs"]mod canvas;
 #[path="native_sound_sequence.rs"]mod sound_sequence;
+#[path="native_voice_phrase.rs"]mod voice_phrase;
 #[path="native_learning_origin.rs"]mod learning_origin;
 #[path="native_stereo_window.rs"]mod stereo_window;
 #[path="native_production_probe.rs"]mod production_probe;
@@ -1236,6 +1237,7 @@ impl NativeSession {
             "nativeRasterSurvey"=>self.raster_survey(&q,&mut b),
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeSoundSequence"=>self.sound_sequence(&q,&mut b,cancel.clone()),
+            "nativeVoicePhrase"=>self.voice_phrase(&q,&mut b,cancel.clone()),
             "nativeLearningOrigin"=>self.learning_origin(&q,&mut b),
             "nativeRecoverLearning"=>self.recover_learning_state(&q,&mut b),
             "nativeStereoWindow"=>self.stereo_window(&q,&mut b,&cancel),
