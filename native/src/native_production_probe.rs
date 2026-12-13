@@ -32,6 +32,8 @@ fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     let scale=(0..3).map(|k|hi[k]-lo[k]).fold(0.,f64::max);
     if scale<=1e-12{return Err("E_GEOMETRY: collapsed surface".into())}
     let mut incidence=std::collections::BTreeMap::<(usize,usize),(usize,i32)>::new();
+    let mut unique=BTreeSet::new();let mut repeated=0;
+    let mut surface=0.;
     let mut used=BTreeSet::new();let mut collapsed=0;let mut worst=0f64;
     for face in array(&mesh["faces"],131072)?{
         b.charge(1024,0)?;
@@ -44,6 +46,9 @@ fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
         let x=edge(1,0);let y=edge(2,0);
         let area=libm::sqrt((0..3).map(|k|(x[k]*y[(k+1)%3]-x[(k+1)%3]*y[k]).powi(2)).sum::<f64>());
         if area<=1e-10{collapsed+=1;}
+        surface+=area;
+        let mut key=ids;key.sort_unstable();
+        if !unique.insert(key){repeated+=1;}
         let mut sum=0.;
         for k in 0..3{
             let (a,z)=(ids[k],ids[(k+1)%3]);
@@ -55,18 +60,28 @@ fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     }
     let weights=array(&mesh["weights"],rows.len())?;
     if weights.len()!=rows.len(){return Err("E_SHAPE: vertex influence rows".into())}
+    if surface<=1e-10{return Err("E_GEOMETRY: empty triangulated surface".into())}
+    let mut seams=0f64;
+    let mut bones=Vec::new();
     let mut unbound=0;let mut defect=0f64;
     for row in weights{
-        let mut sum=0.;
-        for w in array(row,256)?{b.charge(8,0)?;let w=number(w)?;sum+=w;defect=defect.max(-w);}
+        let mut sum=0.;let mut influence=Vec::new();
+        for w in array(row,256)?{b.charge(8,0)?;let w=number(w)?;sum+=w;defect=defect.max(-w);influence.push(w);}
+        bones.push(influence);
         if sum<=0.{unbound+=1}
         defect=defect.max((sum-1.).abs());
+    }
+    for &(i,j) in incidence.keys(){
+        if bones[i].len()!=bones[j].len(){return Err("E_SHAPE: inconsistent joint palette".into())}
+        b.charge(bones[i].len()as u64*8,0)?;
+        let d=bones[i].iter().zip(&bones[j]).map(|(x,y)|(x-y).abs()).sum::<f64>();
+        seams=seams.max(d*0.5);
     }
     let dimensions=[number(&target[0])?,number(&target[1])?,number(&target[2])?];
     let longest=dimensions.iter().copied().fold(0.,f64::max);
     if longest<=0.||dimensions.iter().any(|d|*d<0.){return Err("E_SHAPE: expected proportions".into())}
     let errors=std::array::from_fn::<_,3,_>(|i|((hi[i]-lo[i])/scale-dimensions[i]/longest).abs());
-    Ok(json!({"width":errors[0],"height":errors[1],"depth":errors[2],"degenerateFaces":collapsed,
+    Ok(json!({"duplicateFaces":repeated,"jointDiscontinuity":seams,"width":errors[0],"height":errors[1],"depth":errors[2],"degenerateFaces":collapsed,
         "unusedVertices":rows.len()-used.len(),"worstTriangleDistortion":worst,"unboundVertices":unbound,"weightDefect":defect,
         "nonManifoldEdges":incidence.values().filter(|v|v.0>2).count(),"windingConflicts":incidence.values().filter(|v|v.0==2&&v.1!=0).count()}))
 }
@@ -81,9 +96,12 @@ fn motion(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
         0.2126*v[i]+0.7152*v[i+frames*n]+0.0722*v[i+2*frames*n]
     };
     let mut track=Vec::<[f64;2]>::new();let mut residual=0.;
+    let mut regional=Vec::<[[f64;2];4]>::new();
+    let mut unsupported=0;
     let mut ambiguous=0;let mut total=0;
     for t in 1..frames{
         let mut shifts=[Vec::new(),Vec::new()];
+        let mut cells=[[0.;2];4];let mut counts=[0usize;4];
         for y in (3..h-3).step_by(3){for x in (3..w-3).step_by(3){
             b.charge(16384,0)?;
             let mut first=f64::INFINITY;let mut second=first;let mut best=[0.;2];
@@ -96,14 +114,29 @@ fn motion(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
             }}
             total+=1;residual+=first/9.;
             if second-first<1e-6{ambiguous+=1;continue}
-            for k in 0..2{shifts[k].push(best[k]);}
+            let cell=(y*2/h)*2+x*2/w;
+            counts[cell]+=1;
+            for k in 0..2{shifts[k].push(best[k]);cells[cell][k]+=best[k];}
         }}
         if shifts[0].is_empty(){return Err("E_AMBIGUOUS: unresolved frame displacement".into())}
+        for k in 0..4{
+            if counts[k]==0{unsupported+=1;}
+            for c in 0..2{cells[k][c]/=counts[k].max(1)as f64;}
+        }
+        regional.push(cells);
         track.push(shifts.map(|mut a|{a.sort_by(f64::total_cmp);(a[a.len()/2]+a[(a.len()-1)/2])*0.5}));
     }
     let delta=|k:usize|track.iter().map(|p|p[k]).sum::<f64>();
     let jitter=track.windows(2).map(|v|(v[0][0]-v[1][0]).abs()+(v[0][1]-v[1][1]).abs()).sum::<f64>()/(frames-2)as f64;
-    Ok(json!({"horizontalTravel":(delta(0)/w as f64-number(&target[0])?).abs(),
+    let mut shear=0.;
+    for a in regional.windows(2){
+        for (i,j) in [(0,1),(2,3),(0,2),(1,3)]{
+            for k in 0..2{
+                shear+=((a[1][i][k]-a[1][j][k])-(a[0][i][k]-a[0][j][k])).abs();
+            }
+        }
+    }
+    Ok(json!({"relativeMotionJitter":shear/(8*(frames-2))as f64,"untrackedRegions":unsupported,"horizontalTravel":(delta(0)/w as f64-number(&target[0])?).abs(),
         "verticalTravel":(delta(1)/h as f64-number(&target[1])?).abs(),
         "velocityVariation":jitter,"motionResidual":residual/total as f64,"ambiguousBlocks":ambiguous}))
 }
@@ -138,16 +171,49 @@ fn acoustic(p:&Value,target:&Value,voice:bool,b:&mut Budget<'_>)->Result<Value>{
         }
         Ok((envelope,bands,lag,dc))
     };
-    let mut errors=[0f64;4];
+    // Compare the time evolution of periodicity and spectral changes,
+    // keeping energy, articulation, clipping and recurrence separate.
+    let trajectory=|x:&[f64],b:&mut Budget<'_>|->Result<([f64;8],[f64;8],f64)>{
+        let mut pitch=[0.;8];let mut attack=[0.;8];let mut peak=0f64;
+        for i in 0..8{
+            let z=&x[i*x.len()/8..(i+1)*x.len()/8];
+            let dc=z.iter().sum::<f64>()/z.len()as f64;
+            let power=z.iter().map(|v|(v-dc).powi(2)).sum::<f64>();
+            attack[i]=libm::sqrt(z.windows(2).map(|p|(p[1]-p[0]).powi(2)).sum::<f64>()/power.max(1e-10));
+            let mut best=0.35;
+            let rate=if voice{8000}else{16000};
+            for d in rate/1000..=(rate/65).min(z.len()/2){
+                b.charge(z.len()as u64*16,0)?;
+                let mut xy=0.;let mut norm=0.;
+                for (&a,&c) in z[d..].iter().zip(z){
+                    xy+=(a-dc)*(c-dc);
+                    norm+=(a-dc).powi(2)+(c-dc).powi(2);
+                }
+                let similarity=2.*xy/norm.max(1e-10);
+                if similarity>best{best=similarity;pitch[i]=libm::log2(rate as f64/d as f64/65.);}
+            }
+        }
+        for p in x.windows(2){peak=peak.max((p[1]-p[0]).abs());}
+        Ok((pitch,attack,peak))
+    };
+    let mut errors=[0f64;8];
     for c in 0..s[1]{
         let a=features(&out[c*s[2]..c*s[2]+n],b)?;
         let z=features(&truth[c*r[2]..(c+1)*r[2]],b)?;
         let distance=|x:&[f64],y:&[f64]|x.iter().zip(y).map(|(u,v)|(u-v).abs()).sum::<f64>()/x.len()as f64;
+        let (p,u,j)=trajectory(&out[c*s[2]..c*s[2]+n],b)?;
+        let (q,v,k)=trajectory(&truth[c*r[2]..(c+1)*r[2]],b)?;
+        errors[4]+=distance(&p,&q);errors[5]+=distance(&u,&v);
+        errors[6]+=(j-k).max(0.);
+        for i in 0..8{for t in 0..i{
+            errors[7]+=((a.0[2*i]-a.0[2*t]).abs()-(z.0[2*i]-z.0[2*t]).abs()).abs()/28.;
+        }}
         errors[0]+=distance(&a.0,&z.0);errors[1]+=distance(&a.1,&z.1);
         errors[2]+=distance(&a.2,&z.2);errors[3]+=(a.3-z.3).abs();
     }
     Ok(json!({"durationSamples":n.abs_diff(r[2]),"energyContour":errors[0],"scaleBands":errors[1],
-        "periodicity":errors[2],"dcOffset":errors[3]}))
+        "periodicity":errors[2],"dcOffset":errors[3],"pitchContour":errors[4],
+        "articulationEnvelope":errors[5],"jumpExcess":errors[6],"recurrence":errors[7]}))
 }
 
 fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -176,11 +242,10 @@ fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
             b.branch()?;stack.push(e.as_u64().ok_or("E_TREE: item address")?);
         }}
     }
-    let mut missing=0;let mut wrong=0;
-    for assertion in array(target,32)?{
+    let mut lookup=|path:&Value|->Result<Option<&Value>>{
         let mut at=Some(root);
-        for key in array(&assertion["path"],32)?{
-            let Some(node)=at.and_then(|id|ids.get(&id))else{break};
+        for key in array(path,32)?{
+            let Some(node)=at.and_then(|id|ids.get(&id))else{return Ok(None)};
             at=if let Some(entries)=node["entries"].as_array(){
                 b.charge(entries.len()as u64*256,0)?;
                 entries.iter().find(|e|&e["key"]==key).and_then(|e|e["value"].as_u64())
@@ -188,13 +253,27 @@ fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
                 key.as_str().and_then(|s|s.parse::<usize>().ok()).and_then(|i|node["items"][i].as_u64())
             };
         }
-        if let Some(row)=at.and_then(|id|ids.get(&id)){
-            let actual=match row["value"].as_str(){Some(s)=>s.to_owned(),None=>row["value"].to_string()};
-            if row.get("value").is_none()||assertion["literal"]!=actual{wrong+=1;}
-        }else{missing+=1}
+        Ok(at.and_then(|id|ids.get(&id)).and_then(|v|v.get("value")))
+    };
+    let mut missing=0;let mut wrong=0;let mut inconsistent=0;
+    for assertion in array(target,32)?{
+        let Some(value)=lookup(&assertion["path"])? else{missing+=1;continue};
+        if let Some(path)=assertion.get("related"){
+            let Some(other)=lookup(path)? else{missing+=1;continue};
+            let valid=match assertion["operator"].as_str(){
+                Some("same")=>value==other&&!value.is_null(),
+                Some("different")=>value!=other&&!value.is_null()&&!other.is_null(),
+                Some("less")=>value.as_f64().zip(other.as_f64()).is_some_and(|(x,y)|x<y),
+                _=>return Err("E_TYPE: tree relation".into())
+            };
+            if !valid{inconsistent+=1;}
+        }else{
+            let actual=match value.as_str(){Some(s)=>s.to_owned(),None=>value.to_string()};
+            if assertion["literal"]!=actual{wrong+=1;}
+        }
     }
     Ok(json!({"unreachableNodes":nodes.len()-visited.len(),"duplicateKeys":duplicates,
-        "missingPaths":missing,"contradictedValues":wrong}))
+        "missingPaths":missing,"contradictedValues":wrong,"failedRelations":inconsistent}))
 }
 fn text_input(text:&str,n:usize,markers:bool)->Result<Value>{
     let mut v=Vec::new();
@@ -225,20 +304,23 @@ fn localization(v:&Value,target:&Value)->Result<Value>{
     if !(0.<=a[0]&&a[0]<a[2]&&a[2]<=1.&&0.<=a[1]&&a[1]<a[3]&&a[3]<=1.){
         return Err("E_FRAME: normalized foreground rectangle".into())
     }
-    let mut best=None;
+    // Combine mask hypotheses before examining the truth. Choosing the
+    // best mask with the answer key would reward extra distractors.
+    let mut union=vec![0f64;s[2]*s[3]];
     for mask in masks.chunks_exact(s[2]*s[3]){
-        let mut inside=0.;let mut outside=0.;let mut count=0usize;
-        for (i,z) in mask.iter().enumerate(){
-            let x=((i%s[3])as f64+0.5)/s[3]as f64;let y=((i/s[3])as f64+0.5)/s[2]as f64;
-            let p=1./(1.+libm::exp(-z.clamp(-60.,60.)));
-            if x>=a[0]&&y>=a[1]&&x<a[2]&&y<a[3]{inside+=1.-p;count+=1}else{outside+=p}
-        }
-        if count==0||count==mask.len(){return Err("E_AMBIGUOUS: rectangle needs interior and exterior mask support".into())}
-        let miss=inside/count as f64;let leak=outside/(mask.len()-count)as f64;
-        if best.is_none_or(|(m,l):(f64,f64)|miss+leak<m+l){best=Some((miss,leak))}
+        for (peak,z) in union.iter_mut().zip(mask){*peak=(*peak).max(1./(1.+libm::exp(-z.clamp(-60.,60.))));}
     }
-    let (miss,leak)=best.ok_or("E_INCOMPLETE: no region queries")?;
-    Ok(json!({"interiorMiss":miss,"exteriorLeakage":leak}))
+    let mut calibration=0.;let mut intersection=0.;let mut area=0.;
+    let mut inside=0.;let mut outside=0.;let mut count=0usize;
+        for (i,&p) in union.iter().enumerate(){
+            let x=((i%s[3])as f64+0.5)/s[3]as f64;let y=((i/s[3])as f64+0.5)/s[2]as f64;
+            if x>=a[0]&&y>=a[1]&&x<a[2]&&y<a[3]{
+                inside+=1.-p;count+=1;calibration+=(1.-p).powi(2);intersection+=p;area+=1.;
+            }else{outside+=p;calibration+=p*p;area+=p;}
+        }
+    if count==0||count==union.len(){return Err("E_AMBIGUOUS: rectangle needs interior and exterior mask support".into())}
+    Ok(json!({"interiorMiss":inside/count as f64,"exteriorLeakage":outside/(union.len()-count)as f64,
+        "boxBrier":calibration/union.len()as f64,"softOverlapLoss":1.-intersection/area}))
 }
 impl NativeSession{
     pub(super) fn production_probe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
