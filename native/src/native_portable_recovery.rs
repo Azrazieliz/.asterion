@@ -93,23 +93,43 @@ fn copy_spans(source:&std::path::Path,target:&learning_cycle::Work,spans:&BTreeM
     for reference in spans.values(){
         b.branch()?;let destination=acquisition_storage::span_path(&target.root,reference)?;
         let count=reference["bytes"].as_u64().ok_or("E_TYPE: portable span extent")?;
-        if destination.exists(){
-            let metadata=fs::symlink_metadata(&destination)?;
-            if !metadata.file_type().is_file()||metadata.len()!=count{return Err("E_INTEGRITY: conflicting portable destination span".into())}
-            continue;
-        }
+        let sha=operative::field(reference,"sha256")?;
+        let replace=match fs::symlink_metadata(&destination){
+            Ok(metadata)=>{
+                if !metadata.file_type().is_file(){return Err("E_INTEGRITY: conflicting portable destination span".into())}
+                if metadata.len()==count{
+                    let mut old=fs::File::open(&destination)?;
+                    let mut hash=Sha256::new();let mut remaining=count;
+                    while remaining>0{
+                        let n=usize::try_from(remaining.min(block.len()as u64))?;b.charge(n as u64*3,n as u64)?;
+                        old.read_exact(&mut block[..n])?;hash.update(&block[..n]);remaining-=n as u64;
+                    }
+                    if format!("{:x}",hash.finalize())==sha{continue}
+                }
+                Some(metadata.len())
+            },
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
+            Err(e)=>return Err(e.into())
+        };
         footprint=footprint.checked_add(count).filter(|n|*n<=target.storage).ok_or("E_RESOURCE_EXHAUSTED: restored optimizer storage")?;
         // Copy rather than link: later disposal or replacement of decrypted
         // incoming files cannot mutate the retained numerical generation.
         let mut input=fs::File::open(acquisition_storage::span_path(source,reference)?)?;
-        let mut staged=tempfile::NamedTempFile::new_in(&target.root)?;let mut remaining=count;
+        let mut copied=Sha256::new();let mut staged=tempfile::NamedTempFile::new_in(&target.root)?;let mut remaining=count;
         while remaining>0{
             let n=usize::try_from(remaining.min(block.len()as u64))?;b.charge(n as u64*3,n as u64)?;
-            input.read_exact(&mut block[..n])?;staged.write_all(&block[..n])?;remaining-=n as u64;
+            input.read_exact(&mut block[..n])?;copied.update(&block[..n]);staged.write_all(&block[..n])?;remaining-=n as u64;
         }
         let mut extra=[0u8;1];b.charge(1,1)?;
         if input.read(&mut extra)?!=0{return Err("E_INTEGRITY: portable span changed while copying".into())}
-        staged.as_file().sync_all()?;staged.persist_noclobber(&destination).map_err(|error|error.error)?;
+        if format!("{:x}",copied.finalize())!=sha{return Err("E_INTEGRITY: portable span changed digest while copying".into())}
+        staged.as_file().sync_all()?;
+        if let Some(old)=replace{
+            // The producer work lease excludes competing writers. Only a
+            // damaged file at this exact authenticated name can be repaired.
+            staged.persist(&destination).map_err(|error|error.error)?;
+            footprint=footprint.checked_sub(old).ok_or("E_INTEGRITY: recovery footprint changed")?;
+        }else{staged.persist_noclobber(&destination).map_err(|error|error.error)?;}
     }
     operative::durable::sync_directory(&target.root)
 }
