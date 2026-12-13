@@ -615,7 +615,8 @@ fn advance_with_recovery(
     if base.get("optimizerRestart").is_some(){
         if let Some(bank)=warm.as_mut(){
             let store=disk.ok_or("E_PERMISSION: restart requires private storage")?;
-            for row in bank["parameters"].as_object_mut().ok_or("E_TYPE: restart weights")?.values_mut(){
+            for (name,row) in bank["parameters"].as_object_mut().ok_or("E_TYPE: restart weights")?{
+                if base["parameters"][name].get("priorUpdates").is_none(){continue}
                 if row["step"]!=0||!row["first"].is_null()||!row["second"].is_null(){return Err("E_INTEGRITY: nonempty restart".into())}
                 let shape:Vec<usize>=serde_json::from_value(row["tensor"]["shape"].clone())?;
                 let zero=store.zero_f64(&shape,&mut numeric,cancel)?;

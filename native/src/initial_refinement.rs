@@ -264,27 +264,28 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     bootstrap_component_admission::admit(&source,&proof,b)?;
     let rows=proof["checkpoint"]["parameters"].as_object().ok_or("E_TYPE: inherited parameter bank")?;
     let work=inherited.open(&source,b)?;
-    // Only total absence qualifies. A truncated, changed, partially present
-    // or inaccessible optimizer is an integrity failure, never a reset.
-    let mut present=false;let mut absent=false;
-    for row in rows.values(){for name in ["first","second"]{
+    // Adam moments form a pair at a specific clock. Never pair a surviving
+    // old moment with a fresh one. Complete sibling parameters keep both.
+    let mut restart=BTreeSet::<String>::new();
+    for (parameter,row) in rows{for name in ["first","second"]{
         for span in row[name]["nativeSpans"].as_array().filter(|s|!s.is_empty()).ok_or("E_INTEGRITY: original slot index")?{
             b.charge(64,0)?;
             match fs::symlink_metadata(span_path(&work.root,span)?){
-                Ok(meta) if meta.file_type().is_file()=>present=true,
-                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>absent=true,
+                Ok(meta) if meta.file_type().is_file()=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{restart.insert(parameter.clone());},
                 _=>return Err("E_INTEGRITY: invalid optimizer span".into())
             }
         }
     }}
-    if absent&&(present||!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
-        return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and no retained moment spans".into())
+    let absent=!restart.is_empty();
+    if absent&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
+        return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and a full evidence schedule".into())
     }
     let mut lineage=serde_json::Map::new();
     for(name,row)in rows{
         b.branch()?;
         let mut old=json!({"step":row["step"],"acquisition":row["acquisition"],"tensorSha256":row["tensor"]["sha256"]});
-        if absent{
+        if restart.contains(name){
             old["priorUpdates"]=row["step"].clone();
             old["step"]=json!(0);old["acquisition"]["updates"]=json!(0);
         }
@@ -308,14 +309,16 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     let prior_evidence=if proof.get("recoveryBase").is_some()||proof["refinementBase"].get("priorEvidence").is_some(){inherited_roots(&proof)?}else{BTreeSet::new()};
     if !prior_evidence.is_empty(){base["priorEvidence"]=json!(prior_evidence.into_iter().map(|d|d.to_string()).collect::<Vec<_>>());}
     if !migration.is_null(){base["capacityMigration"]=migration;}
-    if absent{base["optimizerRestart"]=json!("authenticated-weights-missing-moments/1");}
+    if absent{
+        base["optimizerRestart"]=json!(if restart.len()==rows.len(){"authenticated-weights-missing-moments/1"}else{"component-moment-restart/1"});
+    }
     if !initial{return Ok((Value::Null,base));}
     if absent{
-        crate::native_session::acquisition_storage::verify_retained_slots(&work.root,&proof["checkpoint"],true,b)?;
+        crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;
     }else{storage::verify(&work,&source,&proof["checkpoint"],b)?;}
     let mut references=BTreeMap::new();
-    for row in rows.values(){for slot in ["tensor","first","second"]{
-        if absent&&slot!="tensor"{continue}
+    for (name,row) in rows{for slot in ["tensor","first","second"]{
+        if restart.contains(name)&&slot!="tensor"{continue}
         for reference in row[slot]["nativeSpans"].as_array().ok_or("E_INTEGRITY: inherited native spans")?{
             b.branch()?;let name=operative::field(reference,"sha256")?.to_owned();
             if references.insert(name,reference).is_some_and(|old|old!=reference){return Err("E_INTEGRITY: inherited span alias".into());}
@@ -357,9 +360,10 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     fs::File::open(&target.root)?.sync_all()?;
     // Verify copied bytes as complete tensor and optimizer records, including
     // finite values, nonnegative variance, full digests and exact extents.
-    crate::native_session::acquisition_storage::verify_retained_slots(&target.root,&proof["checkpoint"],absent,b)?;
+    crate::native_session::acquisition_storage::verify_component_slots(&target.root,&proof["checkpoint"],false,&restart,true,b)?;
     if absent{
-        for row in proof["checkpoint"]["parameters"].as_object_mut().ok_or("E_TYPE: optimizer restart")?.values_mut(){
+        for (name,row) in proof["checkpoint"]["parameters"].as_object_mut().ok_or("E_TYPE: optimizer restart")?{
+            if !restart.contains(name){continue}
             row["step"]=json!(0);row["acquisition"]["updates"]=json!(0);
             row["first"]=Value::Null;row["second"]=Value::Null;
         }

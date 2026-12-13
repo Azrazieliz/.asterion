@@ -31,14 +31,24 @@ pub(super) fn verify_retained_checkpoint(root:&Path,checkpoint:&Value,b:&mut Bud
 // A weights-only read cannot be used for rollback, lowering or continuation.
 // Its only caller initializes a distinct job with fresh optimizer slots.
 pub(super) fn verify_retained_slots(root:&Path,checkpoint:&Value,weights_only:bool,b:&mut Budget<'_>)->Result<()>{
+    verify_component_slots(root,checkpoint,weights_only,&BTreeSet::new(),false,b)
+}
+
+/// Only refinement into a different job may discard incomplete slot pairs.
+/// Every surviving source span is still authenticated, even for discarded
+/// pairs. A missing tensor, wrong digest or malformed extent always fails.
+pub(super) fn verify_component_slots(root:&Path,checkpoint:&Value,weights_only:bool,restart:&BTreeSet<String>,
+    destination:bool,b:&mut Budget<'_>)->Result<()>{
     let rows=checkpoint["parameters"].as_object().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: rollback parameter set")?;
     let mut buffer=[0u8;65536];
     if b.limits.memory_bytes<buffer.len()as u64*4{return Err("E_RESOURCE_EXHAUSTED: rollback verification buffer".into());}
-    for row in rows.values(){
+    for (parameter,row) in rows{
         b.branch()?;row["step"].as_u64().ok_or("E_INTEGRITY: rollback optimizer step")?;
         let shape=integers(&row["tensor"]["shape"])?;
         for (slot,width,dtype) in [("tensor",4,"f32le"),("first",8,"f64le"),("second",8,"f64le")]{
-            if weights_only&&slot!="tensor"{continue}
+            let discard=slot!="tensor"&&restart.contains(parameter);
+            if weights_only&&slot!="tensor"||discard&&destination{continue}
+            let mut missing=false;
             let record=&row[slot];let expected=(extent(&shape)?as u64).checked_mul(width as u64).ok_or("E_LIMIT: restored optimizer extent")?;
             if record["dtype"]!=dtype||integers(&record["shape"])?!=shape||record["bytes"].as_u64()!=Some(expected){return Err("E_INTEGRITY: restored optimizer representation".into());}
             let mut full=Sha256::new();let mut total=0u64;
@@ -46,7 +56,11 @@ pub(super) fn verify_retained_slots(root:&Path,checkpoint:&Value,weights_only:bo
                 let path=span_path(root,reference)?;let count=size(reference)?;
                 if count%width as u64!=0{return Err("E_INTEGRITY: rollback span alignment".into());}
                 total=total.checked_add(count).filter(|n|*n<=expected).ok_or("E_INTEGRITY: rollback span coverage")?;
-                let metadata=std::fs::symlink_metadata(&path).map_err(|_|"E_UNAVAILABLE: requested rollback payload was retired or is absent")?;
+                let metadata=match std::fs::symlink_metadata(&path){
+                    Ok(meta)=>meta,
+                    Err(e) if discard&&e.kind()==std::io::ErrorKind::NotFound=>{missing=true;continue},
+                    Err(_)=>return Err("E_UNAVAILABLE: requested rollback payload was retired or is absent".into())
+                };
                 if !metadata.file_type().is_file()||metadata.len()!=count{return Err("E_INTEGRITY: retained rollback span extent".into());}
                 let mut file=File::open(path)?;let mut raw=Sha256::new();let mut native=chunk_hash(count);let mut remaining=count;
                 while remaining>0{let n=usize::try_from(remaining.min(buffer.len()as u64))?;b.charge((n as u64).checked_mul(4).ok_or("E_LIMIT: rollback hash work")?,n as u64)?;
@@ -61,7 +75,7 @@ pub(super) fn verify_retained_slots(root:&Path,checkpoint:&Value,weights_only:bo
                 b.charge(1,1)?;let mut extra=[0u8;1];if file.read(&mut extra)?!=0||format!("{:x}",raw.finalize())!=operative::field(reference,"sha256")?||
                     format!("{:x}",native.finalize())!=operative::field(reference,"nativeDigest")?{return Err("E_INTEGRITY: retained rollback native span digest".into());}
             }
-            if total!=expected||format!("{:x}",full.finalize())!=operative::field(record,"sha256")?{return Err("E_INTEGRITY: exact full rollback parameter digest".into());}
+            if total!=expected||!missing&&format!("{:x}",full.finalize())!=operative::field(record,"sha256")?{return Err("E_INTEGRITY: exact full rollback parameter digest".into());}
         }
     }
     Ok(())

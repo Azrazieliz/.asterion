@@ -242,7 +242,10 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
             fields.push("capacityMigration");
         }
         if let Some(origin)=base.get("optimizerRestart"){
-            if origin!="authenticated-weights-missing-moments/1"||base.get("capacityMigration").is_some()||
+            let resets=base["parameters"].as_object().ok_or("E_TYPE: optimizer restart catalog")?.values()
+                .filter(|row|row.get("priorUpdates").is_some()).count();
+            let expected=if resets==catalog.len(){"authenticated-weights-missing-moments/1"}else{"component-moment-restart/1"};
+            if resets==0||origin!=expected||base.get("capacityMigration").is_some()||
                 request["authority"].get("refinementFocus").is_some(){return Err("E_INTEGRITY: incompatible restart".into())}
             fields.push("optimizerRestart");
         }
@@ -262,7 +265,7 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
             .ok_or("E_INTEGRITY: missing acquired parameter")?;
         if !base.is_null(){
             let prior=&base["parameters"][name];
-            if base.get("optimizerRestart").is_some(){
+            if base.get("optimizerRestart").is_some()&&prior.get("priorUpdates").is_some(){
                 if prior["step"]!=0||prior["acquisition"]["updates"]!=0||prior["priorUpdates"].as_u64().unwrap_or(0)==0||
                     operative::field(prior,"tensorSha256")?.parse::<Digest>()?==Digest::default(){
                     return Err("E_INTEGRITY: missing restart provenance".into())

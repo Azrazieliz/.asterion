@@ -87,9 +87,13 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     if cost>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: architecture construction metadata".into())}
     b.charge(cost.div_ceil(32),0)?;
     let parent=digest(&proposal["architecture"],b)?;
-    let mut result=proposal.clone();let mut identities=BTreeSet::new();let mut added=BTreeSet::new();let mut count=0u64;let mut spatial=false;
+    let mut replaced=false;let mut result=proposal.clone();let mut identities=BTreeSet::new();let mut added=BTreeSet::new();let mut count=0u64;let mut spatial=false;
     for spec in components{
         b.branch()?;let mut fields=vec!["id","graph","edge","width","depth","attentionHeads","causal"];
+        let replace=if let Some(mode)=spec.get("representation"){
+            if mode!="replace-activation/1"{return Err("E_TYPE: unsupported representation correspondence".into())}
+            fields.push("representation");replaced=true;true
+        }else{false};
         if spec.get("mirrors").is_some(){fields.push("mirrors");}
         if spec.get("spatialKernel").is_some(){fields.push("spatialKernel");}exact(spec,&fields)?;
         let id=name(spec,"id")?;
@@ -144,13 +148,34 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             .ok_or("E_LIMIT: expanded topology metadata")?;
         if predicted>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: expanded topology metadata".into())}
         let mut hidden=dimensions.clone();hidden[channel_axis]=width;
-        let mut new_nodes=Vec::new();let mut last=edge.clone();let mut declarations=serde_json::Map::new();
+        // A replacement consumes the PRE-activation feature and
+        // rewires every user of the old unary output. Preserve its typed
+        // external port, never the numerical identity of the old function.
+        let mut last=if replace{
+            let i=position.ok_or("E_INCOMPATIBLE: replacement needs an existing nonlinear edge")?;
+            let old=&nodes[i];
+            if is_spatial||!matches!(old["op"].as_str(),Some("gelu"|"silu"|"tanh"))||
+                old["inputs"].as_array().is_none_or(|a|a.len()!=1)||
+                (dimensions.len()==3&&heads>0&&!causal){
+                return Err("E_INCOMPATIBLE: replacement requires a pointwise feature or causal sequence".into())
+            }
+            let source=old["inputs"][0].as_str().ok_or("E_TYPE: activation input")?;
+            let predecessor=nodes[..i].iter().find(|row|row["id"]==source).or_else(||original["inputs"].get(source))
+                .ok_or("E_INCOMPATIBLE: missing predecessor feature")?;
+            if predecessor["shape"]!=shape||predecessor["dtype"]=="int32"||predecessor.get("conversion").is_some(){
+                return Err("E_INCOMPATIBLE: feature type or shape changed".into())
+            }
+            source.to_owned()
+        }else{edge.clone()};
+        let mut new_nodes=Vec::new();let mut declarations=serde_json::Map::new();
         for layer in 0..depth{
             b.branch()?;let prefix=format!("evolution.{id}.{layer}");
             let norm=format!("parameter/{prefix}.norm");let up=format!("parameter/{prefix}.up");let down=format!("parameter/{prefix}.down");
             let mut parameters=vec![
                 (up.clone(),if is_spatial{json!([width,channels,kernel,kernel])}else{json!([width,channels])},json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(fan as f64)})),
-                (down.clone(),if is_spatial{json!([channels,width,1,1])}else{json!([channels,width])},json!({"kind":"constant","value":0.0})),
+                (down.clone(),if is_spatial{json!([channels,width,1,1])}else{json!([channels,width])},
+                    if replace{json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(width as f64)})}
+                    else{json!({"kind":"constant","value":0.0})}),
             ];
             if !is_spatial{parameters.push((norm.clone(),json!([channels]),json!({"kind":"constant","value":1.0})));}
             for (key,s,init) in parameters{
@@ -184,6 +209,10 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             }else{
                 new_nodes.push(json!({"id":projected,"op":"linear","inputs":[transformed,down],"shape":shape,"attrs":{}}));
             }
+            if replace{
+                last=projected;
+                continue;
+            }
             new_nodes.push(json!({"id":residual,"op":"add","inputs":[last,projected],"shape":shape,"attrs":{}}));
             last=residual;
         }
@@ -191,6 +220,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
         // tokenization, objective names and canonical parameter keys stay exact.
         let mut rewritten=Vec::new();let insertion=position.map(|i|i+1).unwrap_or(0);
         for (i,node) in nodes.iter().enumerate(){
+            if replace&&Some(i)==position{continue}
             if i==insertion{rewritten.extend(new_nodes.iter().cloned());}
             let mut node=node.clone();
             if i>=insertion{for input in node["inputs"].as_array_mut().ok_or("E_MODEL: operator edges")?{
@@ -250,11 +280,11 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
         arch["limits"][field]=json!(arch["limits"][field].as_u64().unwrap_or(0).max(n));
     }
     arch["source"]["nativeEvolution"]=json!({"schema":RECORD,"parentArchitectureSha256":parent,"plan":plan,
-        "newParameters":added,"newLearnedParameters":count,"behaviorAtInitialization":"residual-identity-over-finite-operands","empiricallyQualified":false});
+        "newParameters":added,"newLearnedParameters":count,"behaviorAtInitialization":if replaced{"changed-requires-independent-preservation"}else{"residual-identity-over-finite-operands"},"empiricallyQualified":false});
     // This is the actual production extractor, including E02's view-batched
     // shared encoder and the protected endpoint's exact decoder. It rejects
     // unsupported cut crossings and missing mirrors before any acquisition.
-    if spatial{super::bootstrap_lower::validate_visual_architecture(arch,b)?;}
+    if spatial||replaced&&matches!(arch["profile"].as_str(),Some("E01"|"E02")){super::bootstrap_lower::validate_visual_architecture(arch,b)?;}
     Ok(result)
 }
 
@@ -288,8 +318,10 @@ pub(super) fn transition(source:&Value,request:&Value,b:&mut Budget<'_>)->Result
 pub(super) fn check_record(growth:&Value,request:&Value)->Result<BTreeSet<String>>{
     exact(growth,&["schema","parentArchitectureSha256","plan","newParameters","newLearnedParameters","behaviorAtInitialization","empiricallyQualified","qualityEvaluated"])?;
     let mut record=growth.clone();record.as_object_mut().ok_or("E_TYPE: growth record")?.remove("qualityEvaluated");
+    let replacement=growth["plan"]["components"].as_array().is_some_and(|rows|rows.iter().any(|r|r["representation"]=="replace-activation/1"));
+    let expected=if replacement{"changed-requires-independent-preservation"}else{"residual-identity-over-finite-operands"};
     if growth["schema"]!=RECORD||growth["qualityEvaluated"]!=false||growth["empiricallyQualified"]!=false||
-        growth["behaviorAtInitialization"]!="residual-identity-over-finite-operands"||
+        growth["behaviorAtInitialization"]!=expected||
         record!=request["proposal"]["architecture"]["source"]["nativeEvolution"]||
         operative::field(growth,"parentArchitectureSha256")?.parse::<Digest>()?==Digest::default(){
         return Err("E_INTEGRITY: exact authenticated architecture growth record".into())

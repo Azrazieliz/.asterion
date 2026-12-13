@@ -646,7 +646,10 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                     if let Some(bank)=batch{
                         for ((role,i),row) in &bank.rows{
                             b.charge(1,c)?;
-                            if role==name{continue}
+                            // A cross-role decision changes every active tensor.
+                            // The parameter-level lineage contract allows only
+                            // roots assigned to its own teaching objective.
+                            if role==name||row["evidence"]!=sample["evidence"]{continue}
                             let Some((_,s,g,_,_))=schedule.iter().find(|(_,s,_,_,_)|s["name"].as_str()==Some(role.as_str()))else{continue};
                             if g["parameters"].as_object().is_some_and(|map|map.values().any(|d|
                                 d["acquisitionKey"].as_str().is_some_and(|key|active.contains(key)&&
