@@ -18,14 +18,14 @@ impl crate::owned_inference::ParameterSource for TextOnly{
     }
 }
 struct Encoded{input:Value,targets:Vec<usize>}
-fn evidence(logits:&Value,targets:&[usize],capacity:usize,b:&mut Budget<'_>)->Result<f64>{
+fn evidence(logits:&Value,targets:&[usize],capacity:usize,skip:usize,b:&mut Budget<'_>)->Result<f64>{
     let classes=dimension(&logits["shape"][2])?;
-    if targets.is_empty()||targets.iter().any(|id|*id>=classes){return Err("E_SHAPE: acquired Sound token outside decoder vocabulary".into())}
+    if skip>=targets.len()||targets.iter().any(|id|*id>=classes){return Err("E_SHAPE: acquired Sound token outside decoder vocabulary".into())}
     let extent=capacity.checked_mul(classes).ok_or("E_LIMIT: Sound logits extent")?;
     let v=logits["values"].as_array().filter(|v|logits["shape"]==json!([1,capacity,classes])&&v.len()==extent)
         .ok_or("E_SHAPE: arranged sequence")?;
     let mut loss=0.;
-    for (i,&id) in targets.iter().enumerate(){
+    for (i,&id) in targets.iter().enumerate().skip(skip){
         if i>=capacity{return Err("E_CAPACITY: complete arrangement cannot be measured in this head".into())}
         b.charge((classes as u64).checked_mul(24).ok_or("E_LIMIT: Sound logit work")?,0)?;
         let row=&v[i*classes..(i+1)*classes];let mut max=f64::NEG_INFINITY;
@@ -34,7 +34,7 @@ fn evidence(logits:&Value,targets:&[usize],capacity:usize,b:&mut Budget<'_>)->Re
         loss+=libm::log(norm)+max-row[id].as_f64().ok_or("E_NUMERIC: arrangement")?;
     }
     if !loss.is_finite(){return Err("E_NUMERIC: arrangement likelihood".into())}
-    Ok(loss/targets.len()as f64)
+    Ok(loss/(targets.len()-skip)as f64)
 }
 fn context(mut brief:Value,layout:&Layout)->Result<Value>{
     let count=dimension(&brief["context"]["shape"][1])?;
@@ -182,10 +182,32 @@ impl NativeSession{
         if q["mode"]=="arrange"{
             let form=operative::field(q,"form")?;
             let form_tokens=self.sound_sequence_tokens(&layout,form,layout.form,false,b)?;ctx["tokens"]=form_tokens.input;
-            let sequence=call("long-form",ctx.clone(),b)?;let form_loss=evidence(&sequence["outputs"]["logits"],&form_tokens.targets,layout.form,b)?;
+            // Score only the continuation for whole-form search. Re-encode
+            // the retained prefix to locate a possible token merge spanning
+            // the join. The prefix EOS is never an observed continuation.
+            let common=if let Some(value)=q.get("previousForm"){
+                let previous=value.as_str().ok_or("E_TYPE: previous form text")?;
+                if previous.is_empty(){
+                    if form!=phrase{return Err("E_INTEGRITY: opening section changed".into())}
+                    0
+                }else{
+                    if form.strip_prefix(previous).and_then(|s|s.strip_prefix('\n'))!=Some(phrase){
+                        return Err("E_INTEGRITY: requested section not appended to observed history".into())
+                    }
+                    let prior=self.sound_sequence_tokens(&layout,previous,layout.form,false,b)?;
+                    prior.targets.iter().take(prior.targets.len().saturating_sub(1)).zip(&form_tokens.targets)
+                        .take_while(|(a,z)|a==z).count()
+                }
+            }else{0};
+            let sequence=call("long-form",ctx.clone(),b)?;
+            let form_loss=evidence(&sequence["outputs"]["logits"],&form_tokens.targets,layout.form,common,b)?;
             drop(sequence);let score_tokens=self.sound_sequence_tokens(&layout,phrase,layout.score,false,b)?;ctx["tokens"]=score_tokens.input;
-            let score=call("structure",ctx,b)?;let score_loss=evidence(&score["outputs"]["logits"],&score_tokens.targets,layout.score,b)?;
-            let result=json!({"revision":self.source.revision(),"formNll":form_loss,"scoreNll":score_loss});
+            let score=call("structure",ctx,b)?;let score_loss=evidence(&score["outputs"]["logits"],&score_tokens.targets,layout.score,0,b)?;
+            let mut result=json!({"revision":self.source.revision(),"formNll":form_loss,"scoreNll":score_loss});
+            if q.get("previousForm").is_some(){
+                result["contextTokens"]=json!(common);result["formTargets"]=json!(form_tokens.targets.len()-common);
+                result["scoreTargets"]=json!(score_tokens.targets.len());
+            }
             b.output(&result)?;return Ok(result)
         }
         if q["mode"]!="continue"{return Err("E_TYPE: Sound operation".into())}
