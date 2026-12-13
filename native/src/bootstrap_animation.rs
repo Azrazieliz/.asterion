@@ -113,6 +113,9 @@ fn production(
     refs["maskPad"] = json!(nodes);
     let mut controller = templates["animation"].take();
     symbolically_bind(&mut controller, &refs)?;
+    crate::knowledge_media::bind(&mut controller,&mut templates["productionContract"],
+        super::finish::contract("e04","produce/animation",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
+        "clip","animation.transfer")?;
     let id = em.mechanism(
         "produce/animation",
         controller,

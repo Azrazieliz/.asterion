@@ -80,7 +80,7 @@ pub(crate) fn rational(value:&Value)->Result<(u64,u64)>{
     let denominator=value["denominator"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: positive frame duration denominator")?;
     if numerator==0{return Err("E_TYPE: positive frame duration".into());}let(mut a,mut d)=(numerator,denominator);while d!=0{let r=a%d;a=d;d=r;}Ok((numerator/a,denominator/a))
 }
-fn animation(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,plays:u32)->Result<Vec<u8>>{
+pub(crate) fn animation(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,plays:u32)->Result<Vec<u8>>{
     let durations=durations.as_array().filter(|d|d.len()==frames.len()).ok_or("E_TYPE: exact frame schedule")?;
     let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;
     let mut control=Vec::new();control.extend_from_slice(&u32::try_from(frames.len())?.to_be_bytes());control.extend_from_slice(&plays.to_be_bytes());png_chunk(&mut out,b"acTL",&control)?;

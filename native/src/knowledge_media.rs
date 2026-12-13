@@ -1,0 +1,151 @@
+//! Typed bindings to the existing native production controllers. The input
+//! contributes to the production identity before any output is retained.
+use crate::{operative::Budget,Result};
+use serde_json::{json,Value};
+
+pub(crate) fn bind(program:&mut Value,contract:&mut Value,port:Value,slot:&str,op:&str)->Result<()>{
+    let bindings=program["body"]["value"]["bindings"].as_array_mut().ok_or("E_MODEL: production bindings")?;
+    let item=bindings.iter_mut().find(|row|row["name"]==slot).ok_or("E_MODEL: missing producer output")?;
+    let models=json!({"op":"get","value":{"op":"input","path":""},"path":"/visualKnowledge","default":{"op":"const","value":[]}});
+    let raw=item["value"].take();
+    item["value"]=json!({"op":op,"tensor":raw,"models":models});
+    let fields=program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields")
+        .filter(|f|f.is_object()).ok_or("E_MODEL: production provenance")?;
+    fields["knowledge"]=models;
+    contract["inputs"]["visualKnowledge"]=port;
+    Ok(())
+}
+
+#[derive(serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Motion{
+    kind:String,
+    fps:u32,
+    // Velocity per observed interval, in units of frame width/height.
+    tracks:Vec<Vec<Option<[f64;2]>>>,
+    phase:Vec<f64>,
+}
+impl Motion{
+    fn validate(&self)->Result<()>{
+        if self.kind!="Motion"||!(1..=240).contains(&self.fps)||!(3..=15).contains(&self.tracks.len())||
+            self.tracks.iter().any(|frame|frame.len()!=16||frame.iter().all(Option::is_none)||
+                frame.iter().flatten().flatten().any(|v|!v.is_finite()||v.abs()>0.25))||
+            self.phase.len()!=self.tracks.len()+1||self.phase[0]!=0.||self.phase.last()!=Some(&1.)||
+            self.phase.windows(2).any(|p|p[0]>p[1]||!p[1].is_finite()){
+            return Err("E_TYPE: unsupported screen-space movement".into())
+        }
+        Ok(())
+    }
+}
+fn block(a:&[u8],z:&[u8],x:i32,y:i32)->Option<(i32,i32)>{
+    let mut best=(u64::MAX,0,0);let mut next=u64::MAX;
+    for dy in -4..=4{for dx in -4..=4{
+        if !(2..=29).contains(&(x+dx))||!(2..=29).contains(&(y+dy)){continue}
+        let mut cost=0u64;
+        for r in -2..=2{for s in -2..=2{
+            let i=4*((y+r)*32+x+s) as usize;
+            let j=4*((y+r+dy)*32+x+s+dx) as usize;
+            for k in 0..3{cost+=a[i+k].abs_diff(z[j+k])as u64;}
+        }}
+        if cost<best.0{next=best.0;best=(cost,dx,dy)}else{next=next.min(cost)}
+    }}
+    (next>best.0+75 && best.0<75*40).then_some((best.1,best.2))
+}
+pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+    let mut tracks=Vec::new();let mut phase=vec![0.];let mut total=0.;
+    let mut speeds=Vec::new();let mut uncertain=Vec::new();
+    for pair in frames.windows(2){
+        b.charge(16*2*81*25*15,0)?;
+        let mut vectors=Vec::new();let mut energy=0.;let mut count=0;
+        for k in 0..16{
+            let (x,y)=(4+8*(k%4),4+8*(k/4));
+            let displacement=block(&pair[0],&pair[1],x,y).and_then(|(dx,dy)|{
+                let (u,v)=block(&pair[1],&pair[0],x+dx,y+dy)?;
+                ((dx+u).abs()+(dy+v).abs()<=1).then_some([dx as f64/32.,dy as f64/32.])
+            });
+            if let Some([dx,dy])=displacement{energy+=dx*dx+dy*dy;count+=1;}
+            vectors.push(displacement);
+        }
+        if count<2{return Err("E_INCONCLUSIVE: too few reversible motion correspondences in an interval".into())}
+        let speed=libm::sqrt(energy/count as f64);
+        total+=speed;phase.push(total);speeds.push(speed*fps as f64);
+        uncertain.push(16-count);tracks.push(vectors);
+    }
+    if total<=0.{return Err("E_INCONCLUSIVE: no measurable movement".into())}
+    for v in &mut phase{*v/=total;}
+    let m=Motion{kind:"Motion".into(),fps,tracks,phase};m.validate()?;
+    let report=json!({"motion":{"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
+        "clockHz":fps,"frame":"normalised screen","scope":"timing only, no inferred anatomical correspondences"},
+        "independentQuality":"unevaluated"});
+    Ok((m,report))
+}
+
+// The target's own action determines which frames correspond to a phase.
+// Match cumulative activity, preserving endpoints and every stationary
+// interval in the source law. Never assume source and target share bones.
+fn retime(values:&mut [Value],pixels:usize,t:usize,m:&Motion,gain:f64,b:&mut Budget<'_>)->Result<()>{
+    let plane=pixels*t;
+    let mut source=Vec::with_capacity(4*plane);
+    for v in values.iter(){source.push(v.as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: animation sample")?);}
+    let mut travel=vec![0.];let mut distance=0.;
+    for f in 1..t{
+        b.check()?;
+        let mut change=0.;
+        for c in 0..4{
+            let start=c*plane+f*pixels;
+            for i in start..start+pixels{change+=(source[i]-source[i-pixels]).powi(2);}
+        }
+        distance+=libm::sqrt(change);travel.push(distance);
+    }
+    if distance<=1e-10{return Err("E_INCONCLUSIVE: target has no action to retime".into())}
+    for f in 1..t-1{
+        b.check()?;
+        let pos=(m.phase.len()-1)as f64*f as f64/(t-1)as f64;
+        let j=(pos as usize).min(m.phase.len()-2);let u=pos-j as f64;
+        let required=distance*((1.-u)*m.phase[j]+u*m.phase[j+1]);
+        let next=travel.partition_point(|&v|v<required).clamp(1,t-1);
+        let phase=((required-travel[next-1])/(travel[next]-travel[next-1]).max(1e-12)).clamp(0.,1.);
+        let at=(1.-gain)*f as f64+gain*((next-1)as f64+phase);
+        let lo=(at as usize).min(t-2);let frac=at-lo as f64;
+        for c in 0..4{for p in 0..pixels{
+            let k=c*plane+lo*pixels+p;
+            values[c*plane+f*pixels+p]=json!((source[k]*(1.-frac)+source[k+pixels]*frac)as f32);
+        }}
+    }
+    Ok(())
+}
+pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if models.is_null(){return Ok(tensor)}
+    let ops=models.as_array().filter(|r|r.len()<=4).ok_or("E_TYPE: clip Knowledge")?;
+    if ops.is_empty(){return Ok(tensor)}
+    let shape=tensor["shape"].as_array().filter(|s|s.len()==5&&s[0]==1&&s[1]==4).ok_or("E_TYPE: NCTHW animation")?;
+    let dim=|i:usize|shape[i].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: animation dimension");
+    let (t,h,w)=(dim(2)? as usize,dim(3)? as usize,dim(4)? as usize);
+    let plane=t.checked_mul(h).and_then(|x|x.checked_mul(w)).filter(|&n|n<=1<<24).ok_or("E_LIMIT: clip samples")?;
+    let values=tensor["values"].as_array_mut().filter(|v|v.len()==plane*4).ok_or("E_SHAPE: animation samples")?;
+    let extent=crate::native_program::value_bytes(models,1<<20,0)?;
+    let needed=extent*4+plane as u64*40+(w*h)as u64*320+65536;
+    if needed>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: clip Knowledge".into())}
+    b.charge(plane as u64*160,0)?;
+    let mut visual=Vec::new();let mut motion=false;
+    for row in ops{
+        if row["model"]["kind"]=="Motion"{
+            if motion||t<3{return Err("E_CONFLICT: one timing law requires at least three frames".into())}
+            motion=true;
+            let m:Motion=serde_json::from_value(row["model"].clone())?;m.validate()?;
+            let gain=row["strength"].as_f64().filter(|x|(0.0..=1.0).contains(x)).ok_or("E_RANGE: phase strength")?;
+            if gain>0.{retime(values,w*h,t,&m,gain,b)?;}
+        }else{visual.push(row.clone());}
+    }
+    if !visual.is_empty(){
+        let roster=Value::Array(visual);let n=w*h;
+        for f in 0..t{
+            let mut frame=Vec::with_capacity(4*n);
+            for c in 0..4{let start=c*plane+f*n;frame.extend_from_slice(&values[start..start+n]);}
+            let result=crate::visual_transfer::apply(json!({"shape":[1,4,h,w],"values":frame}),&roster,b)?;
+            let samples=result["values"].as_array().ok_or("E_SHAPE: rendered clip")?;
+            for c in 0..4{let start=c*plane+f*n;values[start..start+n].clone_from_slice(&samples[c*n..(c+1)*n]);}
+        }
+    }
+    Ok(tensor)
+}

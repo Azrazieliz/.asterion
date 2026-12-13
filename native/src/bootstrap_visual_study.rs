@@ -149,6 +149,25 @@ fn fit(profile:&str,rows:&[Study],b:&mut Budget<'_>)->Result<(Transfer,Value)>{
 fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],report:&Value,
     mechanism:&str,b:&mut Budget<'_>)->Result<(Value,Value,BTreeSet<String>)>{
     let mut examples=Vec::new();let mut roots=BTreeSet::new();
+    if profile=="K06"{
+        let frames=rows.iter().map(|row|row.raw.clone()).collect::<Vec<_>>();
+        let durations=Value::Array(rows.iter().map(|_|json!({"numerator":1,"denominator":report["motion"]["clockHz"]})).collect());
+        b.charge((frames.len()*N*256) as u64,0)?;
+        let bytes=crate::owned_codec::animation(&frames,SIDE,SIDE,&durations,0)?;
+        let chunk=em.chunk(&bytes,b)?;
+        roots.insert(nonempty(&chunk,"chunk")?.to_owned());
+        let res=em.object("sequence","native:resource",json!({"chunks":[chunk],"size":bytes.len(),"mime":"image/apng","sha256":hash(&bytes)}),b)?;
+        let loop_id=em.object("loop","native:representation",json!({"title":"Observed motion","resource":res,"durations":durations}),b)?;
+        let id=em.object("identity","native:representation",json!({"title":brief,"purpose":brief,"mechanism":mechanism}),b)?;
+        let dynamics=em.object("dynamics","native:representation",json!({"title":"Action phase","motion":report["motion"],"mechanism":mechanism}),b)?;
+        let links=em.object("tracked","native:representation",json!({"title":"Reversible local displacements","grid":[4,4],
+            "samples":rows.iter().map(|r|json!({"sha256":r.root,"briefAffinity":r.alignment})).collect::<Vec<_>>(),
+            "operation":"motion.condition","unknown":report["motion"]["unresolvedTiles"]}),b)?;
+        let range=em.object("transfer","native:representation",json!({"title":"Transfer timing to observed target activity",
+            "minimumFrames":3,"preserves":["endpoints"],"unknown":["physical scale","joint identity","contact"]}),b)?;
+        return Ok((json!({"motion.identity":[id],"motion.loops":[loop_id],"motion.dynamics":[dynamics],
+            "motion.interactions":[links],"motion.variation":[range]}),json!({}),roots))
+    }
     for row in rows{
         b.charge((N*256) as u64,0)?;
         let bytes=crate::owned_codec::png(&row.raw,SIDE,SIDE)?;
@@ -219,11 +238,11 @@ impl NativeSession{
             return Err("E_PERMISSION: current signed E09 required".into())
         }
         let profile=nonempty(q,"derivative")?;
-        if !matches!(profile,"K02"|"K03"|"K04"){return Err("E_UNSUPPORTED: visual construction scope".into())}
+        if !matches!(profile,"K02"|"K03"|"K04"|"K06"){return Err("E_UNSUPPORTED: visual construction scope".into())}
         let brief=nonempty(q,"instruction")?.trim();
         let target=nonempty(q,"target")?.parse::<NamespaceId>()?;
         if target==manifest.namespace{return Err("E_IDENTITY: separate Knowledge authority required".into())}
-        let input=q["originals"].as_array().filter(|v|v.len()<=16&&if profile=="K02"{v.len()>=6&&v.len()%2==0}else{v.len()>=3})
+        let input=q["originals"].as_array().filter(|v|v.len()<=16&&if profile=="K02"{v.len()>=6&&v.len()%2==0}else if profile=="K06"{v.len()>=4}else{v.len()>=3})
             .ok_or("E_INCOMPLETE: three distinct examples or three ordered before/after pairs required")?;
         let head=|name:&str|->Result<&str>{
             let mut candidates=manifest.exports.keys().filter(|s|s.starts_with("owned/")&&s.rsplit('/').next()==Some(name));
@@ -270,7 +289,7 @@ impl NativeSession{
             let root=nonempty(row,"sha256")?.to_string();
             let _:Digest=root.parse()?;
             let raw=crate::native_session::decode_hex::<{4*N}>(nonempty(row,"rgba")?)?.to_vec();
-            if !originals.insert(root.clone())||!projections.insert(hash(&raw)){
+            if profile!="K06"&&(!originals.insert(root.clone())||!projections.insert(hash(&raw))){
                 return Err("E_CONFLICT: repeated original or identical visual observation".into())
             }
             if raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: colour fitting requires opaque originals".into())}
@@ -284,6 +303,11 @@ impl NativeSession{
             }else{raw.chunks_exact(4).map(|rgb|std::array::from_fn(|c|rgb[c] as f64/255.)).collect()};
             rows.push(Study{root,raw,pixels,feature:embedding,alignment});
         }
+        let (rule,report)=if profile=="K06"{
+            let fps=q["fps"].as_u64().filter(|n|(1..=240).contains(n)).ok_or("E_RANGE: original frame rate")? as u32;
+            let (law,report)=crate::knowledge_media::observe(&rows.iter().map(|r|r.raw.clone()).collect::<Vec<_>>(),fps,b)?;
+            (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
+        }else{
         let (model,mut report)=fit(profile,&rows,b)?;
         // Legacy projections can participate in a revision at their actual
         // resolution. Never upsample them and claim additional evidence.
@@ -314,17 +338,21 @@ impl NativeSession{
         report["detailExtent"]=json!(side);
         report["scope"]=json!("visual relationships only");
         drop(images);
+        (json!({"op":"record","fields":{"structure":{"op":"const","value":structure},"model":{"op":"const","value":model},
+            "strength":{"op":"input","path":"/strength"}}}),report)
+        };
+
         let mut bytes=Vec::new();
         let mut sink=|block:&[u8]|->Result<()>{bytes.extend_from_slice(block);Ok(())};
         let registry=Value::Null;
         let mut em=new_emitter(target,&registry,1<<20,&mut sink,b)?;
-        let rule=json!({"op":"record","fields":{"structure":{"op":"const","value":structure},"model":{"op":"const","value":model},
-            "strength":{"op":"input","path":"/strength"}}});
         let mut chain=parents.iter().map(|r|json!({"op":"const","value":r})).collect::<Vec<_>>();
         chain.push(rule.clone());
+        let (condition,apply,operator)=if profile=="K06"{("motion.condition","motion.apply","animation.transfer")}
+            else{("visual.condition","visual.apply","image.transfer")};
         for (name,inputs,out,expression) in [
-            ("visual.condition",vec!["strength"],"condition",rule.clone()),
-            ("visual.apply",vec!["strength","media"],"media",json!({"op":"image.transfer",
+            (condition,vec!["strength"],"condition",rule.clone()),
+            (apply,vec!["strength","media"],"media",json!({"op":operator,
                 "models":{"op":"array","items":chain},"tensor":{"op":"input","path":"/media"}}))
         ]{
             let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
@@ -332,7 +360,7 @@ impl NativeSession{
             let contract=finish::contract("visual",name,&inputs,&[out]);
             em.mechanism(name,program,"native.program",contract,true,b)?;
         }
-        let mechanism=nonempty(&em.ops,"visual.apply")?.to_owned();
+        let mechanism=nonempty(&em.ops,apply)?.to_owned();
         let (content,mut data,evidence)=image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?;
         data["visualStudy"]=json!({"schema":"asterion.visual-transfer/1","instruction":brief,"creator":self.source.namespace(),
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,

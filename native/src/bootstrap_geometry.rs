@@ -156,12 +156,15 @@ fn window(
     refs["jointNames"] = json!((0..j).map(|k| format!("pivot-{k}")).collect::<Vec<_>>());
     let mut program = parse(include_bytes!("bootstrap_geometry.json"), b)?;
     symbolically_bind(&mut program, &refs)?;
-    let boundary = contract(
+    let mut boundary = contract(
         "e03",
         "produce/geometry",
         &["instruction", "construction", "seed", "revision"],
         &["objects", "artifacts", "outputs", "construction", "state"],
     );
+    crate::knowledge_media::bind(&mut program,&mut boundary,
+        contract("e03","produce/geometry",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
+        "decoded","image.transfer")?;
     let id = em.mechanism(
         "produce/geometry",
         program,
