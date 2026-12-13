@@ -18,7 +18,56 @@ struct Region{
 struct Graph{regions:Vec<Region>,contacts:Vec<[usize;2]>}
 #[derive(serde::Serialize,serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Appearance{kind:String,identity:String,graph:Graph,stable:Vec<bool>,spread:Vec<f64>}
+struct Appearance{
+    kind:String,identity:String,graph:Graph,stable:Vec<bool>,spread:Vec<f64>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    contrasts:Option<Vec<Contrast>>,
+}
+#[derive(serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Contrast{pair:[usize;2],centre:Rgb,radius:Rgb,support:usize,contacts:usize}
+
+// Use only reciprocal correspondences to learn pairwise colour offsets.
+// A common light shift cancels in the difference. Contact support is a
+// separate measurement, never an anatomical label or a claim of identity.
+fn contrasts(base:&Graph,stable:&[bool],views:&[Graph],maps:&[Vec<Option<usize>>],b:&mut Budget<'_>)->Result<Vec<Contrast>>{
+    let mut result=Vec::new();
+    for i in 0..stable.len(){for j in i+1..stable.len(){
+        if !stable[i]||!stable[j]{continue}
+        b.charge(views.len()as u64*512,0)?;
+        let mut offsets=Vec::<Rgb>::new();let mut contacts=0usize;
+        for (g,map) in views.iter().zip(maps){
+            let (Some(a),Some(z))=(map[i],map[j])else{continue};
+            offsets.push(std::array::from_fn(|c|g.regions[a].color[c]-g.regions[z].color[c]));
+            contacts+=usize::from(g.contacts.contains(&[a.min(z),a.max(z)]));
+        }
+        let support=offsets.len();
+        if support<2||support*2<=views.len(){continue}
+        let mut centre=[0.;3];let mut radius=[0.;3];
+        for c in 0..3{
+            let mut values=offsets.iter().map(|x|x[c]).collect::<Vec<_>>();
+            values.sort_by(f64::total_cmp);
+            let canonical=base.regions[i].color[c]-base.regions[j].color[c];
+            let median=(values[(support-1)/2]+values[support/2])*0.5;
+            centre[c]=median;
+            for x in &mut values{*x=(*x-median).abs();}
+            values.sort_by(f64::total_cmp);
+            radius[c]=values[3*support/4].max((canonical-median).abs()).max(1./255.);
+        }
+        if (0..3).any(|c|centre[c].abs()>radius[c]){
+            result.push(Contrast{pair:[i,j],centre,radius,support,contacts});
+        }
+    }}
+    Ok(result)
+}
+fn reciprocal(a:&Appearance,g:&Graph,b:&mut Budget<'_>)->Result<Vec<Option<usize>>>{
+    let mut m=align(&a.graph,g,b)?;
+    if a.contrasts.is_some(){
+        let reverse=align(g,&a.graph,b)?;
+        for (i,pair) in m.iter_mut().enumerate(){if pair.is_some_and(|j|reverse[j]!=Some(i)){*pair=None;}}
+    }
+    Ok(m)
+}
 fn dist(a:Rgb,b:Rgb)->f64{(0..3).map(|c|(a[c]-b[c]).powi(2)).sum::<f64>()}
 fn closest(colors:&[Rgb],p:Rgb)->usize{
     (0..colors.len()).min_by(|&a,&b|dist(colors[a],p).total_cmp(&dist(colors[b],p))).unwrap_or_default()
@@ -96,14 +145,16 @@ fn align(a:&Graph,z:&Graph,b:&mut Budget<'_>)->Result<Vec<Option<usize>>>{
 pub(crate) fn construct(identity:&str,images:&[Vec<Rgb>],b:&mut Budget<'_>)->Result<(Value,Value)>{
     let (base,_)=graph(&images[0],32,32,b)?;
     let mut distances=vec![Vec::<f64>::new();base.regions.len()];
-    let mut matched=Vec::new();
+    let mut matched=Vec::new();let mut views=Vec::new();
     for pixels in &images[1..]{
         let (g,_)=graph(pixels,32,32,b)?;
-        let ids=align(&base,&g,b)?;
+        let mut ids=align(&base,&g,b)?;
+        let reverse=align(&g,&base,b)?;
+        for (i,pair) in ids.iter_mut().enumerate(){if pair.is_some_and(|j|reverse[j]!=Some(i)){*pair=None;}}
         for (i,item) in ids.iter().enumerate(){
             if let Some(j)=item{distances[i].push(libm::sqrt(dist(base.regions[i].color,g.regions[*j].color)));}
         }
-        matched.push(ids);
+        matched.push(ids);views.push(g);
     }
     let mut stable=Vec::new();let mut spread=Vec::new();
     for (i,d) in distances.iter_mut().enumerate(){
@@ -115,10 +166,11 @@ pub(crate) fn construct(identity:&str,images:&[Vec<Rgb>],b:&mut Budget<'_>)->Res
     }
     let supported=stable.iter().filter(|&&s|s).count();
     if supported<2{return Err("E_INCONCLUSIVE: fewer than two recurring non-background appearance regions".into())}
-    let study=json!({"appearance":{"supported":supported,"regions":base.regions.len(),"contacts":base.contacts,
+    let learned=contrasts(&base,&stable,&views,&matched,b)?;
+    let study=json!({"appearance":{"contrasts":learned,"supported":supported,"regions":base.regions.len(),"contacts":base.contacts,
         "colorDistances":distances,"correspondence":matched,"unresolved":["anatomical labels","occluded surfaces","canonical variation"]},
         "independentQuality":"unevaluated"});
-    Ok((serde_json::to_value(Appearance{kind:"CharacterRegions".into(),identity:identity.to_owned(),graph:base,stable,spread})?,study))
+    Ok((serde_json::to_value(Appearance{kind:"CharacterRegions".into(),identity:identity.to_owned(),graph:base,stable,spread,contrasts:Some(learned)})?,study))
 }
 fn parse(row:&Value)->Result<Appearance>{
     let a:Appearance=serde_json::from_value(row["model"].clone())?;
@@ -128,6 +180,14 @@ fn parse(row:&Value)->Result<Appearance>{
         a.graph.regions.iter().any(|r|r.color.iter().chain(&r.centroid).chain(&r.variance).chain([&r.area,&r.border]).any(|x|!(0.0..=1.0).contains(x)))||
         a.graph.contacts.len()>28||a.graph.contacts.iter().any(|&[i,j]|i>=j||j>=n){
         return Err("E_INTEGRITY: Character appearance graph".into())
+    }
+    if let Some(edges)=&a.contrasts{
+        let mut seen=BTreeSet::new();
+        if edges.len()>28||edges.iter().any(|e|{
+            let [i,j]=e.pair;
+            i>=j||j>=n||!a.stable[i]||!a.stable[j]||!seen.insert(e.pair)||e.support<2||e.contacts>e.support||
+                e.centre.iter().any(|v|!(-1.0..=1.0).contains(v))||e.radius.iter().any(|v|!(0.0..=2.0).contains(v))
+        }){return Err("E_INTEGRITY: Character contrast support".into())}
     }
     Ok(a)
 }
@@ -149,7 +209,7 @@ pub(crate) fn constrain(source:&Value,target:&mut Value,row:&Value,b:&mut Budget
     let a=parse(row)?;
     let strength=row["strength"].as_f64().filter(|s|(0.0..=1.0).contains(s)).ok_or("E_RANGE: appearance strength")?;
     let (g,labels,n)=grid(source,b)?;
-    let matches=align(&a.graph,&g,b)?;
+    let matches=reciprocal(&a,&g,b)?;
     let mut corrections=[[0.;3];8];
     let out=target["values"].as_array_mut().filter(|v|v.len()==n*3||v.len()==n*4).ok_or("E_SHAPE: appearance output")?;
     let mut counts=[0usize;8];
@@ -158,6 +218,7 @@ pub(crate) fn constrain(source:&Value,target:&mut Value,row:&Value,b:&mut Budget
         counts[j]+=1;
         for c in 0..3{corrections[j][c]+=out[c*n+i].as_f64().ok_or("E_TYPE: visual output")?;}
     }
+    let sums=corrections;
     let mut active=[false;8];
     for (i,j) in matches.iter().enumerate(){
         if let Some(j)=*j{
@@ -170,6 +231,28 @@ pub(crate) fn constrain(source:&Value,target:&mut Value,row:&Value,b:&mut Budget
                 corrections[j][c]=strength*shift.signum()*(shift.abs()-tolerance).max(0.);
             }
         }
+    }
+    // A simultaneous pair adjustment is invariant to edge order. Split
+    // residuals inversely by visible pixel counts to conserve the pair's
+    // mean before gamut clipping. Never recolour transparent samples.
+    if let Some(edges)=&a.contrasts{
+        let mut delta=[[0.;3];8];let mut degree=[0usize;8];
+        for edge in edges{
+            let [i,j]=edge.pair;
+            let (Some(u),Some(v))=(matches[i],matches[j])else{continue};
+            if !active[u]||!active[v]||edge.contacts==edge.support&&!g.contacts.contains(&[u.min(v),u.max(v)]){continue}
+            b.charge(128,0)?;
+            let (nu,nv)=(counts[u]as f64,counts[v]as f64);
+            for c in 0..3{
+                let diff=(sums[u][c]/nu+corrections[u][c])-(sums[v][c]/nv+corrections[v][c]);
+                let err=2.*edge.centre[c]-diff;
+                let shift=strength*err.signum()*(err.abs()-2.*edge.radius[c]).max(0.);
+                delta[u][c]+=shift*nv/(nu+nv);delta[v][c]-=shift*nu/(nu+nv);
+            }
+            degree[u]+=1;degree[v]+=1;
+        }
+        let divisor=degree.into_iter().max().unwrap_or(0).max(1)as f64;
+        for k in 0..8{for c in 0..3{corrections[k][c]+=delta[k][c]/divisor;}}
     }
     if !active.iter().any(|&x|x){return Err("E_INCONCLUSIVE: generated image has no compatible Character regions".into())}
     for (i,&j) in labels.iter().enumerate(){
@@ -242,7 +325,7 @@ fn compare_roster(t:&Value,rows:&[Value],b:&mut Budget<'_>)->Result<Value>{
     for (index,row) in rows.iter().enumerate(){
         let a=parse(row)?;
         if !ids.insert(a.identity.clone()){return Err("E_CONFLICT: repeated Character identity".into())}
-        let mapping=align(&a.graph,&graph,b)?;
+        let mapping=reciprocal(&a,&graph,b)?;
         let mut retained=Vec::new();let mut missing=Vec::new();
         for (i,m) in mapping.iter().enumerate(){
             if !a.stable[i]{continue}
@@ -259,12 +342,27 @@ fn compare_roster(t:&Value,rows:&[Value],b:&mut Budget<'_>)->Result<Value>{
         }
         let geometry=region_geometry::observe(&a,&graph,&mapping,b)?;
         let next=distinctions(rows,index,b)?;
+        let mut disagreements=0usize;let mut evaluated=0usize;
+        for edge in a.contrasts.iter().flatten(){
+            let [i,j]=edge.pair;
+            let (Some(u),Some(v))=(mapping[i],mapping[j])else{continue};
+            b.charge(128,0)?;evaluated+=1;
+            if (0..3).any(|c|(graph.regions[u].color[c]-graph.regions[v].color[c]-edge.centre[c]).abs()>edge.radius[c]){
+                disagreements+=1;
+            }
+        }
         let outside=retained.iter().filter(|r|r["colorDistance"].as_f64()>r["observedSpread"].as_f64()).count();
-        let coverage=if retained.is_empty(){"no-correspondence"}else if disrupted>0||outside>0{"appearance-disagreement"}
+        let coverage=if retained.is_empty(){"no-correspondence"}else if disrupted>0||outside>0||disagreements>0{"appearance-disagreement"}
             else if !missing.is_empty(){"partial-correspondence"}else{"within-observed-variation"};
         comparisons.push(json!({"geometry":geometry,"nextObservations":next,"coverage":coverage,"outsideMedianSpread":outside,"candidate":a.identity,"revision":row["revision"],"namespace":row["namespace"],
             "sha256":row["sha256"],"taxonomy":row["taxonomy"],"regions":retained,"missing":missing,
             "preservedContacts":conserved,"disruptedContacts":disrupted,"status":"uncalibrated","identity":null}));
+        if a.contrasts.is_some(){
+            if let Some(last)=comparisons.last_mut(){
+                last["contrastEvidence"]=json!({"observed":evaluated,"disagreeing":disagreements,
+                    "unresolved":a.contrasts.as_ref().map(Vec::len).unwrap_or_default().saturating_sub(evaluated)});
+            }
+        }
     }
     Ok(json!({"comparisons":comparisons,"canonicalWrite":false,"requiresIndependentIdentification":true}))
 }
@@ -460,7 +558,7 @@ pub(crate) fn spatial_observations(images:&[Vec<Rgb>],b:&mut Budget<'_>)->Result
     let mut relations=Vec::new();
     for i in 0..base.regions.len(){for j in i+1..base.regions.len(){
         b.branch()?;
-        let mut votes=[Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new()];
+        let mut votes:[Vec<usize>;9]=std::array::from_fn(|_|Vec::new());
         for (k,(g,m)) in graphs.iter().zip(&maps).enumerate(){
             let (Some(a),Some(z))=(m[i],m[j])else{continue};
             let (x,y)=(&g.regions[a],&g.regions[z]);
@@ -471,13 +569,19 @@ pub(crate) fn spatial_observations(images:&[Vec<Rgb>],b:&mut Budget<'_>)->Result
                 if d.abs()>spread.max(1./32.){votes[2*axis+usize::from(d>0.)].push(k);}
             }
             if g.contacts.contains(&[a.min(z),a.max(z)]){votes[4].push(k);}
+            // Code-value luma is an image measurement. It does not imply
+            // relative depth, physical illumination or a material identity.
+            let luma=|p:Rgb|0.2126*p[0]+0.7152*p[1]+0.0722*p[2];
+            let diff=luma(x.color)-luma(y.color);
+            if diff.abs()>2./255.{votes[5+usize::from(diff>0.)].push(k);}
+            if x.area.max(y.area)>1.25*x.area.min(y.area){votes[7+usize::from(x.area>y.area)].push(k);}
         }
         for (r,indices) in votes.iter().enumerate(){
             if indices.len()<2{continue}
-            let (first,second)=if r==1||r==3{(j,i)}else{(i,j)};
+            let (first,second)=if matches!(r,1|3|6|8){(j,i)}else{(i,j)};
             relations.push(json!({"from":first,"to":second,"examples":indices,
-                "relation":["left","left","above","above","touching"][r],
-                "opposingExamples":if r==4{Vec::<usize>::new()}else{votes[r^1].clone()}}));
+                "relation":["left","left","above","above","touching","darker","darker","smaller","smaller"][r],
+                "opposingExamples":if r==4{Vec::<usize>::new()}else{votes[if r<4{r^1}else{5+((r-5)^1)}].clone()}}));
         }
     }}
     Ok(json!({"regions":base.regions,"correspondence":maps,"patterns":relations}))

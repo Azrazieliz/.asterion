@@ -24,10 +24,12 @@ pub(crate) struct Motion{
     // Velocity per observed interval, in units of frame width/height.
     tracks:Vec<Vec<Option<[f64;2]>>>,
     phase:Vec<f64>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    correspondence:Option<u8>,
 }
 impl Motion{
     fn validate(&self)->Result<()>{
-        if self.kind!="Motion"||!(1..=240).contains(&self.fps)||!(3..=15).contains(&self.tracks.len())||
+        if self.correspondence.is_some_and(|x|x!=1)||self.kind!="Motion"||!(1..=240).contains(&self.fps)||!(3..=15).contains(&self.tracks.len())||
             self.tracks.iter().any(|frame|frame.len()!=16||frame.iter().all(Option::is_none)||
                 frame.iter().flatten().flatten().any(|v|!v.is_finite()||v.abs()>0.25))||
             self.phase.len()!=self.tracks.len()+1||self.phase[0]!=0.||self.phase.last()!=Some(&1.)||
@@ -37,6 +39,7 @@ impl Motion{
         Ok(())
     }
 }
+#[path="knowledge_motion_events.rs"]mod events;
 #[path="knowledge_motion_match.rs"]mod motion_match;
 // Follow material locations rather than integrating the velocity of an
 // unrelated point that later crosses the same screen cell. Missing matches
@@ -95,8 +98,9 @@ pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<(Moti
     }
     if total<=0.{return Err("E_INCONCLUSIVE: no measurable movement".into())}
     for v in &mut phase{*v/=total;}
-    let m=Motion{kind:"Motion".into(),fps,tracks,phase};m.validate()?;
-    let report=json!({"motion":{"drivers":drivers(frames,fps,b)?,"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
+    let m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1)};m.validate()?;
+    let events=events::describe(&m,b)?;
+    let report=json!({"motion":{"activity":events,"drivers":drivers(frames,fps,b)?,"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
         "coordination":coordination,"clockHz":fps,"frame":"normalised screen","scope":"regional clocks and complete screen paths, no inferred anatomical correspondences"},
         "independentQuality":"unevaluated"});
     Ok((m,report))
@@ -140,8 +144,12 @@ fn regional_clock(source:&[f64],t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<
             clock[f]+=weight*((j-1)as f64+fpart);
         }
     }
-    if mass==0.{return Ok(Vec::new())}
+    let matched=if m.correspondence==Some(1){events::align(m,&trajectories,b)?}else{None};
+    if mass==0.{return Ok(matched.unwrap_or_default())}
     for v in &mut clock{*v/=mass;}
+    if let Some(aligned)=matched{
+        for (v,z) in clock.iter_mut().zip(aligned){*v=(*v+z)*0.5;}
+    }
     Ok(clock)
 }
 

@@ -52,6 +52,15 @@ pub(crate) fn attach(relations:&mut Value,request:&Value,profile:&str,spatial:&V
                 ("red",region["color"][0].clone()),("green",region["color"][1].clone()),("blue",region["color"][2].clone())],
                 vec![roots[0]],false,b)?;
         }
+        // Canonical region indices are local to the first image. Never
+        // treat an absent correspondence as a negative observation.
+        for (i,map) in spatial["correspondence"].as_array().into_iter().flatten().enumerate().skip(1){
+            for (base,other) in map.as_array().into_iter().flatten().enumerate(){
+                if other.is_null(){continue}
+                g.add("possibleCorrespondence",&[("region",json!(base)),("projection",json!(projections[i])),
+                    ("localRegion",other.clone())],vec![roots[0],roots[i]],true,b)?;
+            }
+        }
         for pattern in spatial["patterns"].as_array().into_iter().flatten(){
             let mut sources=Vec::new();
             for index in pattern["examples"].as_array().into_iter().flatten(){
@@ -59,7 +68,29 @@ pub(crate) fn attach(relations:&mut Value,request:&Value,profile:&str,spatial:&V
                 sources.push(*roots.get(i).ok_or("E_SCOPE: alignment source")?);
             }
             let relation=operative::field(pattern,"relation")?;
-            g.add(relation,&[("region",pattern["from"].clone()),("region",pattern["to"].clone())],sources,true,b)?;
+            let terms=[("region",pattern["from"].clone()),("region",pattern["to"].clone())];
+            g.add(relation,&terms,sources,true,b)?;
+            let mut opposed=Vec::new();
+            for index in pattern["opposingExamples"].as_array().into_iter().flatten(){
+                let i=usize::try_from(index.as_u64().ok_or("E_TYPE: opposing observation")?)?;
+                opposed.push(*roots.get(i).ok_or("E_SCOPE: opposing source")?);
+            }
+            if !opposed.is_empty(){
+                g.add(relation,&terms,opposed,true,b)?;
+                g.facts.last_mut().ok_or("E_INTEGRITY: missing contrary observation")?["atom"]["negative"]=json!(true);
+            }
+        }
+    }
+    if profile=="K01"{
+        for edge in report["appearance"]["contrasts"].as_array().into_iter().flatten(){
+            let i=usize::try_from(edge["pair"][0].as_u64().ok_or("E_SHAPE: contrast pair")?)?;
+            let j=usize::try_from(edge["pair"][1].as_u64().ok_or("E_SHAPE: contrast pair")?)?;
+            let mut sources=vec![roots[0]];
+            for (k,map) in report["appearance"]["correspondence"].as_array().into_iter().flatten().enumerate(){
+                if map[i].is_number()&&map[j].is_number(){sources.push(roots[k+1]);}
+            }
+            g.add("recurringColourOffset",&[("region",json!(i)),("region",json!(j)),("redDelta",edge["centre"][0].clone()),
+                ("greenDelta",edge["centre"][1].clone()),("blueDelta",edge["centre"][2].clone())],sources,true,b)?;
         }
     }
     if profile=="K05"{
@@ -71,8 +102,42 @@ pub(crate) fn attach(relations:&mut Value,request:&Value,profile:&str,spatial:&V
             }
         }
     }
+    if profile=="K05"{
+        // Matched pairs can reveal relative emphasis even when an entire
+        // recording simply got louder. Preserve competing directions.
+        for lo in 0..4{for hi in lo+1..4{
+            let mut signs:[Vec<&str>;2]=[Vec::new(),Vec::new()];
+            for (i,pair) in bands[..bands.len()-2].chunks_exact(2).enumerate(){
+                let change=(pair[1][hi]-pair[1][lo])-(pair[0][hi]-pair[0][lo]);
+                if change.abs()<=1e-6{continue}
+                signs[usize::from(change>0.)].extend([roots[2*i],roots[2*i+1]]);
+            }
+            if signs.iter().all(|v|v.len()<4){continue}
+            for (direction,sources) in signs.into_iter().enumerate(){
+                if sources.is_empty(){continue}
+                g.add("relativeEmphasis",&[("band",json!(hi)),("band",json!(lo))],sources,true,b)?;
+                if direction==0{g.facts.last_mut().ok_or("E_INTEGRITY: spectral fact")?["atom"]["negative"]=json!(true);}
+            }
+        }}
+    }
     if profile=="K06"{
         let motion=&report["motion"];
+        for (i,frame) in motion["activity"].as_array().into_iter().flatten().enumerate(){
+            let pair=vec![projections[i].as_str(),projections[i+1].as_str()];
+            if frame["moving"]==true{
+                g.add("motionFocus",&[("frame",json!(i)),("x",frame["centre"][0].clone()),("y",frame["centre"][1].clone()),
+                    ("directionalAgreement",frame["directionalAgreement"].clone()),("support",frame["support"].clone())],pair,false,b)?;
+            }else{
+                g.add("noMeasuredTravel",&[("frame",json!(i)),("support",frame["support"].clone())],pair,false,b)?;
+            }
+            if i>0&&frame["sharedMotion"].as_u64().unwrap_or(0)>=2{
+                let common=frame["sharedMotion"].as_u64().unwrap_or(0);
+                let reversed=frame["opposingDirections"].as_u64().unwrap_or(0);
+                let sources=vec![projections[i-1].as_str(),projections[i].as_str(),projections[i+1].as_str()];
+                g.add("opposition",&[("frame",json!(i)),("support",json!(common)),("reversed",json!(reversed))],sources.clone(),false,b)?;
+                if reversed*2>common{g.add("possibleReversal",&[("frame",json!(i))],sources,true,b)?;}
+            }
+        }
         for (i,speed) in motion["rmsSpeed"].as_array().into_iter().flatten().enumerate(){
             if let Some(groups)=motion["coordination"][i]["adjacentGroups"].as_array(){
                 for group in groups.iter().filter_map(Value::as_array).filter(|v|v.len()>1){
