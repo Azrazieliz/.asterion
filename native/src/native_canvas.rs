@@ -1,6 +1,7 @@
 //! Progressive image synthesis through an existing signed E01/E02. The
 //! host supplies exact source windows, never parameters or graph programs.
 use super::*;
+#[path="native_scene_review.rs"] mod scene_review;
 use sha2::{Digest as _,Sha256};
 
 fn axis(v:&Value,max:usize)->Result<usize>{
@@ -56,6 +57,12 @@ impl NativeSession{
         }
         let config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision()});
         if q["mode"]=="inspect"{return Ok(config)}
+        if q["mode"]=="review"{
+            let _held=self.reserve_external(16<<20)?;
+            let mut answer=scene_review::inspect(q,b)?;
+            answer["revision"]=json!(self.source.revision());
+            b.output(&answer)?;return Ok(answer)
+        }
         let stage=q["mode"].as_str().ok_or("E_TYPE: canvas mode")?;
         let overview=matches!(stage,"layout"|"contextProbe"|"flowProbe"|"decodeProbe");
         if !overview&&q["mode"]!="refine"{return Err("E_TYPE: canvas mode".into())}
@@ -160,10 +167,33 @@ impl NativeSession{
                 }
             }
         }
+        // Region supports are in normalized global coordinates. A focus
+        // relationship allocates a detail budget continuously across tile
+        // boundaries and never changes the low-frequency light field.
+        let mut focus=Vec::new();
+        if let Some(plan)=q.get("composition"){
+            let parts=plan["parts"].as_array().filter(|v|v.len()<=12).ok_or("E_LIMIT: composition")?;
+            for e in plan["links"].as_array().filter(|v|v.len()<=32).ok_or("E_LIMIT: composition edges")?{
+                if e[1]!="focus"{continue}
+                for (idx,gain) in [(0,0.16),(2,-0.18)]{
+                    let point=e[idx].as_u64().and_then(|i|parts.get(i as usize)).ok_or("E_RANGE: focus endpoint")?;
+                    if point.is_null(){continue}
+                    let u=sample(&point["center"][0])?;let v=sample(&point["center"][1])?;
+                    let area=sample(&point["area"])?;
+                    if [u,v,area].iter().any(|t|!(0.0..=1.0).contains(t)){return Err("E_RANGE: composition".into())}
+                    focus.push((u,v,area.max(0.005),gain));
+                }
+            }
+        }
+        b.charge(n as u64*focus.len()as u64*36,0)?;
         let mut out=String::with_capacity(n*8);let mut innovation=0.;
         let hex=b"0123456789abcdef";
         for i in 0..n{
             if i%1024==0{b.check()?}
+            let px=((x+i%w)as f64+0.5)/cw as f64;
+            let py=((y+i/w)as f64+0.5)/ch as f64;
+            let gain=focus.iter().fold(0.5f64,|sum,&(u,v,a,g)|
+                sum+g/(1.+4.*((px-u).powi(2)+(py-v).powi(2))/a)).clamp(0.24,0.74);
             let prediction=source.as_ref().zip(lift.as_ref()).and_then(|(parent,filter)|{
                 let (u,z)=(i%w,i/w);
                 if u==0||z==0||u+1==w||z+1==h{return None}
@@ -195,7 +225,7 @@ impl NativeSession{
                         // Give the learned structural residual and the
                         // signed source-conditioned proposal equal influence.
                         let delta=(value-mean)-(original-old)+prediction.unwrap_or(0.);
-                        value=original+delta*0.5;
+                        value=original+delta*gain;
                         innovation+=delta*delta;
                     }
                 }

@@ -369,3 +369,28 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     result["revision"]=q["expected"].clone();
     b.output(&result)?;Ok(result)
 }
+
+// Matching here observes the actual visible result, independent of the
+// constraint pass. Missing canonical contacts cannot be offset by color.
+pub(crate) fn audit(pixels:&[Rgb],w:usize,h:usize,row:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let a=parse(row)?;
+    let (observed,_)=graph(pixels,w,h,b)?;
+    let mapping=align(&a.graph,&observed,b)?;
+    let mut missing=0;let mut displacement=0f64;let mut chroma=0f64;
+    let mut broken=0;
+    for (i,&j) in mapping.iter().enumerate(){
+        if !a.stable[i]{continue}
+        let Some(j)=j else{missing+=1;continue};
+        let r=&a.graph.regions[i];let s=&observed.regions[j];
+        chroma=chroma.max((libm::sqrt(dist(r.color,s.color))-a.spread[i]).max(0.));
+        for k in 0..2{
+            displacement=displacement.max((r.centroid[k]-s.centroid[k]).abs());
+        }
+    }
+    for &[i,j] in &a.graph.contacts{
+        if a.stable[i]&&a.stable[j]&&!mapping[i].zip(mapping[j]).is_some_and(|(x,y)|
+            observed.contacts.contains(&[x.min(y),x.max(y)])){broken+=1;}
+    }
+    Ok(json!({"missingStableRegions":missing,"lostContacts":broken,
+        "maxCenterDrift":displacement,"excessColorDistance":chroma}))
+}
