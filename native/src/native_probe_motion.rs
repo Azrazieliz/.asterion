@@ -67,7 +67,10 @@ pub(super) fn measure(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     let (shape,values)=tensor(&p["rawFrames"],5,observation_capacity(b,112)?)?;
     let (frames,height,width)=(shape[2],shape[3],shape[4]);
     if shape[1]<3||frames<3||height<8||width<8{return Err("E_SHAPE: adjacent observable RGB frames required".into())}
-    let truth=array(target,2)?;if truth.len()!=2{return Err("E_SHAPE: independently expected screen displacement".into())}
+    let path=if target.is_object(){
+        Some(target["path"].as_array().filter(|rows|rows.len()==frames-1).ok_or("E_INCOMPLETE: one offset per frame after origin")?)
+    }else{None};
+    let truth=array(path.and_then(|rows|rows.last()).unwrap_or(target),2)?;if truth.len()!=2{return Err("E_SHAPE: independently expected screen displacement".into())}
     let mut previous=pyramid(0,frames,width,height,&values,b)?;
     let levels=previous.len();let mut trajectory=Vec::<[f64;2]>::new();let mut regions=Vec::<[[f64;2];4]>::new();
     let mut unsupported=0usize;let mut ambiguous=0usize;let mut inconsistent=0usize;let mut total=0usize;let mut residual=0.;let mut matched=0usize;
@@ -103,11 +106,42 @@ pub(super) fn measure(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     for pair in regions.windows(2){for (a,z)in [(0,1),(2,3),(0,2),(1,3)]{for axis in 0..2{
         shear+=((pair[1][a][axis]-pair[1][z][axis])-(pair[0][a][axis]-pair[0][z][axis])).abs();
     }}}
-    Ok(json!({"errors":{"horizontalTravel":(travel(0)/width as f64-number(&truth[0])?).abs(),
+    let mut observation=json!({"errors":{"horizontalTravel":(travel(0)/width as f64-number(&truth[0])?).abs(),
         "verticalTravel":(travel(1)/height as f64-number(&truth[1])?).abs(),"velocityVariation":jitter,
         "relativeMotionJitter":shear/(8*(frames-2))as f64,"untrackedRegions":unsupported,
         "motionResidual":residual/matched.max(1)as f64,"ambiguousBlocks":ambiguous+inconsistent},
         "details":{"roundTripFailures":inconsistent,"textureAmbiguousBlocks":ambiguous,"matchedBlocks":matched,
         "unresolvedCorrespondenceFraction":(ambiguous+inconsistent)as f64/total.max(1)as f64,
-        "pyramidLevels":levels,"observedFrames":frames,"roundTripQuantizationPixels":1}}))
+        "pyramidLevels":levels,"observedFrames":frames,"roundTripQuantizationPixels":1}});
+    if let Some(rows)=path{
+        // Synchronized cumulative screen coordinates. No time warping or
+        // realignment by the target. A late stop remains a timing error.
+        let mut position=[0.;2];let mut last=[0.;2];let mut last_delta=[0.;2];
+        let(mut distance,mut worst,mut step,mut acceleration,mut drift,mut stops)=(0.,0f64,0.,0.,0.,0usize);
+        for (i,(motion,expected)) in trajectory.iter().zip(rows).enumerate(){
+            b.charge(64,0)?;
+            let xy=array(expected,2)?;
+            if xy.len()!=2{return Err("E_SHAPE: trajectory pair".into())}
+            let point=[number(&xy[0])?,number(&xy[1])?];
+            let delta=[motion[0]/width as f64,motion[1]/height as f64];
+            let mut error=0.;
+            if last==point{drift+=delta[0].abs()+delta[1].abs();stops+=1;}
+            for axis in 0..2{
+                position[axis]+=delta[axis];error+=(position[axis]-point[axis]).abs();
+                let difference=delta[axis]-(point[axis]-last[axis]);
+                step+=difference.abs();
+                if i>0{acceleration+=(difference-last_delta[axis]).abs();}
+                last_delta[axis]=difference;
+            }
+            worst=worst.max(error);distance+=error;last=point;
+        }
+        let errors=&mut observation["errors"];
+        errors["trajectoryError"]=json!(distance/rows.len()as f64);
+        errors["worstFrame"]=json!(worst);
+        errors["stepError"]=json!(step/rows.len()as f64);
+        errors["pauseDrift"]=json!(drift/stops.max(1)as f64);
+        errors["accelerationError"]=json!(acceleration/(rows.len()-1)as f64);
+        observation["details"]["pauseTransitions"]=json!(stops);
+    }
+    Ok(observation)
 }

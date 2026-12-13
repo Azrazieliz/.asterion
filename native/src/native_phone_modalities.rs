@@ -47,6 +47,9 @@ impl Scope{
             }
         }else if self.profile=="E06"{
             if self.whole&&row["case"]["argument"].as_array().is_some_and(Vec::is_empty){"automatic-speech"}else if row["case"]["notes"].as_array().ok_or("E_TYPE: vocal schedule")?.is_empty(){"speech"}else{"singing"}
+        }else if self.profile=="E04"&&row["target"].is_object(){"tracked-sequence"}
+        else if self.profile=="E08"&&row["target"].is_object(){
+            if row["target"]["absent"]==true{"absent-object"}else{"foreground-mask"}
         }else{CONDITION})
     }
 }
@@ -166,9 +169,30 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
             },
             "E08"=>{
                 valid_tensor(&page["image"],&[1,3,16,16],768,b)?;
-                let a=coords(&row["target"],4)?;
-                if page["image"]["dtype"]!="f32le"||!(0.<=a[0]&&a[0]<a[2]&&a[2]<=1.&&0.<=a[1]&&a[1]<a[3]&&a[3]<=1.){
+                if page["image"]["dtype"]!="f32le"{return Err("E_TYPE: image projection".into())}
+                let target=&row["target"];
+                if target.is_object(){
+                    if target["absent"]==true{
+                        if target.get("mask").is_some(){return Err("E_TYPE: conflicting absence label".into())}
+                    }else{
+                        let rows=target["mask"].as_array().filter(|v|v.len()>=2).ok_or("E_SHAPE: foreground rows")?;
+                        let width=rows[0].as_str().ok_or("E_SHAPE: mask row")?.len();
+                        let(mut positive,mut negative)=(false,false);
+                        for line in rows{
+                            let data=line.as_str().filter(|v|width>=2&&v.len()==width).ok_or("E_SHAPE: uniform foreground grid")?;
+                            b.charge(width as u64,0)?;
+                            for c in data.bytes(){match c{b'1'=>positive=true,b'0'=>negative=true,b'?'=>(),_=>return Err("E_TYPE: mask label".into())}}
+                        }
+                        let adjacent=|a:u8,c:u8|matches!((a,c),(b'0',b'1')|(b'1',b'0'));
+                        let has_edge=rows.iter().any(|r|r.as_str().unwrap_or("").as_bytes().windows(2).any(|p|adjacent(p[0],p[1])))||
+                            rows.windows(2).any(|r|r[0].as_str().unwrap_or("").bytes().zip(r[1].as_str().unwrap_or("").bytes()).any(|(a,c)|adjacent(a,c)));
+                        if !(positive&&negative&&has_edge){return Err("E_AMBIGUOUS: label both sides of the mask".into())}
+                    }
+                }else{
+                let a=coords(target,4)?;
+                if !(0.<=a[0]&&a[0]<a[2]&&a[2]<=1.&&0.<=a[1]&&a[1]<a[3]&&a[3]<=1.){
                     return Err("E_FRAME: normalized foreground rectangle".into())
+                }
                 }
             },
             _=>{
@@ -208,7 +232,10 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
         if a[..3].iter().all(|n|*n==0.)||s.whole&&(a[6]<=0.||a[3..6].iter().any(|n|*n>1.)){return Err("E_RANGE: normalized mesh moments".into())}
         if a.iter().any(|v|*v<0.)||a.iter().all(|v|*v==0.){return Err("E_SHAPE: mesh dimensions".into())}
     }else if s.profile=="E04"{
-        coords(&row["target"],2)?;
+        if row["target"].is_object(){
+            let path=row["target"]["path"].as_array().filter(|v|v.len()>=2).ok_or("E_SHAPE: cumulative frame trajectory")?;
+            for xy in path{b.charge(16,0)?;coords(xy,2)?;}
+        }else{coords(&row["target"],2)?;}
         if !case["argument"].as_u64().is_some_and(|n|(1..=65535).contains(&n)){return Err("E_TYPE: frame rate".into())}
     }else if s.profile=="E09"{
         if !matches!(case["argument"].as_str(),Some("K01"|"K02"|"K03"|"K04"|"K05"|"K06"|"K07")){
@@ -267,10 +294,13 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
         "E01"=>(x("rgbError")?+x("edgeError")?)*0.5,
         "E02"=>(x("luminanceError")?+x("chromaError")?)*0.5,
         "E03"=>(x("width")?+x("height")?+x("depth")?)/3.,
+        "E04" if row["target"].is_object()=>bounded((x("horizontalTravel")?+x("verticalTravel")?+x("trajectoryError")?+x("stepError")?)*0.25),
         "E04"=>bounded((x("horizontalTravel")?+x("verticalTravel")?)*0.5),
         "E05"=>(bounded(x("energyContour")?)+bounded(x("scaleBands")?)+bounded(x("periodicity")?)+bounded(x("recurrence")?))*0.25,
         "E06"=>(bounded(x("pitchContour")?)+bounded(x("articulationEnvelope")?)+bounded(x("periodicity")?)+bounded(x("energyContour")?))*0.25,
         "E07"=>x("squaredProbabilityError")?*0.5,
+        "E08" if row["target"]["absent"]==true=>(x("absenceBrier")?+x("peakFalseAlarm")?)*0.5,
+        "E08" if row["target"].is_object()=>(x("maskBrier")?+x("maskOverlapLoss")?)*0.5,
         "E08"=>(x("boxBrier")?+x("softOverlapLoss")?)*0.5,
         "E09"=>(x("missingPaths")?+x("contradictedValues")?+x("failedRelations")?)/
             row["target"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: missing claim set")?.len()as f64,
@@ -311,12 +341,16 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
         "E03"=>clean(&["duplicateFaces","degenerateFaces","unusedVertices","unboundVertices","nonManifoldEdges","windingConflicts",
             "disconnectedVertexLinks","branchedVertexLinks"])?&&read(right,"weightDefect")?<=0.001&&
             guard(&["width","height","depth","weightDefect","jointDiscontinuity","worstTriangleDistortion"])?,
-        "E04"=>clean(&["untrackedRegions"])?&&guard(&["horizontalTravel","verticalTravel","velocityVariation","relativeMotionJitter",
+        "E04"=>((left.get("trajectoryError").is_none()&&right.get("trajectoryError").is_none())||
+            guard(&["trajectoryError","worstFrame","stepError","pauseDrift","accelerationError"])?)&&clean(&["untrackedRegions"])?&&guard(&["horizontalTravel","verticalTravel","velocityVariation","relativeMotionJitter",
             "motionResidual","ambiguousBlocks"])?,
         "E05"|"E06"=>read(right,"dcOffset")?<=0.05&&guard(&["durationSamples","energyContour","scaleBands","periodicity","dcOffset",
             "pitchContour","articulationEnvelope","jumpExcess","recurrence","relativeTimingDrift","spectralRecurrence",
             if s.profile=="E06"{"vocalBandPath"}else{"octavePooledPath"}])?,
         "E07"=>read(left,"competingLabelsAtOrAboveTruth")?>0.||read(right,"competingLabelsAtOrAboveTruth")?==0.,
+        "E08" if left.get("absenceBrier").is_some()||right.get("absenceBrier").is_some()=>guard(&["absenceBrier","peakFalseAlarm","falseAlarmArea"])?,
+        "E08" if left.get("maskBrier").is_some()||right.get("maskBrier").is_some()=>
+            guard(&["maskBrier","maskOverlapLoss","interiorMiss","exteriorLeakage","edgeLoss","calibrationGap"])?,
         "E08"=>guard(&["boxBrier","softOverlapLoss","interiorMiss","exteriorLeakage"])?,
         "E09"=>clean(&["unreachableNodes","duplicateKeys","missingPaths","contradictedValues","failedRelations"])?,
         _=>return Err("E_TYPE: unsupported comparison".into())

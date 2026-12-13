@@ -288,18 +288,68 @@ fn entailment(v:&Value,target:&Value)->Result<Value>{
     Ok(json!({"competingLabelsAtOrAboveTruth":stronger,"squaredProbabilityError":error,
         "negativeLogLikelihood":largest-scores[label]+libm::log(sum)}))
 }
+// Treat a predicted pixel as a constant probability over its footprint.
+// Integrate the labelled fractions by exact integer overlap. Unknown truth
+// contributes to neither the denominator nor the false positive rate.
+fn annotated_mask(union:&[f64],w:usize,h:usize,target:&Value,b:&mut Budget<'_>)->Result<Value>{
+    b.charge((union.len()as u64).saturating_mul(32),0)?;
+    if target["absent"]==true{
+        if target.get("mask").is_some(){return Err("E_TYPE: contradictory absence annotation".into())}
+        let mut peak=0f64;let mut loss=0.;let mut alarms=0usize;
+        for &p in union{peak=peak.max(p);loss+=p*p;alarms+=usize::from(p>=0.5);}
+        return Ok(json!({"absenceBrier":loss/union.len()as f64,"peakFalseAlarm":peak,"falseAlarmArea":alarms as f64/union.len()as f64}))
+    }
+    let rows=target["mask"].as_array().filter(|v|v.len()>=2).ok_or("E_SHAPE: segmentation grid")?;
+    let ny=rows.len();let nx=rows[0].as_str().filter(|v|v.len()>=2).ok_or("E_SHAPE: segmentation width")?.len();
+    let extent=nx.checked_mul(ny).and_then(|n|n.checked_mul(w)).and_then(|n|n.checked_mul(h)).ok_or("E_RANGE: segmentation area")?;
+    let mut positive=0.;let mut negative=0.;let mut tp=0.;let mut fp=0.;let mut loss=0.;let mut boundary=0.;let mut edge=0.;
+    let mut bins=[[0f64;3];10];
+    for (y,row) in rows.iter().enumerate(){
+        let line=row.as_str().filter(|r|r.len()==nx).ok_or("E_SHAPE: inconsistent annotation")?.as_bytes();
+        let top=y*h;let bottom=top+h;
+        b.charge(nx as u64,0)?;
+        for (x,&label) in line.iter().enumerate(){
+            let foreground=match label{b'1'=>true,b'0'=>false,b'?'=>continue,_=>return Err("E_TYPE: unknown segmentation label".into())};
+            let opposite=if foreground{b'0'}else{b'1'};
+            let adjacent=|j:usize|rows.get(j).and_then(Value::as_str).and_then(|r|r.as_bytes().get(x))==Some(&opposite);
+            let border=(x>0&&line[x-1]==opposite)||line.get(x+1)==Some(&opposite)||(y>0&&adjacent(y-1))||adjacent(y+1);
+            let left=x*w;let right=left+w;
+            let cols=left/nx..right.div_ceil(nx);
+            for j in top/ny..bottom.div_ceil(ny){
+                b.charge((cols.len()as u64).saturating_mul(48),0)?;
+                let dy=bottom.min((j+1)*ny)-top.max(j*ny);
+                for i in cols.clone(){
+                    let dx=right.min((i+1)*nx)-left.max(i*nx);
+                    let weight=(dx*dy)as f64;let p=union[j*w+i];
+                    let error=if foreground{positive+=weight;tp+=p*weight;1.-p}else{negative+=weight;fp+=p*weight;p};
+                    if border{boundary+=weight;edge+=weight*error;}
+                    loss+=weight*error*error;
+                    let bin=&mut bins[((10.*p)as usize).min(9)];
+                    bin[0]+=weight;bin[1]+=weight*p;if foreground{bin[2]+=weight;}
+                }
+            }
+        }
+    }
+    if positive==0.||negative==0.||boundary==0.{return Err("E_AMBIGUOUS: need labelled inside, outside and adjoining boundary".into())}
+    let mass=positive+negative;
+    let gap=bins.iter().map(|bin|(bin[1]-bin[2]).abs()).sum::<f64>()/mass;
+    Ok(json!({"maskBrier":loss/mass,"maskOverlapLoss":(1.-tp/(positive+fp)).max(0.),
+        "interiorMiss":(1.-tp/positive).max(0.),"exteriorLeakage":fp/negative,
+        "edgeLoss":edge/boundary,"calibrationGap":gap,"labelledFraction":mass/extent as f64}))
+}
 fn localization(v:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     let (s,masks)=tensor(v,4,observation_capacity(b,96)?)?;
-    let a=[number(&target[0])?,number(&target[1])?,number(&target[2])?,number(&target[3])?];
-    if !(0.<=a[0]&&a[0]<a[2]&&a[2]<=1.&&0.<=a[1]&&a[1]<a[3]&&a[3]<=1.){
-        return Err("E_FRAME: normalized foreground rectangle".into())
-    }
     // Combine mask hypotheses before examining the truth. Choosing the
     // best mask with the answer key would reward extra distractors.
     let mut union=vec![0f64;s[2]*s[3]];
     for mask in masks.chunks_exact(s[2]*s[3]){
         b.charge((s[2]*s[3])as u64*24,0)?;
         for (peak,z) in union.iter_mut().zip(mask){*peak=(*peak).max(1./(1.+libm::exp(-z.clamp(-60.,60.))));}
+    }
+    if target.is_object(){return annotated_mask(&union,s[3],s[2],target,b)}
+    let a=[number(&target[0])?,number(&target[1])?,number(&target[2])?,number(&target[3])?];
+    if !(0.<=a[0]&&a[0]<a[2]&&a[2]<=1.&&0.<=a[1]&&a[1]<a[3]&&a[3]<=1.){
+        return Err("E_FRAME: normalized foreground rectangle".into())
     }
     let mut calibration=0.;let mut intersection=0.;let mut area=0.;
     let mut inside=0.;let mut outside=0.;let mut count=0usize;
@@ -536,7 +586,7 @@ impl NativeSession{
             let r=call(&format!("owned/{label}/perception"),json!({"image":q["image"],"native":ctx["outputs"]["context"]}),b)?;
             if replay||preview{return visible(&r,b)}
             let errors=localization(&r["outputs"]["mask_logits"],target,b)?;
-            (r,errors,"mask support for an annotated rectangle, no identity decision")
+            (r,errors,if target.is_object(){"labelled foreground or absent object, no identity decision"}else{"mask support for an annotated rectangle, no identity decision"})
         }else{
             let (op,mut input)=self.production_inputs(profile,case,&q["seed"])?;
             let r=if let Some(rules)=knowledge{
