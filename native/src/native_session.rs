@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::FromStr,
     sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 #[path="native_edit.rs"]mod edit;
+#[path="native_art_comparison.rs"]mod art_comparison;
 #[path="native_save_e03.rs"]mod save_e03;
 #[path="native_task_stage.rs"]mod task_stage;
 #[path="native_mechanism_continuation.rs"]mod mechanism_continuation;
@@ -1224,6 +1225,7 @@ impl NativeSession {
             "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
             "nativeAcquisition"=>self.corpus_acquisition(&q,&mut b,cancel.clone()),
             "nativeVisualStudy"=>self.visual_study(&q,&mut b,cancel.clone()),
+            "nativeArtComparison"=>art_comparison::compare(self,&q,&mut b),
             "nativeRegionalComparison"=>{
                 if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
                     self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||q["expected"]!=self.source.revision(){
