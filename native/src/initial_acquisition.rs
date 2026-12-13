@@ -255,6 +255,11 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         // Select by graph incidence, never by a parameter-name prefix.
         // An edge reached by another component freezes the entire tensor,
         // including its decay, optimizer clocks and evidence.
+        let group:&[&str]=match (request["profile"].as_str(),component){
+            (Some("E07"),"planning")=>&["discourse-plan","discourse-revision"],
+            (Some("E07"),"revision")=>&["document-revision","semantic-repair"],
+            _=>&[]
+        };
         let mut selected=BTreeSet::new();
         let mut protected=BTreeSet::new();
         let stages=checked.recipe["stages"].as_array().ok_or("E_MODEL: acquisition stages")?;
@@ -263,13 +268,14 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
             for parameter in graph["parameters"].as_object().ok_or("E_MODEL: component bank")?.values(){
                 b.branch()?;
                 let key=operative::field(parameter,"acquisitionKey")?.to_owned();
-                if stage["corpus"]==component{selected.insert(key);}else{protected.insert(key);}
+                if stage["corpus"]==component||group.iter().any(|c|stage["corpus"]==*c){selected.insert(key);}else{protected.insert(key);}
             }
         }
         selected.retain(|name|!protected.contains(name));
         if selected.is_empty()||protected.is_empty(){
             return Err("E_INCOMPATIBLE: no independently trainable component for this focus".into())
         }
+        if !group.is_empty(){checked.recipe["refinementGroup"]=json!(group);}
         checked.recipe["exclusiveParameters"]=json!(selected);
         checked.recipe["refinementFocus"]=json!(component);
     }

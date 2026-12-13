@@ -559,7 +559,8 @@ pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,input
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
             let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).map(Arc::as_ref).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
                 else{&samples[rows[usize::try_from(ordinal)?]]};
-            let frozen=!focused.is_empty()&&stage["corpus"]!=recipe["refinementFocus"];
+            let frozen=!focused.is_empty()&&stage["corpus"]!=recipe["refinementFocus"]&&
+                !recipe["refinementGroup"].as_array().is_some_and(|group|group.contains(&stage["corpus"]));
             let none=BTreeSet::new();
             let active=if frozen{&none}else{updates};
             if let Some(disk)=disk.as_mut(){

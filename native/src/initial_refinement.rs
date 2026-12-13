@@ -15,7 +15,67 @@ fn same_moment_dynamics(previous:&Value,next:&Value)->bool{
         previous[*name].as_f64().unwrap_or(*default)==next[*name].as_f64().unwrap_or(*default))
 }
 
-/// The only supported shape migration extends a causal decoder's query
+// Only the two serving graphs may expand. Rebuild the exact allowed
+// successor from the admitted parent, including the cross-attention mask.
+// Training boundaries, parameter references and position origins stay fixed.
+fn writing_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,b:&mut Budget<'_>)->Result<Value>{
+    let windows=|g:&owned_graph::Checked|->Result<[u64;2]>{
+        let mut dims=[0;2];
+        for (i,key) in ["request-encoder","request-decoder"].into_iter().enumerate(){
+            dims[i]=g.graphs.get(key).ok_or("E_INCOMPLETE: Writing graph")?["inputs"]["tokens"]["shape"][1]
+                .as_u64().ok_or("E_SHAPE: request tokens")?;
+        }
+        Ok(dims)
+    };
+    let from=windows(old)?;let to=windows(new)?;
+    if from[0]<2944||from[1]<256||to[0]<from[0]||to[1]<from[1]||to==from||
+        to[0]>8192||to[1]>2048||to[0]%128!=0||to[1]%128!=0{
+        return Err("E_CAPACITY: incompatible Writing request extent".into())
+    }
+    for (i,key) in ["request-encoder","request-decoder"].into_iter().enumerate(){
+        let g=old.graphs.get_mut(key).ok_or("E_MODEL: Writing request head")?;
+        g["inputs"]["tokens"]["shape"][1]=json!(to[i]);
+        if i==1{
+            if g["inputs"]["native"]["shape"][1]!=from[0]||g["inputs"]["native_mask"]["shape"]!=json!([1,1,1,from[0]]){
+                return Err("E_SHAPE: inconsistent Writing memory".into())
+            }
+            g["inputs"]["native"]["shape"][1]=json!(to[0]);
+            g["inputs"]["native_mask"]["shape"][3]=json!(to[0]);
+        }
+        let mut positions=0;let mut attention=0;
+        for node in g["nodes"].as_array_mut().ok_or("E_MODEL: request program")?{
+            b.branch()?;
+            let dim=if i==1&&node["inputs"][0]=="native"{0}else{i};
+            let axis=if node["shape"].as_array().is_some_and(|s|s.len()==4){3}else{1};
+            if node["shape"][axis]!=from[dim]{return Err("E_SHAPE: unexpected Writing sequence layout".into())}
+            match operative::field(node,"op")?{
+                "position_grid"=>{
+                    if node["attrs"]["spatial"]!=json!([from[i]]){return Err("E_SHAPE: Writing positions".into())}
+                    node["attrs"]["spatial"][0]=json!(to[i]);positions+=1;
+                },
+                "attention"=>{
+                    let inputs=node["inputs"].as_array().ok_or("E_MODEL: attention inputs")?;
+                    if i==1&&node["attrs"]["causal"]==true{attention+=1}
+                    else if inputs.len()!=4{return Err("E_INCOMPATIBLE: unmasked Writing memory".into())}
+                },
+                "reshape"|"not_equal" if i==0=>{},
+                "rms_norm"|"linear"|"embedding"|"add"|"silu"|"mul"=>{},
+                _=>return Err("E_INCOMPATIBLE: unsupported Writing operator".into())
+            }
+            if node["attrs"].get("shape").is_some(){
+                if node["attrs"]["shape"]!=node["shape"]{return Err("E_SHAPE: unexpected reshape".into())}
+                node["attrs"]["shape"][axis]=json!(to[dim]);
+            }
+            node["shape"][axis]=json!(to[dim]);
+        }
+        if positions!=1||(i==1&&attention==0){return Err("E_INCOMPATIBLE: missing position or causal path".into())}
+    }
+    if old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: non-window Writing change".into())}
+    Ok(json!({"schema":"asterion.writing-window-growth/1","previous":from,"next":to,
+        "newLearnedParameters":0,"qualityEvaluated":false}))
+}
+
+/// Visual growth extends a causal decoder's query
 /// axis. Absolute sinusoidal coordinates for existing positions do not
 /// depend on total length. Cross-attention memory and all weights stay fixed.
 fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,source:&Value,request:&Value,
@@ -23,10 +83,11 @@ fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,so
     let visual=matches!(request["profile"].as_str(),Some("E01"|"E02"));
     let before=&source["proposal"]["architecture"]["source"];
     let after=&request["proposal"]["architecture"]["source"];
-    if visual&&before["ownedAssets"]["tokenizer"]!=after["ownedAssets"]["tokenizer"]{
+    if (visual||request["profile"]=="E07")&&before["ownedAssets"]["tokenizer"]!=after["ownedAssets"]["tokenizer"]{
         return Err("E_INCOMPATIBLE: an acquired token id cannot change its byte sequence".into())
     }
     if old.graphs==new.graphs{return Ok(Value::Null)}
+    if request["profile"]=="E07"{return writing_windows(old,new,b)}
     if !visual{return Err("E_INCOMPATIBLE: unknown structural transition".into())}
     let mut changes=Vec::new();
     for(name,graph)in &mut old.graphs{

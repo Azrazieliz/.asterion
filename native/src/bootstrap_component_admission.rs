@@ -1185,7 +1185,7 @@ pub(super) fn admit_checked(
         };
         graph.role(c, plan, triple, b)?;
         graph.collect(b)?;
-        if recipe["refinementFocus"]==c&&actual.as_ref().is_some_and(|delta|graph.heads.is_disjoint(delta)){
+        if (recipe["refinementFocus"]==c||recipe["refinementGroup"].as_array().is_some_and(|v|v.iter().any(|role|role==c)))&&actual.as_ref().is_some_and(|delta|graph.heads.is_disjoint(delta)){
             return Err("E_EVIDENCE: selected prediction head did not change from its actual parent".into())
         }
         if graph.heads.is_disjoint(&moved) {
