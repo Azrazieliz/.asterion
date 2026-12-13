@@ -586,6 +586,13 @@ impl NativeSession{
         }
         report["contextWindows"]=json!(coverage);
         let relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
+        if character{
+            if let Some(bank)=q.get("surveys"){
+                let (model,assessment)=crate::knowledge_appearance::learn_regions(bank,b)?;
+                rule["fields"]["regional"]=json!({"op":"const","value":model});
+                report["survey"]=assessment;
+            }
+        }
         if !relations.is_null(){
             if !matches!(profile,"K01"|"K02"|"K03"){return Err("E_TYPE: unsupported written study role".into())}
             report["relations"]=relations.clone();
@@ -623,7 +630,7 @@ impl NativeSession{
             let mut data=json!({"schema":"asterion.character-regions/1","instruction":brief,"creator":self.source.namespace(),
                 "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
                 "parents":[],"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
-            if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
+            if let Some(surveys)=q.get("surveys"){data["surveys"]=surveys.clone();}
         if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
         if let Some(written)=q["written"].as_array(){data["written"]=json!(written);}
             em.mechanism("character.observations",json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",

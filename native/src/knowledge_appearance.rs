@@ -266,3 +266,103 @@ fn compare_roster(t:&Value,rows:&[Value],b:&mut Budget<'_>)->Result<Value>{
     }
     Ok(json!({"comparisons":comparisons,"canonicalWrite":false,"requiresIndependentIdentification":true}))
 }
+
+// Original-scale evidence has a different support from the canonical
+// illustration. Keep it separate, and never infer identity from texture.
+fn fingerprint(row:&Value)->Result<Vec<f64>>{
+    let n=|key:&str|row[key].as_u64().filter(|v|(4..=1048576).contains(v)).ok_or("E_SHAPE: Character survey");
+    let (w,h)=(n("width")?,n("height")?);
+    if row["schema"]!="asterion.raster-survey/1"||row["covered"]!=w*h{return Err("E_EVIDENCE: partial survey".into())}
+    let _:crate::neutral::identity::Digest=crate::operative::field(row,"coverageDigest")?.parse()?;
+    let cells:Vec<[f64;14]>=serde_json::from_value(row["cells"].clone())?;
+    if cells.len()!=16||cells.iter().any(|c|c.iter().any(|v|!v.is_finite()||v.abs()>4.)||c[0]<=0.||
+        [4,5,7,10,11,12,13].iter().any(|&i|c[i]<0.)){
+        return Err("E_EVIDENCE: each region needs visible pixels".into())
+    }
+    let light=|i:usize|0.2126*cells[i][1]+0.7152*cells[i][2]+0.0722*cells[i][3];
+    let mut v=Vec::new();
+    for (i,c) in cells.iter().enumerate(){
+        let dx=light(i+usize::from(i%4<3))-light(i-usize::from(i%4>0));
+        let dy=light(i+4*usize::from(i<12))-light(i-4*usize::from(i>=4));
+        let energy=c[10..].iter().sum::<f64>()+1e-8;
+        v.extend([dx,dy,c[1]-c[2],c[3]-c[2],libm::sqrt(c[4]),libm::sqrt(c[5]),
+            libm::sqrt(c[7]),(c[10]-c[11])/energy,(c[12]-c[13])/energy]);
+    }
+    Ok(v)
+}
+pub(crate) fn learn_regions(bank:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    let rows=bank.as_array().filter(|v|(1..=512).contains(&v.len())).ok_or("E_LIMIT: Character views")?;
+    let mut ids=BTreeSet::new();
+    let mut views=Vec::<Vec<f64>>::new();
+    for row in rows{
+        b.charge(8192+views.len()as u64*1024,0)?;
+        let digest:crate::neutral::identity::Digest=crate::operative::field(row,"sha256")?.parse()?;
+        if !ids.insert(digest.to_string()){return Err("E_CONFLICT: repeated Character view".into())}
+        let v=fingerprint(row)?;
+        if !views.iter().any(|a|a.iter().zip(&v).all(|(x,y)|(x-y).abs()<1./255.)){views.push(v)}
+    }
+    let count=views.len();
+    let mut intervals=Vec::new();
+    for i in 0..144{
+        let mut v=views.iter().map(|x|x[i]).collect::<Vec<_>>();
+        v.sort_by(f64::total_cmp);
+        let trim=count/10;
+        intervals.push([v[trim],v[count-1-trim]]);
+    }
+    Ok((json!({"schema":"asterion.character-survey/1","distinct":count,"intervals":intervals,"sources":ids}),
+        json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"canonicalWrite":false})))
+}
+
+pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut result=compare(&q["media"],&q["roster"],b)?;
+    let v=fingerprint(&q["survey"])?;
+    let key=crate::operative::field(&q["survey"],"sha256")?;
+    let _:crate::neutral::identity::Digest=key.parse()?;
+    let rows=q["roster"].as_array().filter(|r|!r.is_empty()).ok_or("E_INCOMPLETE: regional roster")?;
+    let mut ranges=Vec::<Option<Vec<[f64;2]>>>::new();
+    for r in rows{
+        let m=&r["regional"];
+        if m.is_null(){ranges.push(None);continue}
+        let intervals:Vec<[f64;2]>=serde_json::from_value(m["intervals"].clone())?;
+        let sources=m["sources"].as_array().filter(|v|v.len()<=512).ok_or("E_EVIDENCE: sources")?;
+        let count=m["distinct"].as_u64().filter(|n|*n>0&&*n<=sources.len()as u64).ok_or("E_EVIDENCE: distinct views")?;
+        if m["schema"]!="asterion.character-survey/1"||intervals.len()!=144||
+            intervals.iter().any(|[lo,hi]|lo>hi||*lo< -16.||*hi>16.){return Err("E_INTEGRITY: regional envelope".into())}
+        ranges.push(if count<2||sources.iter().any(|s|s==key){None}else{Some(intervals)});
+    }
+    b.charge((rows.len()*rows.len()*16384)as u64,0)?;
+    for (i,env) in ranges.iter().enumerate(){
+        let out=&mut result["comparisons"][i];
+        let Some(a)=env else{out["regionalStatus"]=json!("missing, reused or insufficient independent views");continue};
+        let mut tests=Vec::new();
+        for (j,other) in ranges.iter().enumerate(){
+            if i==j{continue}
+            let Some(z)=other else{continue};
+            let mut cells=Vec::new();
+            for cell in 0..16{
+                let mut supporting=Vec::new();let mut opposing=Vec::new();let mut neither=Vec::new();
+                for k in 0..9{
+                    let t=cell*9+k;
+                    if a[t][0]<=z[t][1]&&z[t][0]<=a[t][1]{continue}
+                    let name=["horizontal contrast","vertical contrast","red-green","blue-green","fine relief",
+                        "broad relief","chroma edge","axial direction","diagonal direction"][k];
+                    if (a[t][0]..=a[t][1]).contains(&v[t]){supporting.push(name)}
+                    else if (z[t][0]..=z[t][1]).contains(&v[t]){opposing.push(name)}
+                    else{neither.push(name)}
+                }
+                if !supporting.is_empty()||!opposing.is_empty()||!neither.is_empty(){
+                    cells.push(json!({"cell":cell,"supports":supporting,"opposes":opposing,"outsideBoth":neither}));
+                }
+            }
+            tests.push(json!({"alternative":rows[j]["model"]["identity"],"regions":cells}));
+        }
+        let outside=(0..144).filter(|&t|!(a[t][0]..=a[t][1]).contains(&v[t])).count();
+        out["regionalStatus"]=json!("uncalibrated");
+        out["outsideRegionalIntervals"]=json!(outside);
+        out["contrasts"]=json!(tests);
+    }
+    result["original"]=json!(key);
+    result["coverageDigest"]=q["survey"]["coverageDigest"].clone();
+    result["revision"]=q["expected"].clone();
+    b.output(&result)?;Ok(result)
+}

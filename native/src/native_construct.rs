@@ -373,7 +373,10 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                         let views=previous["originals"].as_array().ok_or("E_INTEGRITY: predecessor observations")?;
                         let before=previous["written"].as_array().map(Vec::as_slice).unwrap_or_default();
                         let after=data["written"].as_array().map(Vec::as_slice).unwrap_or_default();
-                        if !input.starts_with(views)||!after.starts_with(before)||(input.len()==views.len()&&before.len()==after.len()){
+                        let old_bank=previous["surveys"].as_array().map(Vec::as_slice).unwrap_or_default();
+                        let new_bank=data["surveys"].as_array().map(Vec::as_slice).unwrap_or_default();
+                        if !input.starts_with(views)||!after.starts_with(before)||!new_bank.starts_with(old_bank)||
+                            (input.len()==views.len()&&before.len()==after.len()&&new_bank.len()==old_bank.len()){
                             return Err("E_CONFLICT: retain prior Character evidence and add new views or observations".into())
                         }
                     }

@@ -1207,6 +1207,13 @@ impl NativeSession {
             "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
             "nativeAcquisition"=>self.corpus_acquisition(&q,&mut b,cancel.clone()),
             "nativeVisualStudy"=>self.visual_study(&q,&mut b,cancel.clone()),
+            "nativeRegionalComparison"=>{
+                if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+                    self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||q["expected"]!=self.source.revision(){
+                    return Err("E_PERMISSION: current signed E08 required".into())
+                }
+                crate::knowledge_appearance::regional_comparison(&q,&mut b)
+            }
             "nativeRasterSurvey"=>self.raster_survey(&q,&mut b),
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeCharacterEnvelope"=>self.character_envelope(&q,&mut b,cancel.clone()),
