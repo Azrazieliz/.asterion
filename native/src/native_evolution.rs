@@ -11,6 +11,7 @@ use serde_json::{json,Value};
 use sha2::{Digest as HashDigest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},io::Read,
     path::{Path,PathBuf},str::FromStr,sync::atomic::{AtomicBool,Ordering}};
+#[path="native_phone_review.rs"]mod phone;
 #[path="native_evolution_review.rs"]mod quality_review;
 #[path="native_learning_diagnosis.rs"]pub(crate) mod diagnosis;
 
@@ -324,6 +325,19 @@ pub(crate) fn request_standalone(q:&Value,cancel:&AtomicBool)->Result<Value>{
     request_report(q,cancel,request_limits(q)?,crate::host::WireEffect::evolution(q))
 }
 fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate::host::WireEffect>)->Result<Value>{
+    report(q,cancel,limits,effect,None)
+}
+pub(crate) fn phone_review(q:&Value,cancel:std::sync::Arc<AtomicBool>,parent:&mut Budget<'_>)->Result<Value>{
+    if q["operation"]!="phoneReview"{return Err("E_PERMISSION: private observation operation required".into())}
+    let mut limits=parent.limits.clone();
+    limits.work=limits.work.saturating_sub(parent.work);
+    limits.read_bytes=limits.read_bytes.saturating_sub(parent.read_bytes);
+    limits.output_bytes=limits.output_bytes.saturating_sub(parent.output_bytes);
+    limits.branches=limits.branches.saturating_sub(parent.branches);
+    report(q,&cancel,limits,None,Some(cancel.clone()))
+}
+fn report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate::host::WireEffect>,
+    private:Option<std::sync::Arc<AtomicBool>>)->Result<Value>{
     let operation=operative::field(q,"operation")?;
     let mut budget=Budget::new(limits,cancel);
     let request_bytes=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?;
@@ -446,7 +460,15 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 let digest=allocation.diagnosis_digest.as_ref().ok_or("E_PENDING: this allocation has no independently derived diagnosis")?;
                 Ok(json!({"diagnosis":authority.retained_envelope(digest,"learning-diagnosis",budget)?,"diagnosisDigest":digest,"published":false}))
             }
-            "evaluate"=>{
+            "evaluate"|"phoneReview"=>{
+                let prepared;
+                let q=if operation=="phoneReview"{
+                    let flag=private.clone().ok_or("E_PERMISSION: phone host capability required")?;
+                    match phone::advance(q,&authority,&mut state,parent.clone(),budget,flag)?{
+                        phone::Next::Progress(value)=>return Ok(value),
+                        phone::Next::Evaluate(value)=>{prepared=value;&prepared}
+                    }
+                }else{q};
                 let batch:EvaluationBatch=serde_json::from_value(q["batch"].clone())?;
                 let mut allocation=state.allocations.get(&batch.allocation).cloned().ok_or("E_EVALUATION: unknown sealed allocation")?;
                 if q["deliverIndependentOutcome"]==true&&(allocation.competence.is_none()||allocation.initial_comparison.is_some()){

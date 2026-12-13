@@ -308,6 +308,27 @@ fn localization(v:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
         "boxBrier":calibration/union.len()as f64,"softOverlapLoss":1.-intersection/area}))
 }
 impl NativeSession{
+    pub(crate) fn phone_structure(&self,b:&mut Budget<'_>)->Result<String>{
+        let m=&self.source.reader.manifest().manifest;
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            !m.dependencies.is_empty()||!matches!(m.profile,Some(Profile::Executable(7))){
+            return Err("E_PERMISSION: isolated signed Writing operation required".into())
+        }
+        let mut parts=Vec::new();
+        for op in ["asterion.request.decode","writing/semantic-entailment"]{
+            let id=m.exports.get(op).ok_or("E_INCOMPLETE: signed operation")?.object.to_string();
+            let mechanism=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: operation definition")?;
+            let source=self.source.record("objects",operative::field(&mechanism["payload"],"program")?,b)?.ok_or("E_INCOMPLETE: graph")?;
+            let g=&source["payload"];
+            let mut parameters=std::collections::BTreeMap::new();
+            if let Some(map)=g["parameters"].as_object(){
+                for (key,value) in map{b.charge(64,0)?;parameters.insert(key,json!([value["shape"],value["dtype"]]));}
+            }
+            parts.push(operative::digest_metered("phone-operation-structure/1",&json!([op,g["version"],g["tokenizer"],
+                g["inputs"],g["nodes"],g["outputs"],parameters,g["encoder"]["nodes"]]),&mut |n|b.charge(n,0))?);
+        }
+        operative::digest("phone-entailment-architecture/1",&json!(parts))
+    }
     fn probe_input_slots(&self,op:&str,port:&str,b:&mut Budget<'_>)->Result<usize>{
         let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed comparison operation")?.object.to_string();
         let m=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: comparison mechanism")?;
@@ -349,6 +370,42 @@ impl NativeSession{
         for value in selected{ids.push(usize::try_from(value.as_u64().ok_or("E_TYPE: comparison token identity")?)?);}
         ids.resize(capacity,pad);Ok(json!({"shape":[1,capacity],"dtype":"int32","values":ids}))
     }
+    // Identical lexical projection and inference in the scoped production
+    // action and in the sealed evaluator. Neither accepts a target as input.
+    fn entailment_output(&self,case:&Value,seed:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let brief=operative::field(case,"brief")?;
+        let inputs=json!({"brief_tokens":self.probe_text("asterion.request.decode",brief,self.probe_input_slots("writing/semantic-entailment","brief_tokens",b)?,true,b)?,
+                "plan_tokens":self.probe_text("asterion.request.decode",operative::field(case,"argument")?,self.probe_input_slots("writing/semantic-entailment","plan_tokens",b)?,true,b)?,
+                "statement_tokens":self.probe_text("asterion.request.decode",operative::field(case,"statement")?,self.probe_input_slots("writing/semantic-entailment","statement_tokens",b)?,true,b)?});
+        let mut r=self.invoke_metered(&json!({"operation":"writing/semantic-entailment","inputs":inputs,"seed":seed}),b,cancel.clone())?;
+        if r["namespace"]!=self.source.namespace()||r["revision"]!=self.source.revision(){return Err("E_STALE: entailment producer".into())}
+        self.check_output_retention(&r["dependencies"],"local",&cancel)?;
+        Ok(r["result"].take())
+    }
+    pub(super) fn routed_entailment(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let m=&self.source.reader.manifest().manifest;
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||!matches!(m.profile,Some(Profile::Executable(7))){
+            return Err("E_PERMISSION: signed standalone Writing edition required".into())
+        }
+        let output=self.entailment_output(&q["case"],&json!(vec![0u8;32]),b,cancel)?;
+        let (_,scores)=tensor(&output["outputs"]["logits"],2,3)?;
+        if scores.len()!=3{return Err("E_SHAPE: entailment logits".into())}
+        let best=scores.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+        let mut winners=scores.iter().enumerate().filter(|(_,v)|**v==best);
+        let index=winners.next().ok_or("E_NUMERIC: missing score")?.0;
+        let label=if winners.next().is_some(){"ambiguous"}else{["entailed","contradicted","unknown"][index]};
+        let result=json!({"revision":self.source.revision(),"label":label,"logits":scores,
+            "outputDigest":operative::digest_metered("production-probe",&output,&mut |n|b.charge(n,0))?});
+        b.output(&result)?;Ok(result)
+    }
+    pub(crate) fn phone_observe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let m=&self.source.reader.manifest().manifest;
+        if !matches!(m.profile,Some(Profile::Executable(7)))||q["namespace"]!=self.source.namespace(){
+            return Err("E_SCOPE: sealed Writing observer".into())
+        }
+        self.production_probe(q,b,cancel)
+    }
     pub(super) fn production_probe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
@@ -380,9 +437,7 @@ impl NativeSession{
         };
         let mut details=Value::Null;
         let (output,errors,scope)=if profile==7{
-            let r=call("writing/semantic-entailment",json!({"brief_tokens":self.probe_text("asterion.request.decode",brief,self.probe_input_slots("writing/semantic-entailment","brief_tokens",b)?,true,b)?,
-                "plan_tokens":self.probe_text("asterion.request.decode",operative::field(case,"argument")?,self.probe_input_slots("writing/semantic-entailment","plan_tokens",b)?,true,b)?,
-                "statement_tokens":self.probe_text("asterion.request.decode",operative::field(case,"statement")?,self.probe_input_slots("writing/semantic-entailment","statement_tokens",b)?,true,b)?}),b)?;
+            let r=self.entailment_output(case,&q["seed"],b,cancel.clone())?;
             let errors=entailment(&r["outputs"]["logits"],target)?;
             (r,errors,"three-way semantic consistency only")
         }else if profile==8{

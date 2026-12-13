@@ -1275,6 +1275,19 @@ pub unsafe extern "C" fn ast_stage_interruptible(id:u64,data:*const u8,len:usize
     })
 }
 #[no_mangle]
+pub unsafe extern "C" fn ast_phone_review(id:u64,data:*const u8,len:usize,reply_limit:u64)->AstBuffer{
+    guard_standalone(|admission|{
+        let flag={
+            let mut tickets=STAGE_TICKETS.lock().map_err(|_|"E_INTERNAL: stage registry")?;
+            let ticket=tickets.get_mut(&id).filter(|v|!v.started).ok_or("E_CANCELLED: closed or used stage")?;
+            ticket.started=true;
+            ticket.cancelled.clone()
+        };
+        standalone_with_cancel(standalone_bytes(data,len)?,admission,&flag,reply_limit,|_|None,
+            |q,_,b|crate::native_evolution::phone_review(q,flag.clone(),b))
+    })
+}
+#[no_mangle]
 pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuffer{
     guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,|_|Some(WireEffect::PublishCandidate),|q,cancel,b|crate::native_construct::publish_candidate_standalone_metered(q,cancel,b)))
 }
