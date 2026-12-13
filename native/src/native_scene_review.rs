@@ -117,6 +117,16 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         errors.insert(format!("fragmentation/{k}"),1.-m/mass[k]as f64);
         observed.push(json!({"center":centers[k],"box":[lo,hi],"area":m/n as f64,"holes":holes,"focus":focal[k]}));
     }
+    let mut means=vec![[0f64;3];none];
+    for (k,part) in main.iter().enumerate(){
+        for &i in part{for c in 0..3{means[k][c]+=pixels[i][c]/part.len()as f64;}}
+    }
+    // Compare opposing chromatic directions after separating achromatic
+    // energy. A neutral patch cannot satisfy a complementary palette.
+    let opponent=|k:usize|{
+        let [r,g,b]=means[k];
+        [r-g,(r+g-2.*b)/libm::sqrt(3.)]
+    };
     let mut chains=0;
     for (k,link) in links.iter().enumerate(){
         let index=|t:usize|link[t].as_u64().filter(|i|*i<none as u64).map(|v|v as usize).ok_or("E_RANGE: scene endpoint");
@@ -130,6 +140,41 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
             Some("inside")=>binary(apertures.contains(&(a,z))),
             Some("focus")=>(1.2*focal[z]+0.01-focal[a]).max(0.),
             Some("larger")=>(1.1-main[a].len()as f64/main[z].len()as f64).max(0.),
+            Some("complement")=>{
+                let [r,s]=opponent(a);let [u,v]=opponent(z);
+                let aa=r*r+s*s;let zz=u*u+v*v;
+                if aa.min(zz)<0.012{1.}else{(0.75+(r*u+s*v)/libm::sqrt(aa*zz)).max(0.)}
+            },
+            Some("path")=>{
+                let t=index(3)?;
+                if a==t||z==t||observed[t].is_null(){1.}else{
+                    // A distinct intermediate fixation must project inside
+                    // the route, with an ordered fall in local edge energy.
+                    let dx=centers[t][0]-centers[a][0];let dy=centers[t][1]-centers[a][1];
+                    let ux=centers[z][0]-centers[a][0];let uy=centers[z][1]-centers[a][1];
+                    let len=dx*dx+dy*dy;
+                    if len<0.0225{1.}else{
+                        let p=(ux*dx+uy*dy)/len;
+                        let side=(ux*dy-uy*dx).abs()/len;
+                        let fall=|x:usize,y:usize|(1.1*focal[y]+0.01-focal[x]).max(0.)/(0.1+focal[y]);
+                        (0.25-p).max(0.).max((p-0.75).max(0.)).max((side-0.28).max(0.))
+                            .max(fall(a,z)).max(fall(z,t))
+                    }
+                }
+            },
+            Some("hinge")=>{
+                let t=index(3)?;
+                if a==t||z==t||observed[t].is_null()||!contacts.contains(&(a,z))||!contacts.contains(&(z,t)){1.}else{
+                    let limb=|i:usize|[centers[i][0]-centers[z][0],centers[i][1]-centers[z][1]];
+                    let [x,y]=limb(a);let [u,v]=limb(t);
+                    let d=x*x+y*y;let e=u*u+v*v;
+                    if d.min(e)<0.0016{1.}else{
+                        // Connected arms, broadly comparable lengths and
+                        // separated directions. No anatomical inference.
+                        ((x*u+y*v)/libm::sqrt(d*e)-0.65).max(0.).max((0.16-d.min(e)/d.max(e)).max(0.))
+                    }
+                }
+            },
             Some("bridge")=>{
                 let t=index(3)?;
                 if a==t||z==t||observed[t].is_null(){1.}else{
@@ -141,6 +186,20 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         }};
         errors.insert(format!("relation/{k}"),loss);
     }
+    let mut differentiation=Vec::new();
+    if let Some(parent)=q.get("compare"){
+        let parts=parent["parts"].as_array().filter(|v|v.len()==none).ok_or("E_SHAPE: alternative layout")?;
+        for (k,item) in parts.iter().enumerate(){
+            if item.is_null()||observed[k].is_null(){continue}
+            let dx=centers[k][0]-super::sample(&item["center"][0])?;
+            let dy=centers[k][1]-super::sample(&item["center"][1])?;
+            let change=(main[k].len()as f64/n as f64-super::sample(&item["area"])?).abs();
+            let topology=item["holes"]!=observed[k]["holes"];
+            if dx*dx+dy*dy>0.0064||change>0.04||topology{
+                differentiation.push(json!({"part":k,"travel":libm::sqrt(dx*dx+dy*dy),"areaChange":change,"apertureChange":topology}));
+            }
+        }
+    }
     let mut identity=Value::Null;
     if let Some(row)=q["knowledge"].as_array().and_then(|a|a.iter().find(|r|r["profile"]=="K01")){
         identity=crate::knowledge_appearance::audit(&pixels,w,h,row,b)?;
@@ -149,7 +208,7 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         }
     }
     let hierarchy=cells.iter().map(|v|(v[0]/energy[0].max(1e-8)-v[2]/energy[2].max(1e-8)).abs()).sum::<f64>()*0.5;
-    Ok(json!({"errors":errors,"parts":observed,"ambiguous":uncertain,"identity":identity,
+    Ok(json!({"layoutDifferences":differentiation,"errors":errors,"parts":observed,"ambiguous":uncertain,"identity":identity,
         "bridges":chains,"contacts":contacts,"scales":energy.map(|v|v/n as f64),
         "detailRedistribution":hierarchy,"mirrorDifference":mirror/n as f64,
         "saturationBoundary":clipping as f64/n as f64,"qualityAccepted":false}))

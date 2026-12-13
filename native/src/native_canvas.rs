@@ -174,8 +174,12 @@ impl NativeSession{
         if let Some(plan)=q.get("composition"){
             let parts=plan["parts"].as_array().filter(|v|v.len()<=12).ok_or("E_LIMIT: composition")?;
             for e in plan["links"].as_array().filter(|v|v.len()<=32).ok_or("E_LIMIT: composition edges")?{
-                if e[1]!="focus"{continue}
-                for (idx,gain) in [(0,0.16),(2,-0.18)]{
+                let weights:&[(usize,f64)]=match e[1].as_str(){
+                    Some("focus")=>&[(0,0.16),(2,-0.18)],
+                    Some("path")=>&[(0,0.18),(2,0.04),(3,-0.14)],
+                    _=>continue
+                };
+                for &(idx,gain) in weights{
                     let point=e[idx].as_u64().and_then(|i|parts.get(i as usize)).ok_or("E_RANGE: focus endpoint")?;
                     if point.is_null(){continue}
                     let u=sample(&point["center"][0])?;let v=sample(&point["center"][1])?;

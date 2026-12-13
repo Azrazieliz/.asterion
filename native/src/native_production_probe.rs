@@ -65,7 +65,7 @@ fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut bones=Vec::new();
     let mut unbound=0;let mut defect=0f64;
     for row in weights{
-        let mut sum=0.;let mut influence=Vec::new();
+        let mut sum=0f64;let mut influence=Vec::new();
         for w in array(row,256)?{b.charge(8,0)?;let w=number(w)?;sum+=w;defect=defect.max(-w);influence.push(w);}
         bones.push(influence);
         if sum<=0.{unbound+=1}
@@ -180,11 +180,11 @@ fn acoustic(p:&Value,target:&Value,voice:bool,b:&mut Budget<'_>)->Result<Value>{
             let dc=z.iter().sum::<f64>()/z.len()as f64;
             let power=z.iter().map(|v|(v-dc).powi(2)).sum::<f64>();
             attack[i]=libm::sqrt(z.windows(2).map(|p|(p[1]-p[0]).powi(2)).sum::<f64>()/power.max(1e-10));
-            let mut best=0.35;
-            let rate=if voice{8000}else{16000};
+            let mut best=0.35f64;
+            let rate:usize=if voice{8000}else{16000};
             for d in rate/1000..=(rate/65).min(z.len()/2){
                 b.charge(z.len()as u64*16,0)?;
-                let mut xy=0.;let mut norm=0.;
+                let mut xy=0f64;let mut norm=0f64;
                 for (&a,&c) in z[d..].iter().zip(z){
                     xy+=(a-dc)*(c-dc);
                     norm+=(a-dc).powi(2)+(c-dc).powi(2);
@@ -242,7 +242,7 @@ fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
             b.branch()?;stack.push(e.as_u64().ok_or("E_TREE: item address")?);
         }}
     }
-    let mut lookup=|path:&Value|->Result<Option<&Value>>{
+    let mut lookup=|path:&Value|->Result<Option<Value>>{
         let mut at=Some(root);
         for key in array(path,32)?{
             let Some(node)=at.and_then(|id|ids.get(&id))else{return Ok(None)};
@@ -253,7 +253,9 @@ fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
                 key.as_str().and_then(|s|s.parse::<usize>().ok()).and_then(|i|node["items"][i].as_u64())
             };
         }
-        Ok(at.and_then(|id|ids.get(&id)).and_then(|v|v.get("value")))
+        let leaf=at.and_then(|id|ids.get(&id)).and_then(|v|v.get("value"));
+        if leaf.is_some_and(|v|v.is_array()||v.is_object()){return Err("E_TYPE: expected a scalar proposal leaf".into())}
+        Ok(leaf.cloned())
     };
     let mut missing=0;let mut wrong=0;let mut inconsistent=0;
     for assertion in array(target,32)?{
@@ -261,6 +263,19 @@ fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
         if let Some(path)=assertion.get("related"){
             let Some(other)=lookup(path)? else{missing+=1;continue};
             let valid=match assertion["operator"].as_str(){
+                Some(op @ ("sum"|"product"|"ratio"))=>{
+                    let Some(third)=lookup(&assertion["operand"])? else{missing+=1;continue};
+                    match (value.as_f64(),other.as_f64(),third.as_f64()){
+                        (Some(goal),Some(x),Some(y))=>{
+                            let actual=match op{
+                                "sum"=>x+y,"product"=>x*y,
+                                _ if y.abs()>1e-12=>x/y,_=>f64::NAN
+                            };
+                            actual.is_finite()&&(goal-actual).abs()<=1e-6*goal.abs().max(actual.abs()).max(1.)
+                        },
+                        _=>false
+                    }
+                },
                 Some("same")=>value==other&&!value.is_null(),
                 Some("different")=>value!=other&&!value.is_null()&&!other.is_null(),
                 Some("less")=>value.as_f64().zip(other.as_f64()).is_some_and(|(x,y)|x<y),
