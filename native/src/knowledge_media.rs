@@ -37,35 +37,21 @@ impl Motion{
         Ok(())
     }
 }
-fn block(a:&[u8],z:&[u8],x:i32,y:i32)->Option<(i32,i32)>{
-    let mut best=(u64::MAX,0,0);let mut next=u64::MAX;
-    for dy in -4..=4{for dx in -4..=4{
-        if !(2..=29).contains(&(x+dx))||!(2..=29).contains(&(y+dy)){continue}
-        let mut cost=0u64;
-        for r in -2..=2{for s in -2..=2{
-            let i=4*((y+r)*32+x+s) as usize;
-            let j=4*((y+r+dy)*32+x+s+dx) as usize;
-            for k in 0..3{cost+=a[i+k].abs_diff(z[j+k])as u64;}
-        }}
-        if cost<best.0{next=best.0;best=(cost,dx,dy)}else{next=next.min(cost)}
-    }}
-    (next>best.0+75 && best.0<75*40).then_some((best.1,best.2))
-}
+#[path="knowledge_motion_match.rs"]mod motion_match;
 // Follow material locations rather than integrating the velocity of an
 // unrelated point that later crosses the same screen cell. Missing matches
 // terminate that trajectory. Never wrap the last frame to the first.
 fn drivers(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({});
     for k in 0..16{
-        let (mut x,mut y)=(4+8*(k%4),4+8*(k/4));
-        let origin=[x,y];let mut path=vec![[0.;2]];
+        let origin=[4+8*(k%4),4+8*(k/4)];
+        let mut point=origin.map(|v|v as f64);
+        let mut path=vec![[0.;2]];
         for pair in frames.windows(2){
-            b.charge(2*81*25*15,0)?;
-            let Some((dx,dy))=block(&pair[0],&pair[1],x,y)else{break};
-            let Some((u,v))=block(&pair[1],&pair[0],x+dx,y+dy)else{break};
-            if (dx+u).abs()+(dy+v).abs()>1{break}
-            x+=dx;y+=dy;
-            path.push([(x-origin[0])as f64/32.,(y-origin[1])as f64/32.]);
+            let Some((step,_))=motion_match::reciprocal(&pair[0],&pair[1],point[0].round()as i32,point[1].round()as i32,b)?else{break};
+            for axis in 0..2{point[axis]+=step[axis];}
+            if point.iter().any(|v|!(2.0..=29.0).contains(v)){break}
+            path.push(std::array::from_fn(|axis|(point[axis]-origin[axis]as f64)/32.));
         }
         // Only full-span tracks can drive an independently supplied region.
         if path.len()!=frames.len(){continue}
@@ -87,20 +73,22 @@ fn drivers(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<Value>{
 
 pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     let mut tracks=Vec::new();let mut phase=vec![0.];let mut total=0.;
+    if !(4..=16).contains(&frames.len())||frames.iter().any(|v|v.len()!=4096){return Err("E_SHAPE: motion projections".into())}
+    let mut coordination=Vec::new();
     let mut speeds=Vec::new();let mut uncertain=Vec::new();
     for pair in frames.windows(2){
-        b.charge(16*2*81*25*15,0)?;
+        let mut margins=Vec::new();
         let mut vectors=Vec::new();let mut energy=0.;let mut count=0;
         for k in 0..16{
             let (x,y)=(4+8*(k%4),4+8*(k/4));
-            let displacement=block(&pair[0],&pair[1],x,y).and_then(|(dx,dy)|{
-                let (u,v)=block(&pair[1],&pair[0],x+dx,y+dy)?;
-                ((dx+u).abs()+(dy+v).abs()<=1).then_some([dx as f64/32.,dy as f64/32.])
-            });
+            let measured=motion_match::reciprocal(&pair[0],&pair[1],x,y,b)?;
+            margins.push(measured.map(|(_,margin)|margin));
+            let displacement=measured.map(|(step,_)|step.map(|v|v/32.));
             if let Some([dx,dy])=displacement{energy+=dx*dx+dy*dy;count+=1;}
             vectors.push(displacement);
         }
         if count<2{return Err("E_INCONCLUSIVE: too few reversible motion correspondences in an interval".into())}
+        coordination.push(motion_match::coordination(&vectors,&margins,b)?);
         let speed=libm::sqrt(energy/count as f64);
         total+=speed;phase.push(total);speeds.push(speed*fps as f64);
         uncertain.push(16-count);tracks.push(vectors);
@@ -109,7 +97,7 @@ pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<(Moti
     for v in &mut phase{*v/=total;}
     let m=Motion{kind:"Motion".into(),fps,tracks,phase};m.validate()?;
     let report=json!({"motion":{"drivers":drivers(frames,fps,b)?,"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
-        "clockHz":fps,"frame":"normalised screen","scope":"regional clocks and complete screen paths, no inferred anatomical correspondences"},
+        "coordination":coordination,"clockHz":fps,"frame":"normalised screen","scope":"regional clocks and complete screen paths, no inferred anatomical correspondences"},
         "independentQuality":"unevaluated"});
     Ok((m,report))
 }

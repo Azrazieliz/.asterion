@@ -235,6 +235,7 @@ pub(crate) fn compare(t:&Value,roster:&Value,b:&mut Budget<'_>)->Result<Value>{
     b.charge(extent,0)?;
     b.with_memory_cap(free,|b|compare_roster(t,rows,b))
 }
+#[path="knowledge_region_geometry.rs"]mod region_geometry;
 fn compare_roster(t:&Value,rows:&[Value],b:&mut Budget<'_>)->Result<Value>{
     let (graph,_,_)=grid(t,b)?;
     let mut ids=BTreeSet::new();let mut comparisons=Vec::new();
@@ -256,11 +257,12 @@ fn compare_roster(t:&Value,rows:&[Value],b:&mut Budget<'_>)->Result<Value>{
                 if graph.contacts.contains(&[u.min(v),u.max(v)]){conserved+=1}else{disrupted+=1}
             }
         }
+        let geometry=region_geometry::observe(&a,&graph,&mapping,b)?;
         let next=distinctions(rows,index,b)?;
         let outside=retained.iter().filter(|r|r["colorDistance"].as_f64()>r["observedSpread"].as_f64()).count();
         let coverage=if retained.is_empty(){"no-correspondence"}else if disrupted>0||outside>0{"appearance-disagreement"}
             else if !missing.is_empty(){"partial-correspondence"}else{"within-observed-variation"};
-        comparisons.push(json!({"nextObservations":next,"coverage":coverage,"outsideMedianSpread":outside,"candidate":a.identity,"revision":row["revision"],"namespace":row["namespace"],
+        comparisons.push(json!({"geometry":geometry,"nextObservations":next,"coverage":coverage,"outsideMedianSpread":outside,"candidate":a.identity,"revision":row["revision"],"namespace":row["namespace"],
             "sha256":row["sha256"],"taxonomy":row["taxonomy"],"regions":retained,"missing":missing,
             "preservedContacts":conserved,"disruptedContacts":disrupted,"status":"uncalibrated","identity":null}));
     }
@@ -384,8 +386,11 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         }
         let aligned=out["alignment"]["rigidPairs"].as_u64().unwrap_or(0)>=3;
         let clash=out["alignment"]["outside"].as_u64().unwrap_or(0)>0;
+        let disputed=out["geometry"]["disagreements"].as_u64().unwrap_or(0)>0||
+            out["geometry"]["reflected"].as_u64().unwrap_or(0)>0;
         let status=if ranges[i].is_none(){"unknown"}
             else if clash||losses>0{"conflicting"}
+            else if disputed{"ambiguous"}
             else if rows.len()>1&&wins==rows.len()-1&&aligned&&out["coverage"]=="within-observed-variation"{
                 "supported hypothesis"
             }else{"ambiguous"};
@@ -418,7 +423,8 @@ pub(crate) fn audit(pixels:&[Rgb],w:usize,h:usize,row:&Value,b:&mut Budget<'_>)-
         if a.stable[i]&&a.stable[j]&&!mapping[i].zip(mapping[j]).is_some_and(|(x,y)|
             observed.contacts.contains(&[x.min(y),x.max(y)])){broken+=1;}
     }
-    Ok(json!({"missingStableRegions":missing,"lostContacts":broken,
+    let geometry=region_geometry::observe(&a,&observed,&mapping,b)?;
+    Ok(json!({"geometry":geometry,"missingStableRegions":missing,"lostContacts":broken,
         "maxCenterDrift":displacement,"excessColorDistance":chroma}))
 }
 

@@ -74,6 +74,14 @@ pub(crate) fn attach(relations:&mut Value,request:&Value,profile:&str,spatial:&V
     if profile=="K06"{
         let motion=&report["motion"];
         for (i,speed) in motion["rmsSpeed"].as_array().into_iter().flatten().enumerate(){
+            if let Some(groups)=motion["coordination"][i]["adjacentGroups"].as_array(){
+                for group in groups.iter().filter_map(Value::as_array).filter(|v|v.len()>1){
+                    for tile in &group[1..]{
+                        g.add("similarMovement",&[("frame",json!(i)),("tile",group[0].clone()),("tile",tile.clone())],
+                            vec![&projections[i],&projections[i+1]],true,b)?;
+                    }
+                }
+            }
             g.add("screenInterval",&[("frame",json!(i)),("frame",json!(i+1)),("fractionPerSecond",speed.clone()),
                 ("unmatchedTiles",motion["unresolvedTiles"][i].clone())],vec![roots[i],roots[i+1],&projections[i],&projections[i+1]],false,b)?;
         }
