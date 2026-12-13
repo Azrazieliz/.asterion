@@ -1,0 +1,158 @@
+//! Progressive image synthesis through an existing signed E01/E02. The
+//! host supplies exact source windows, never parameters or graph programs.
+use super::*;
+use sha2::{Digest as _,Sha256};
+
+fn axis(v:&Value,max:usize)->Result<usize>{
+    v.as_u64().filter(|x|*x>0&&*x<=max as u64).map(|x|x as usize).ok_or_else(||"E_SHAPE: canvas axis".into())
+}
+fn extent(v:&Value)->Result<[usize;3]>{
+    let s=v.as_array().filter(|a|a.len()==4&&a[0]==1).ok_or("E_SHAPE: canvas NCHW")?;
+    Ok([axis(&s[1],4096)?,axis(&s[2],4096)?,axis(&s[3],4096)?])
+}
+fn sample(x:&Value)->Result<f64>{
+    x.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: canvas value".into())
+}
+fn bytes(raw:&str,n:usize)->Result<Vec<u8>>{
+    if !raw.is_ascii()||raw.len()!=n*2{return Err("E_SHAPE: canvas input extent".into())}
+    raw.as_bytes().chunks_exact(2).map(|v|Ok(u8::from_str_radix(std::str::from_utf8(v)?,16)?)).collect()
+}
+fn gaussian(seed:&Sha256,c:usize,x:usize,y:usize)->f64{
+    let mut hash=seed.clone();
+    for v in [c,x,y]{hash.update((v as u64).to_le_bytes())}
+    let h=hash.finalize();
+    let unit=|i:usize|(u32::from_le_bytes([h[i],h[i+1],h[i+2],h[i+3]]) as f64+0.5)/4294967296.;
+    libm::sqrt(-2.*libm::log(unit(0)))*libm::cos(std::f64::consts::TAU*unit(4))
+}
+impl NativeSession{
+    fn canvas_program(&self,op:&str,b:&mut Budget<'_>)->Result<Value>{
+        let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed image operation")?.object.to_string();
+        let m=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: image mechanism")?;
+        if m["payload"]["acquisitionState"]!="trained_candidate"{return Err("E_UNAVAILABLE: need an acquired image head".into())}
+        let pid=operative::field(&m["payload"],"program")?;
+        let mut p=self.source.record("objects",pid,b)?.ok_or("E_INCOMPLETE: image graph")?;
+        Ok(p["payload"].take())
+    }
+    pub(super) fn canvas(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let manifest=&self.source.reader.manifest().manifest;
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            q["expected"]!=self.source.revision()||!manifest.dependencies.is_empty()||
+            !matches!(manifest.profile,Some(Profile::Executable(1|2))){
+            return Err("E_PERMISSION: current self-contained signed image intelligence required".into())
+        }
+        let mut choices=manifest.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-source"));
+        let label=choices.next().ok_or("E_UNAVAILABLE: missing acquired regional flow")?;
+        if choices.next().is_some(){return Err("E_AMBIGUOUS: regional image head".into())}
+        let op=|name:&str|format!("owned/{label}/{name}");
+        let [channels,h,w]=extent(&self.canvas_program(&op("source-encode"),b)?["inputs"]["media"]["shape"])?;
+        let flow=self.canvas_program(&op("flow-source"),b)?;
+        let inputs=&flow["field"]["inputs"];
+        let [lc,lh,lw]=extent(&inputs["state"]["shape"])?;
+        let slots=axis(&inputs["native"]["shape"][1],65536)?;
+        let dim=axis(&inputs["native"]["shape"][2],65536)?;
+        drop(flow);
+        if !matches!(channels,3|4)||w.min(h)<8||w*h>65536||lc*lh*lw>1048576||dim*slots>1048576{
+            return Err("E_CAPACITY: regional flow needs a usable 8+ pixel learned grid and bounded working set".into())
+        }
+        let config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision()});
+        if q["mode"]=="inspect"{return Ok(config)}
+        let overview=q["mode"]=="layout";
+        if !overview&&q["mode"]!="refine"{return Err("E_TYPE: canvas mode".into())}
+        let (cw,ch)=(axis(&q["width"],8192)?,axis(&q["height"],8192)?);
+        let x=q["x"].as_u64().filter(|n|*n<cw as u64).ok_or("E_FRAME: window x")? as usize;
+        let y=q["y"].as_u64().filter(|n|*n<ch as u64).ok_or("E_FRAME: window y")? as usize;
+        let n=w*h;
+        let reserve=(n*channels*240+lc*lh*lw*192+slots*dim*192+1048576)as u64;
+        let _held=self.reserve_external(reserve)?;
+        b.charge((n*1024+lc*lh*lw*2048+slots*dim*12)as u64,0)?;
+        let call=|name:&str,input:Value,b:&mut Budget<'_>|->Result<Value>{
+            let mut r=self.invoke_metered(&json!({"operation":op(name),"inputs":input}),b,cancel.clone())?;
+            self.check_output_retention(&r["dependencies"],"export",&cancel)?;
+            if r["namespace"]!=self.source.namespace()||r["revision"]!=self.source.revision(){
+                return Err("E_STALE: canvas producer changed".into())
+            }
+            Ok(r["result"].take())
+        };
+        let text=operative::field(q,"instruction")?;
+        if text.trim().is_empty(){return Err("E_TYPE: empty image instruction".into())}
+        let mut brief=call("context",json!({"text":text}),b)?;
+        let t=axis(&brief["context"]["shape"][1],slots)?;
+        if brief["context"]["shape"]!=json!([1,t,dim])||brief["mask"]["shape"]!=json!([1,1,1,t]){
+            return Err("E_SHAPE: visual context".into())
+        }
+        for (port,stride,shape) in [("context",dim,json!([1,slots,dim])),("mask",1,json!([1,1,1,slots]))]{
+            let v=brief[port]["values"].as_array_mut().filter(|v|v.len()==t*stride).ok_or("E_SHAPE: acquired text features")?;
+            v.resize(slots*stride,json!(0));brief[port]["shape"]=shape;
+        }
+        let seed=bytes(operative::field(q,"seed")?,32)?;
+        let mut key=Sha256::new();
+        key.update(b"asterion.canvas-noise/1");key.update(seed);
+        key.update((cw as u64).to_le_bytes());key.update((ch as u64).to_le_bytes());
+        // Coordinates use numerator units of the latent lattice, including
+        // origins between cells. Bilinear noise is variance-normalized.
+        let mut noise=Vec::with_capacity(lc*lh*lw);
+        let fx=(x*lw%w)as f64/w as f64;let fy=(y*lh%h)as f64/h as f64;
+        for c in 0..lc{for j in 0..lh{
+            b.check()?;
+            for i in 0..lw{
+                let u=x*lw/w+i;let v=y*lh/h+j;
+                let mut a=0.;let mut z=0.;
+                for (dx,s) in [(0,1.-fx),(1,fx)]{for (dy,r) in [(0,1.-fy),(1,fy)]{
+                    if s*r>0.{a+=s*r*gaussian(&key,c,u+dx,v+dy);z+=(s*r).powi(2);}
+                }}
+                noise.push((a/libm::sqrt(z)) as f32);
+            }
+        }}
+        let mut args=json!({"native":brief["context"],"native_mask":brief["mask"],
+            "state":{"shape":[1,lc,lh,lw],"values":noise},"time":{"shape":[1],"values":[0]}});
+        drop(brief);drop(noise);
+        let source=if overview{None}else{
+            let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
+            let values=(0..channels).flat_map(|k|rgba.chunks_exact(4).map(move|p|(p[k]as f32/127.5)-1.)).collect::<Vec<_>>();
+            let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
+            args["source"]=encoded["outputs"]["latent"].take();
+            if args["source"]["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: encoded parent".into())}
+            Some(rgba)
+        };
+        let mut evolved=call(if overview{"flow"}else{"flow-source"},args,b)?;
+        let state=evolved["outputs"]["state"].take();
+        let mut decoded=call("decode",json!({"latent":state}),b)?;
+        let raw=decoded["outputs"]["media"].take();
+        if raw["shape"]!=json!([1,channels,h,w]){return Err("E_SHAPE: actual decoded region".into())}
+        let planned=crate::visual_transfer::apply(raw,&q["knowledge"],b)?;
+        let v=planned["values"].as_array().filter(|v|v.len()==channels*n).ok_or("E_SHAPE: decoded region samples")?;
+        let mut out=String::with_capacity(n*8);let mut innovation=0.;
+        let hex=b"0123456789abcdef";
+        for i in 0..n{
+            if i%1024==0{b.check()?}
+            for c in 0..4{
+                let mut value=if c<channels{(sample(&v[c*n+i])?.clamp(-1.,1.)+1.)*127.5}else{255.};
+                if let Some(parent)=&source{
+                    let original=parent[i*4+c]as f64;
+                    if c==3||parent[i*4+3]==0{value=original}else{
+                        // Replace only the high-frequency residual. Existing
+                        // low-frequency placement and illumination come from
+                        // the same whole-image plan for all windows.
+                        let (u,z)=(i%w,i/w);
+                        let mut mean=0.;let mut old=0.;
+                        for (dy,wy) in [(-2isize,1.),(-1,4.),(0,6.),(1,4.),(2,1.)]{
+                            for (dx,wx) in [(-2isize,1.),(-1,4.),(0,6.),(1,4.),(2,1.)]{
+                                let j=(z as isize+dy).clamp(0,h as isize-1)as usize*w+(u as isize+dx).clamp(0,w as isize-1)as usize;
+                                mean+=wy*wx*(sample(&v[c*n+j])?.clamp(-1.,1.)+1.)*127.5/256.;
+                                old+=wy*wx*parent[4*j+c]as f64/256.;
+                            }
+                        }
+                        let delta=(value-mean)-(original-old);
+                        value=original+delta*0.5;
+                        innovation+=delta*delta;
+                    }
+                }
+                let code=value.round().clamp(0.,255.)as usize;
+                out.push(hex[code>>4]as char);out.push(hex[code&15]as char);
+            }
+        }
+        let answer=json!({"revision":self.source.revision(),"rgba":out,"width":w,"height":h,
+            "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
+        b.output(&answer)?;Ok(answer)
+    }
+}
