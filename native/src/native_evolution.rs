@@ -178,7 +178,7 @@ fn evaluator_keeps_both_initial_packages_nonpromoting()->Result<()>{
     Ok(())
 }
 
-fn validate_release(policy:&ReleasePolicy)->Result<()>{
+pub(crate) fn validate_release(policy:&ReleasePolicy)->Result<()>{
     if policy.id.is_empty()||policy.metrics.is_empty()||policy.exact_checks.is_empty()||policy.authorized_scope.is_empty()||
         !policy.alpha.is_finite()||policy.alpha<=0.||policy.alpha>=1.||!policy.minimum_coverage.is_finite()||!(0.0..=1.0).contains(&policy.minimum_coverage){
         return Err("E_EVALUATION: incomplete frozen release policy".into());
@@ -525,6 +525,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                     if let (Some(contract),Some(observed))=(&allocation.competence,&observation){
                         let profile=json!({"schema":"asterion.competence-profile/1","namespace":allocation.namespace,"profile":contract.profile,
                             "contract":contract,"contractDigest":contract.digest()?,"review":envelope,"reviewDigest":digest,
+                            "releasePolicy":allocation.policy,
                             "observation":observed,"scope":allocation.scope,"allocation":allocation.id,"published":false});
                         let (profile_digest,_)=authority.record("competence-profile",&profile,budget)?;
                         allocation.competence_profile=Some(profile_digest);

@@ -214,6 +214,145 @@ fn done(row:&Trial,policy:&ReleasePolicy)->bool {
     row.completed&&policy.metrics.iter().any(|m|m.strata.contains(&row.stratum))&&
         policy.metrics.iter().filter(|m|m.strata.contains(&row.stratum)).all(|m|row.losses.contains_key(&m.id))
 }
+/// A passing preservation policy does not itself establish a useful
+/// intervention. The gain must have been frozen for a measured capability
+/// that depends on the selected components, with its exact conditions.
+fn positive_gain_criteria(contrast:&Contrast,contract:&Contract,policy:&ReleasePolicy,
+    admission_scope:&BTreeSet<String>,b:&mut Budget<'_>)->Result<(Vec<Value>,BTreeSet<String>)>{
+    let mut affected=contrast.components.clone();
+    loop {
+        let mut grew=false;
+        for (id,component) in &contract.components{
+            b.charge(component.uses.len() as u64+1,0)?;
+            if !affected.contains(id)&&!component.uses.is_disjoint(&affected){affected.insert(id.clone());grew=true;}
+        }
+        if !grew{break;}
+    }
+    let mut criteria=Vec::new();let mut conditions=BTreeSet::new();
+    for (id,capability) in &contract.capabilities{
+        b.charge(capability.components.len() as u64+1,0)?;
+        if !admission_scope.contains(id)||capability.requirement!="improve"||capability.components.is_disjoint(&affected){continue;}
+        for metric in &capability.metrics{
+            b.charge(policy.metrics.len() as u64+1,0)?;
+            let rule=policy.metrics.iter().find(|rule|rule.id==*metric).ok_or("E_EVALUATION: diagnostic capability metric absent from frozen policy")?;
+            if capability.conditions.is_empty()||!capability.conditions.is_subset(&rule.strata){
+                return Err("E_EVALUATION: diagnostic gain conditions absent from frozen metric strata".into());
+            }
+            if rule.required_gain.is_some_and(|gain|gain.is_finite()&&gain>0.0){
+                retain(&mut criteria,json!({"capability":id,"metric":metric,"requiredGain":rule.required_gain,
+                    "conditions":capability.conditions}),b)?;
+                conditions.extend(capability.conditions.iter().cloned());
+            }
+        }
+    }
+    Ok((criteria,conditions))
+}
+
+fn one<'a>(rows:&'a [Value],mut matches:impl FnMut(&Value)->bool,b:&mut Budget<'_>)->Result<&'a Value>{
+    let mut selected=None;
+    for row in rows{
+        b.charge(1,0)?;
+        if matches(row){
+            if selected.is_some(){return Err("E_INTEGRITY: ambiguous signed controlled diagnostic observation".into());}
+            selected=Some(row);
+        }
+    }
+    selected.ok_or_else(||"E_EVIDENCE: actual signed controlled diagnostic observation missing".into())
+}
+fn number(value:&Value)->Result<f64>{
+    value.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_NUMERIC: finite independently recorded diagnostic bound required".into())
+}
+
+/// Verify an archived benefit against the same frozen criteria used at
+/// derivation. Signatures authenticate the recorded measurements and bounds;
+/// this checks their scope and thresholds without rerunning an observation or
+/// assigning a fresh error allowance. Older unscoped benefit labels fail shut.
+pub(super) fn verify_benefit_action(action:&Value,body:&Value,contract:&Contract,policy:&ReleasePolicy,b:&mut Budget<'_>)->Result<()> {
+    let review=&body["review"]["body"];let basis=&action["basis"];
+    if basis["kind"]!="prospectively-controlled-intervention-benefit"{
+        return Err("E_EVIDENCE: controlled benefit needs its actual independently observed contrast".into());
+    }
+    bounded(&body["diagnosticContract"],b)?;
+    let diagnostics:Scope=serde_json::from_value(body["diagnosticContract"].clone())?;
+    let measured:BTreeSet<String>=serde_json::from_value(review["scope"].clone())?;
+    super::super::validate_release(policy)?;
+    contract.validate(policy,&measured,b)?;diagnostics.validate(contract,b)?;
+    let digest=diagnostics.digest()?;
+    if serde_json::to_value(&diagnostics)?!=body["diagnosticContract"]||
+        serde_json::to_value(&measured)?!=review["scope"]||review["diagnosticContractDigest"]!=digest||
+        basis["diagnosticContractDigest"]!=digest {
+        return Err("E_INTEGRITY: archived benefit changed its frozen diagnostic contract or measured scope".into());
+    }
+    let id=operative::field(basis,"contrast")?;
+    let contrast=diagnostics.contrasts.get(id).ok_or("E_SCOPE: archived benefit references an unfrozen contrast")?;
+    let (criteria,conditions)=positive_gain_criteria(contrast,contract,policy,&measured,b)?;
+    if criteria.is_empty()||basis["positiveGainCriteria"]!=serde_json::to_value(&criteria)?||
+        action["conditions"]!=serde_json::to_value(&conditions)?||action["components"]!=serde_json::to_value(&contrast.components)?||
+        action["kind"]!=contrast.proposed_action.kind||action.get("architecturePlan")!=contrast.proposed_action.architecture_plan.as_ref()||
+        basis["hypothesis"]!=contrast.hypothesis||basis["changedControls"]!=serde_json::to_value(&contrast.changed_controls)?||
+        basis["referenceProducer"]!=diagnostics.arms[&contrast.reference].producer||
+        basis["interventionProducer"]!=diagnostics.arms[&contrast.intervention].producer||
+        basis["sourceScopeCompleteBeyondFrozenControls"]!=false {
+        return Err("E_EVALUATION: archived controlled benefit lacks exact relevant positive gains or changed its admitted action".into());
+    }
+    let findings=review["diagnosis"]["findings"].as_array().ok_or("E_TYPE: signed diagnostic findings")?;
+    let finding=one(findings,|row|row["kind"]=="prospective-controlled-diagnostics",b)?;
+    if finding["causalClaim"]!=false||finding["sourceScopeCompleteBeyondFrozenControls"]!=false{
+        return Err("E_EVALUATION: controlled observation cannot assert a general causal explanation".into());
+    }
+    for arm in finding["missingArms"].as_array().ok_or("E_TYPE: signed missing diagnostic arms")?{
+        b.charge(1,0)?;
+        if arm==&contrast.reference||arm==&contrast.intervention{return Err("E_INCOMPLETE: archived benefit has a missing actual arm".into());}
+    }
+    for failure in finding["failures"].as_array().ok_or("E_TYPE: signed diagnostic failure accounting")?{
+        b.charge(1,0)?;
+        if failure["arm"]==contrast.reference||failure["arm"]==contrast.intervention{
+            return Err("E_INCOMPLETE: archived benefit has a failed or resource-unsuitable actual arm".into());
+        }
+    }
+    let observations=finding["observations"].as_array().ok_or("E_TYPE: signed actual diagnostic contrasts")?;
+    let observed=one(observations,|row|row["id"]==id,b)?;
+    if observed["status"]!="controlled-benefit-observed"||observed["positiveGainCriteria"]!=serde_json::to_value(&criteria)?||
+        observed["reference"]!=contrast.reference||observed["intervention"]!=contrast.intervention||
+        observed["hypothesis"]!=contrast.hypothesis||observed["changedControls"]!=serde_json::to_value(&contrast.changed_controls)?||
+        observed["globalDeficiencyIdentified"]!=false||observed["causalClaim"]!=false{
+        return Err("E_EVALUATION: benefit action differs from its actual signed scoped contrast".into());
+    }
+    let allocation=number(&review["familyAlphaWeight"])?;
+    if allocation<=0.0||allocation>1.0{return Err("E_EVALUATION: invalid retained diagnostic allocation weight".into());}
+    let weight=allocation*diagnostics.error_share*contrast.alpha_share;
+    if weight<=0.0||number(&observed["familyAlphaWeight"])?!=weight||
+        number(&review["releaseAlphaWeight"])?!=allocation*(1.0-diagnostics.error_share){
+        return Err("E_EVALUATION: archived diagnostic benefit changed its prespecified error allowance".into());
+    }
+    let decision=&observed["decision"];
+    if decision["status"]!="eligible_for_authorized_atomic_promotion"||decision["disposition"]!="eligible"||decision["published"]!=false||
+        decision["candidate"]!=diagnostics.arms[&contrast.intervention].producer||decision["baseline"]!=diagnostics.arms[&contrast.reference].producer||
+        decision["allocation"]!=review["allocation"]||decision["policy"]!=policy.id||
+        decision["failures"].as_array().is_none_or(|rows|!rows.is_empty())||number(&decision["coverage"])?!=1.0{
+        return Err("E_EVALUATION: archived benefit has no complete passing independently signed contrast decision".into());
+    }
+    let rows=decision["metrics"].as_array().ok_or("E_TYPE: actual signed diagnostic metric bounds")?;
+    let mut expected=0usize;
+    for rule in &policy.metrics{
+        expected=expected.checked_add(rule.strata.len()).ok_or("E_LIMIT: diagnostic metric condition count")?;
+        let alpha=policy.alpha*weight*rule.alpha_share/(rule.strata.len() as f64);
+        let tail=alpha/2.0;
+        if !alpha.is_finite()||alpha<=0.0||tail<=0.0{return Err("E_EVALUATION: retained diagnostic confidence allowance exhausted".into());}
+        for condition in &rule.strata{
+            let row=one(rows,|row|row["metric"]==rule.id&&row["stratum"]==*condition,b)?;
+            let upper=number(&row["upperBound"])?;let lower=number(&row["lowerBound"])?;let mean=number(&row["pairedMean"])?;
+            if row["pass"]!=true||row["groups"].as_u64().is_none_or(|n|n<rule.minimum_groups as u64)||
+                number(&row["alpha"])?!=alpha||number(&row["tailAlpha"])?!=tail||lower>upper||mean<lower||mean>upper||
+                upper>rule.allowed_degradation||rule.required_gain.is_some_and(|gain|upper> -gain){
+                return Err("E_EVALUATION: recorded controlled bounds do not satisfy the exact frozen protection and positive-gain criteria".into());
+            }
+        }
+    }
+    if rows.len()!=expected{return Err("E_EVALUATION: archived diagnostic decision contains unmatched metric conditions".into());}
+    Ok(())
+}
+
 pub(crate) fn observe(scope:&Scope,observed:Option<&Observed>,contract:&Contract,current:&Observation,
     policy:&ReleasePolicy,admission_scope:&BTreeSet<String>,allocation_weight:f64,issuer:&str,b:&mut Budget<'_>)->Result<Value>{
     let mut missing=Vec::new();let mut failures=Vec::new();let mut results=Vec::new();let mut actions=Vec::new();
@@ -275,15 +414,19 @@ pub(crate) fn observe(scope:&Scope,observed:Option<&Observed>,contract:&Contract
             attempted:before.trials.len() as u64,completed:before.trials.len() as u64,signed_by:issuer.into(),signature:Value::Null};
         let weight=allocation_weight*scope.error_share*contrast.alpha_share;
         let decision=operative::evolution::admit_bounded(policy,&batch,weight,admission_scope,b,|_|Ok(()))?;
-        let supported=decision["status"]=="eligible_for_authorized_atomic_promotion";
-        retain(&mut results,json!({"id":id,"hypothesis":contrast.hypothesis,"status":if supported{"controlled-benefit-observed"}else{"not-established"},
+        let eligible=decision["status"]=="eligible_for_authorized_atomic_promotion";
+        let (gain_criteria,conditions)=positive_gain_criteria(contrast,contract,policy,admission_scope,b)?;
+        let supported=eligible&&!gain_criteria.is_empty();
+        retain(&mut results,json!({"id":id,"hypothesis":contrast.hypothesis,
+            "status":if supported{"controlled-benefit-observed"}else if eligible{"controlled-noninferiority-observed"}else{"not-established"},
             "reference":contrast.reference,"intervention":contrast.intervention,"changedControls":contrast.changed_controls,
-            "decision":decision,"familyAlphaWeight":weight,"globalDeficiencyIdentified":false,"causalClaim":false}),b)?;
+            "positiveGainCriteria":gain_criteria,"decision":decision,"familyAlphaWeight":weight,
+            "globalDeficiencyIdentified":false,"causalClaim":false}),b)?;
         if supported{
-            let conditions=policy.metrics.iter().flat_map(|m|m.strata.iter().cloned()).collect::<BTreeSet<_>>();
             add_action(&mut actions,controlled_action(contract,&current.allocation,&contrast.proposed_action.kind,&contrast.components,&conditions,
                 json!({"kind":"prospectively-controlled-intervention-benefit","hypothesis":contrast.hypothesis,
                     "diagnosticContractDigest":scope.digest()?,"contrast":id,"changedControls":contrast.changed_controls,
+                    "positiveGainCriteria":gain_criteria,
                     "referenceProducer":before.producer,"interventionProducer":after.producer,"sourceScopeCompleteBeyondFrozenControls":false}),
                 contrast.proposed_action.architecture_plan.as_ref(),b)?,b)?;
         }

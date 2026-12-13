@@ -87,19 +87,21 @@ impl Contract {
                 return Err("E_EVALUATION: invalid capability dependency or preservation requirement".into());
             }
             let impacted=self.activation=="whole_revision"||self.dependency_changed()||capability.critical||capability.components.iter().any(|id|affected.contains(id));
-            if !impacted {continue;}
-            required.insert(id.clone());
+            // Every claimed measured capability must carry valid criteria,
+            // including optional scope beyond the mandatory affected closure.
+            if !impacted&&!scope.contains(id) {continue;}
+            if impacted {required.insert(id.clone());}
             if capability.requirement=="unmeasured"||capability.conditions.is_empty()||capability.metrics.is_empty()||
                 !capability.exact_checks.is_subset(&policy.exact_checks) {
-                return Err("E_INCOMPLETE: affected competence remains unmeasured or lacks frozen preservation criteria".into());
+                return Err("E_INCOMPLETE: affected or claimed competence remains unmeasured or lacks frozen preservation criteria".into());
             }
             let mut gain=false;
             for metric in &capability.metrics {
                 let rule=policy.metrics.iter().find(|m|m.id==*metric).ok_or("E_EVALUATION: capability metric absent from frozen policy")?;
                 if !capability.conditions.is_subset(&rule.strata){return Err("E_EVALUATION: capability conditions absent from evaluation strata".into());}
-                gain|=rule.required_gain.is_some();
+                gain|=rule.required_gain.is_some_and(|gain|gain.is_finite()&&gain>0.0);
             }
-            if capability.requirement=="improve"&&!gain{return Err("E_EVALUATION: improvement requires an independently frozen meaningful gain".into());}
+            if capability.requirement=="improve"&&!gain{return Err("E_EVALUATION: improvement requires an independently frozen strictly positive gain".into());}
         }
         if required.is_empty()||!required.is_subset(scope)||!scope.iter().all(|id|self.capabilities.contains_key(id)) {
             return Err("E_SCOPE: measured scope does not cover the affected competence closure".into());
@@ -278,6 +280,19 @@ pub(crate) fn verify_certificate(envelope:&Value, namespace:&str, revision:&str,
         checked["competence"]["experimentComplete"]!=true {
         return Err("E_EVALUATION: qualification is incomplete, nonpromoting or differs from observed work".into());
     }
+    // Historical signatures preserve evidence, but cannot bypass current
+    // scope/gain admission. Retain the complete frozen policy so offline
+    // import can revalidate the criteria instead of trusting a status label.
+    let policy:ReleasePolicy=serde_json::from_value(body.get("releasePolicy")
+        .ok_or("E_INCOMPLETE: frozen release policy required to revalidate imported competence")?.clone())?;
+    crate::native_evolution::validate_release(&policy)?;
+    let measured_scope:BTreeSet<String>=serde_json::from_value(body["scope"].clone())?;
+    if operative::digest("release-policy",&serde_json::to_value(&policy)?)?!=checked["policyDigest"]||
+        checked["evaluatorRevision"]!=policy.evaluator_revision||checked["truthRevision"]!=policy.truth_revision||
+        !measured_scope.is_subset(&policy.authorized_scope){
+        return Err("E_INTEGRITY: imported competence policy differs from its independent review or measured authority".into());
+    }
+    contract.validate(&policy,&measured_scope,b)?;
     Ok(json!({"schema":"asterion.verified-competence/1","issuer":issuer,"profile":contract.profile,"namespace":namespace,
         "baseline":contract.baseline,"candidate":contract.candidate,"baselineSha256":contract.baseline_sha256,"candidateSha256":contract.candidate_sha256,
         "contractDigest":contract.digest()?,"certificateDigest":operative::digest("evaluator-record",envelope)?,

@@ -227,6 +227,12 @@ pub(crate) fn verify(envelope:&Value,namespace:&str,revision:&str,sha:&str,basel
         if action["parameters"]!=serde_json::to_value(parameters)?||action["protectedCapabilities"]!=serde_json::to_value(contract.capabilities.keys().collect::<Vec<_>>())?{
             return Err("E_SCOPE: diagnostic action changed exact component parameters or protected capability inventory".into());
         }
+        let controlled=action["basis"]["kind"]=="prospectively-controlled-intervention-benefit";
+        if action["kind"]=="component-expansion"&&!controlled||action["kind"]=="selective-refinement"&&!controlled&&
+            action["basis"]["kind"]!="single-changed-component-in-observed-regression"{
+            return Err("E_EVIDENCE: executable diagnostic action has no supported independent evidence basis".into());
+        }
+        if controlled{arms::verify_benefit_action(action,body,&contract,&policy,b)?;}
     }
     if review["body"].get("initialComparison").is_some()&&!actions.is_empty(){return Err("E_PERMISSION: nonpromoting benchmark cannot authorize a successor strategy".into());}
     Ok(json!({"schema":"asterion.verified-learning-diagnosis/1","namespace":namespace,"issuer":issuer,"profile":contract.profile,
