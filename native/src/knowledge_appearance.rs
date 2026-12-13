@@ -178,13 +178,67 @@ pub(crate) fn constrain(source:&Value,target:&mut Value,row:&Value,b:&mut Budget
     }
     Ok(())
 }
+// Canonical differences can direct the next observation. They do not prove
+// that any property of a selected Character is visible in the query image.
+// Compare only associated revisions from one K07 authority, never aliases.
+fn distinctions(rows:&[Value],index:usize,b:&mut Budget<'_>)->Result<Value>{
+    use crate::knowledge_native::taxonomy_range;
+    let a=&rows[index]["taxonomy"];
+    if a["association"]!="exact"{return Ok(Value::Null)}
+    let Some(known)=a["supportedFamilies"].as_object()else{return Ok(Value::Null)};
+    if known.len()>512{return Err("E_LIMIT: selected canonical families".into())}
+    let mut alternatives=Vec::new();
+    for (j,row) in rows.iter().enumerate(){
+        if j==index{continue}
+        let z=&row["taxonomy"];
+        if z["association"]!="exact"{continue}
+        if ["namespace","revision","sha256"].iter().any(|k|a[*k]!=z[*k]||a[*k].as_str().is_none()){
+            return Err("E_CONFLICT: incompatible canonical authorities".into())
+        }
+        let mut distinct=Vec::new();let mut shared=Vec::new();let mut unresolved=Vec::new();
+        for (family,x) in known{
+            b.charge(512,0)?;
+            let y=&z["supportedFamilies"][family];
+            if !y.is_object(){unresolved.push(family);continue}
+            let terms=|r:&Value|->Result<BTreeSet<String>>{
+                let Some(values)=r["values"].as_array()else{return Ok(BTreeSet::new())};
+                if values.len()>256{return Err("E_LIMIT: bounded comparison terms".into())}
+                values.iter().map(|v|v.as_str().filter(|s|s.len()<=128).map(str::to_owned)
+                    .ok_or_else(||"E_TYPE: canonical term".into())).collect()
+            };
+            let u=terms(x)?;let v=terms(y)?;
+            b.charge(1024*(u.len()+v.len()) as u64,0)?;
+            let categorical=if !u.is_empty()&&!v.is_empty(){Some(u.is_disjoint(&v))}else{None};
+            let numeric=match (taxonomy_range(&x["range"])?,taxonomy_range(&y["range"])?){
+                (Some((lo,hi,unit,frame)),Some((a,b,other,system))) if unit==other&&frame==system=>Some(hi<a||b<lo),
+                _=>None,
+            };
+            match (categorical,numeric){
+                (Some(true),Some(false))|(Some(false),Some(true))|(None,None)=>unresolved.push(family),
+                (Some(true),_)|(_,Some(true))=>distinct.push(family),
+                _=>shared.push(family),
+            }
+        }
+        alternatives.push(json!({"other":row["model"]["identity"],"check":distinct,"overlap":shared,
+            "incomparable":unresolved,"excluded":false}));
+    }
+    Ok(Value::Array(alternatives))
+}
+
 pub(crate) fn compare(t:&Value,roster:&Value,b:&mut Budget<'_>)->Result<Value>{
     if roster.is_null(){return Ok(Value::Null)}
     let rows=roster.as_array().filter(|r|r.len()<=12).ok_or("E_LIMIT: Character comparison roster")?;
     if rows.is_empty(){return Ok(Value::Null)}
+    let extent=crate::native_program::value_bytes(roster,4<<20,0)?;
+    let needed=extent*(rows.len() as u64+3)+512*1024;
+    let free=b.limits.memory_bytes.checked_sub(needed).ok_or("E_RESOURCE_EXHAUSTED: comparison roster")?;
+    b.charge(extent,0)?;
+    b.with_memory_cap(free,|b|compare_roster(t,rows,b))
+}
+fn compare_roster(t:&Value,rows:&[Value],b:&mut Budget<'_>)->Result<Value>{
     let (graph,_,_)=grid(t,b)?;
     let mut ids=BTreeSet::new();let mut comparisons=Vec::new();
-    for row in rows{
+    for (index,row) in rows.iter().enumerate(){
         let a=parse(row)?;
         if !ids.insert(a.identity.clone()){return Err("E_CONFLICT: repeated Character identity".into())}
         let mapping=align(&a.graph,&graph,b)?;
@@ -202,7 +256,11 @@ pub(crate) fn compare(t:&Value,roster:&Value,b:&mut Budget<'_>)->Result<Value>{
                 if graph.contacts.contains(&[u.min(v),u.max(v)]){conserved+=1}else{disrupted+=1}
             }
         }
-        comparisons.push(json!({"candidate":a.identity,"revision":row["revision"],"namespace":row["namespace"],
+        let next=distinctions(rows,index,b)?;
+        let outside=retained.iter().filter(|r|r["colorDistance"].as_f64()>r["observedSpread"].as_f64()).count();
+        let coverage=if retained.is_empty(){"no-correspondence"}else if disrupted>0||outside>0{"appearance-disagreement"}
+            else if !missing.is_empty(){"partial-correspondence"}else{"within-observed-variation"};
+        comparisons.push(json!({"nextObservations":next,"coverage":coverage,"outsideMedianSpread":outside,"candidate":a.identity,"revision":row["revision"],"namespace":row["namespace"],
             "sha256":row["sha256"],"taxonomy":row["taxonomy"],"regions":retained,"missing":missing,
             "preservedContacts":conserved,"disruptedContacts":disrupted,"status":"uncalibrated","identity":null}));
     }
