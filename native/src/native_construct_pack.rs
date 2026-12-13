@@ -25,7 +25,7 @@ impl Pack {
         let path = Path::new(operative::field(value, "path")?);
         let extent = value["bytes"]
             .as_u64()
-            .filter(|n| (1..=(8 << 30)).contains(n))
+            .filter(|n| (1..=9_007_199_254_740_991u64).contains(n))
             .ok_or("E_LIMIT: bounded private source pack extent")?;
         if extent >= budget.limits.read_bytes.saturating_sub(budget.read_bytes) {
             return Err("E_RESOURCE_EXHAUSTED: private pack read budget".into());

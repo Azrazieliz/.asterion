@@ -163,7 +163,7 @@ fn validate_scope(scope: &Value, host: Digest, operator: Digest, creator: bool) 
             .is_none_or(|v| v > i64::MAX as u64)
         || scope["maximumSourceBytes"]
             .as_u64()
-            .is_none_or(|v| !(1..=(8 << 30)).contains(&v))
+            .is_none_or(|v| !(1..=9_007_199_254_740_991u64).contains(&v))
     {
         return Err(
             "E_PERMISSION: distinct signed private lowering operator and bounded scope required"
@@ -271,6 +271,7 @@ pub(super) fn lower(
 ) -> Result<Vec<u8>> {
     let c = AtomicBool::new(false);
     let mut b = budget(memory, &c)?;
+    b.limits.read_bytes = super::storage::read_window(target.grant.maximum)? + super::storage::read_window(resolver.grant.maximum)?;
     let scope = parse(raw, &mut b)?;
     if scope["schema"] == OPERATIONAL_CREATOR_SCOPE && (review.is_some() || witness.is_some()) {
         return Err("E_PERMISSION: integrated initialization cannot issue an empirical acceptance receipt".into());

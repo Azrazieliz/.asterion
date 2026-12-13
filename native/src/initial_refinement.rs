@@ -229,7 +229,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     // The host still supplies the isolated parent directory, never the row.
     let inherited=Grant{root:parent.grant.root.clone(),verify:true,
         maximum:source["authority"]["maximumStorageBytes"].as_u64()
-            .filter(|n|(4<<20..=8u64<<30).contains(n))
+            .filter(|n|(4<<20..=9_007_199_254_740_991u64).contains(n))
             .ok_or("E_PERMISSION: original signed refinement storage grant")?};
     authorize(&source,Some(&inherited),b)?;
     let mut proof=parse(parent.progress,b)?;
@@ -370,7 +370,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         let store=crate::native_session::acquisition_storage::Storage::open(&target.root,target.storage,Some(&proof["checkpoint"]),b)?;
         store.admit_metadata((b.limits.memory_bytes/12).min(8<<20))?;
         let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);
-        store.grant(reads.clone(),target.storage.min(2u64<<30))?;
+        store.grant(reads.clone(),target.storage)?;
         let mut numeric=Numeric::new(b.limits.memory_bytes/2,b.limits.work-b.work);
         for name in &fresh{
             let row=owned_training::initialize_record(name,&checked.parameters[name],&checked.recipe["seed"],&store,&mut numeric,b.cancellation())?;

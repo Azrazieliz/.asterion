@@ -409,7 +409,7 @@ public final class InitialResolverBinding {
             long until = grant.getLong("expiresAtUtcMs");
             long authorityEpoch = grant.getLong("authorityEpoch");
             long maximumSourceBytes = grant.getLong("maximumSourceBytes");
-            require(authorityEpoch >= 0 && maximumSourceBytes > 0 && maximumSourceBytes <= 8L << 30,
+            require(authorityEpoch >= 0 && maximumSourceBytes > 0 && maximumSourceBytes <= 9_007_199_254_740_991L,
                     "exact bounded pack authority");
             JSONArray evaluation = grant.getJSONArray("heldOutSha256");
             require(evaluation.length() <= 4096, "bounded held-out set");
@@ -436,8 +436,8 @@ public final class InitialResolverBinding {
             require(raw.equals(expected), "exact signed lowering scope required");
             live(from, until);
             require(home(targetRoot, job).equals(home(resolverRoot, other)), "one host workspace required");
-            require(targetMaximum >= 4L << 20 && targetMaximum <= 8L << 30 &&
-                    resolverMaximum >= 4L << 20 && resolverMaximum <= 8L << 30, "bounded dedicated journal storage");
+            require(targetMaximum >= 4L << 20 && targetMaximum <= 9_007_199_254_740_991L &&
+                    resolverMaximum >= 4L << 20 && resolverMaximum <= 9_007_199_254_740_991L, "bounded dedicated journal storage");
             byte[] tr = InitialAcquisition.checked(targetRequest, targetSignature, 1 << 20, targetHost);
             byte[] tp = InitialAcquisition.checked(targetProgress, targetProgressSignature, 2 << 20, targetHost);
             byte[] rr = InitialAcquisition.checked(resolverRequest, resolverSignature, 1 << 20, resolverHost);

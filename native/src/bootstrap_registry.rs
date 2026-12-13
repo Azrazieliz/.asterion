@@ -314,6 +314,7 @@ fn run(
 ) -> Result<Vec<u8>> {
     let c = AtomicBool::new(false);
     let mut b = budget(memory, &c)?;
+    b.limits.read_bytes = storage::read_window(grant.maximum)?;
     let Reopened {
         request,
         proof,

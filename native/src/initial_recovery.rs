@@ -107,7 +107,7 @@ pub(super) fn prepare(raw:&[u8],request:&Value,checked:&owned_graph::Checked,sig
         let store=acquisition_storage::Storage::open(&work.root,work.storage,Some(&warm),b)?;
         store.admit_metadata((b.limits.memory_bytes/12).min(8<<20))?;
         let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);
-        store.grant(reads.clone(),work.storage.min(2u64<<30))?;
+        store.grant(reads.clone(),work.storage)?;
         let mut numeric=Numeric::new(b.limits.memory_bytes/2,b.limits.work-b.work);
         for name in fresh{
             let row=owned_training::initialize_record(&name,&catalog[&name],&checked.recipe["seed"],&store,&mut numeric,b.cancellation())?;

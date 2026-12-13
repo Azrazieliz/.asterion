@@ -43,6 +43,15 @@ pub(super) struct Grant {
     pub maximum: u64,
     pub verify: bool,
 }
+// Authentication, optimizer readback, verification and lowering can each
+// traverse the checkpoint. Meter logical reads independently of resident RAM.
+// Preserve existing small-job policy and never use this to grow a write grant.
+pub(super) fn read_window(maximum:u64)->Result<u64>{
+    if !(4<<20..=9_007_199_254_740_991u64).contains(&maximum){
+        return Err("E_PERMISSION: private job byte count outside exact signed wire range".into());
+    }
+    Ok((maximum*8).max(2u64<<30))
+}
 impl Grant {
     pub fn open(&self, request: &Value, b: &mut Budget<'_>) -> Result<Work> {
         let job = operative::field(request, "job")?;
@@ -50,7 +59,7 @@ impl Grant {
             .root
             .parent()
             .ok_or("E_PERMISSION: private component directory")?;
-        if !(4 << 20..=8u64 << 30).contains(&self.maximum)
+        if !(4 << 20..=9_007_199_254_740_991u64).contains(&self.maximum)
             || !self.root.is_absolute()
             || self.root.file_name().and_then(|v| v.to_str()) != Some("spans")
             || directory.file_name().and_then(|v| v.to_str()) != Some(job)
@@ -430,7 +439,7 @@ impl Window {
             .checked_sub(metadata + (1 << 20))
             .ok_or("E_RESOURCE_EXHAUSTED: span index")?;
         let reads = b.nested_read_meter((b.limits.read_bytes - b.read_bytes) / 2);
-        store.grant(reads.clone(), work.storage.min(2u64 << 30))?;
+        store.grant(reads.clone(), work.storage)?;
         // The acquired codec is read through the same metered storage
         // capability as the optimizer. Never use an embedded teacher tensor.
         image::flow::derive(request, checked, parameter_state, &store, &mut samples, b)?;

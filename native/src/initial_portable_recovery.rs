@@ -39,7 +39,7 @@ pub(super) fn authenticate(raw_request:&[u8],raw_progress:&[u8],origin:&Value,
     for key in ["requestSha256","checkpointSha256","signerSha256","approvalBinding"]{pin(anchor,key)?;}
     pin(origin,"modelRevision")?;
     let source=parse(raw_request,b)?;let mut proof=parse(raw_progress,b)?;
-    let maximum=source["authority"]["maximumStorageBytes"].as_u64().filter(|n|(4<<20..=8u64<<30).contains(n))
+    let maximum=source["authority"]["maximumStorageBytes"].as_u64().filter(|n|(4<<20..=9_007_199_254_740_991u64).contains(n))
         .ok_or("E_INTEGRITY: historical storage declaration")?;
     // This descriptor is used only for signed schema/catalogue admission.
     // It is never opened and conveys no filesystem capability or old grant.

@@ -106,7 +106,7 @@ public final class InitialAcquisition {
         if (privateRoot == null || parentRoot == null ||
                 !privateRoot.isAbsolute() || !parentRoot.isAbsolute() ||
                 !privateRoot.isDirectory() || !parentRoot.isDirectory() ||
-                maximumBytes < (4L << 20) || maximumBytes > (8L << 30) ||
+                maximumBytes < (4L << 20) || maximumBytes > 9_007_199_254_740_991L ||
                 (previousUtf8 == null) != (previousSignature == null))
             throw new IOException("E_PERMISSION: isolated refinement journals required");
         try {
@@ -134,7 +134,7 @@ public final class InitialAcquisition {
             File privateRoot, long maximumBytes, byte[] recoveryUtf8, byte[] recoverySignature)
             throws IOException {
         if (privateRoot == null || !privateRoot.isAbsolute() || !privateRoot.isDirectory() ||
-                maximumBytes < (4L << 20) || maximumBytes > (8L << 30) ||
+                maximumBytes < (4L << 20) || maximumBytes > 9_007_199_254_740_991L ||
                 (previousUtf8 == null) != (previousSignature == null))
             throw new IOException("E_PERMISSION: isolated recovery learning journal required");
         try {
@@ -198,7 +198,7 @@ public final class InitialAcquisition {
             System.loadLibrary("asterion_store");
             byte[] fingerprint = MessageDigest.getInstance("SHA-256").digest(key);
             if (privateRoot == null) return advance0(request, previous, fingerprint);
-            if (maximumBytes < (4L << 20) || maximumBytes > (8L << 30) ||
+            if (maximumBytes < (4L << 20) || maximumBytes > 9_007_199_254_740_991L ||
                     !privateRoot.isDirectory() || !privateRoot.isAbsolute()) {
                 throw new IOException("E_PERMISSION: private component storage grant");
             }
@@ -305,7 +305,7 @@ public final class InitialAcquisition {
             long sourceBytes, byte[] seed, java.io.OutputStream pack, byte[][] review)
             throws IOException {
         if (privateRoot == null || !privateRoot.isAbsolute() || !privateRoot.isDirectory() ||
-                maximumBytes < (4L << 20) || maximumBytes > (8L << 30))
+                maximumBytes < (4L << 20) || maximumBytes > 9_007_199_254_740_991L)
             throw new IOException("E_PERMISSION: private acquisition storage grant required");
         try {
             byte[] key = fingerprint(pinnedLocalKey);

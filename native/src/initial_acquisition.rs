@@ -493,8 +493,8 @@ fn advance_with_recovery(
             } else {
                 500_000_000
             },
-            read_bytes: if grant.is_some() {
-                2u64 << 30
+            read_bytes: if let Some(g)=grant {
+                storage::read_window(g.maximum)?
             } else {
                 64 << 20
             },

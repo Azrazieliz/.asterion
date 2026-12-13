@@ -27,7 +27,7 @@ impl RecoveryGrant{
         if !matches!(Profile::parse(&profile)?,Profile::Executable(1..=9)){return Err("E_PERMISSION: executable recovery profile".into())}
         let revision=operative::field(value,"sourceRevision")?.to_owned();Digest::from_str(&revision)?;
         let root=PathBuf::from(operative::field(value,"directory")?);
-        let maximum=value["maximumStorageBytes"].as_u64().filter(|v|(4<<20..=8u64<<30).contains(v)).ok_or("E_RESOURCE: private recovery storage")?;
+        let maximum=value["maximumStorageBytes"].as_u64().filter(|v|(4<<20..=9_007_199_254_740_991u64).contains(v)).ok_or("E_RESOURCE: private recovery storage")?;
         if !root.is_absolute()||root.file_name().and_then(|v|v.to_str())!=Some("spans")||
             root.parent().and_then(|v|v.file_name()).and_then(|v|v.to_str())!=Some(job.as_str())||
             root.parent().and_then(|v|v.parent()).and_then(|v|v.file_name()).and_then(|v|v.to_str())!=Some("nexus-creator-components")||
@@ -219,7 +219,7 @@ impl NativeSession {
         }
         let store=acquisition_storage::Storage::open(&work.root,work.storage,Some(&json!({"parameters":parameters})),b)?;
         store.admit_metadata((b.limits.memory_bytes/12).min(8<<20))?;
-        let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);store.grant(reads.clone(),work.storage.min(2u64<<30))?;
+        let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);store.grant(reads.clone(),work.storage)?;
         let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes/2,b.limits.work-b.work);
         for row in parameters.as_object_mut().ok_or("E_TYPE: recovered parameter bank")?.values_mut(){
             let shape=crate::owned_inference::integers(&row["tensor"]["shape"])?;
