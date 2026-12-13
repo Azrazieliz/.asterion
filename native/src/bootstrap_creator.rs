@@ -1,6 +1,6 @@
-//! Private File Creator bootstrap. Requires the independently admitted E07
-//! and a *separate* checked K06/G11/D23 observation/ordered predecessor grant.
-//! No ordinary paired dispatcher, accepted Knowledge record or host authority.
+//! File Creator lowering from acquired E09 and a separately acquired E07.
+//! Historical qualification additionally requires the independent K06/G11/D23
+//! witness. Operational initialization never claims that empirical acceptance.
 use super::super::parse;
 use super::finish::{contract, symbolically_bind};
 use super::*;
@@ -250,7 +250,7 @@ fn production(
     }
     let production=em.object("production","owned:production-interface",json!({
         "title":"File Creator","actions":{"produce":{"operation":name,"mode":"creative"}},
-        "actionLabels":{"produce":"Propose Knowledge for review"},"inputSlots":[],
+        "actionLabels":{"produce":"Construct Knowledge"},"inputSlots":[],
         "parameterControls":[{"id":"derivative","label":"Knowledge type","type":"choice","choices":types},
             {"id":"instruction","label":"Construction brief","type":"text"}],
         "nativeStateRetained":true,"contextCapacity":n,"tokenCapacity":profile["token_capacity"],

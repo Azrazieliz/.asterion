@@ -105,7 +105,7 @@ fn roots(value:&Value)->Result<BTreeSet<Digest>>{
     value.as_array().ok_or("E_TYPE: actual candidate chunk roots")?.iter()
         .map(|value|value.as_str().ok_or_else(||"E_TYPE: actual candidate root digest".into()).and_then(Digest::from_str)).collect()
 }
-fn preserve_observed_voice(previous:&Value,next:&Value)->Result<()>{
+pub(crate) fn preserve_observed_voice(previous:&Value,next:&Value)->Result<()>{
     for role in ["character.voice.samples","character.voice.mechanisms"]{
         if previous["content"][role].as_array().is_some_and(|rows|!rows.is_empty())&&next["content"][role].as_array().is_none_or(Vec::is_empty){
             return Err("E_PENDING: new vocal evidence is incomplete; actual prior playable and operative voice must be retained through its signed closure before enrichment".into());

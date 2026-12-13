@@ -185,6 +185,12 @@ mod forwarded_text_route_fixtures{
     }
 }
 
+/// Reuse the Creator's existing preservation rule at the neutral writer too.
+/// Integrated E09 materialization must not lose actual playable Character
+/// voice when revising a different part of its Knowledge profile.
+pub(crate) fn preserve_character_voice(previous:&Value,next:&Value)->Result<()>{
+    creator::store::preserve_observed_voice(previous,next)
+}
 pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
     experience::protect_generic_change(previous,next)
 }

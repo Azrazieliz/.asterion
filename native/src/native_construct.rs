@@ -419,6 +419,12 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                             return Err("E_PERMISSION: changed native Character associations require a host-selected signed K01 session".into());
                         }
                     }
+                    crate::canonical_catalog::preserve_semantic_identity(old.as_ref(),record)?;
+                    if profile==Profile::Knowledge(1)&&record["type"]=="asterion:profile"{
+                        if let Some(prior)=old.as_ref(){
+                            crate::native_session::preserve_character_voice(&prior["payload"],&record["payload"])?;
+                        }
+                    }
                     crate::native_session::protect_operational_memory(old.as_ref(),record)?;
                 }
                 let bytes=cbor::encode(&native_value(record)?,Default::default())?;let hash=writer.put(table_kind(table)?,&bytes)?;
@@ -448,6 +454,16 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
             stored_record(&writer,&manifest,id,memory)
         };
         let export_specs=q["exports"].as_object().ok_or("E_INCOMPLETE: native exports")?;
+        if matches!(profile,Profile::Knowledge(_)){
+            if let Some(previous)=&existing{
+                if let Some(next)=export_specs.get("asterion.profile"){
+                    if previous.manifest().manifest.exports.get("asterion.profile").is_none_or(|old|
+                        next["object"].as_str()!=Some(old.object.to_string().as_str())){
+                        return Err("E_IDENTITY: Knowledge enrichment must retain its independent profile object".into());
+                    }
+                }
+            }
+        }
         let mut pending_exports=Vec::new();let mut pending_export_bytes=0u64;
         for(name,descriptor)in export_specs{
             writer.budget.borrow_mut().branch()?;

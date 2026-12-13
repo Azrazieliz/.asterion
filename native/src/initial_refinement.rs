@@ -61,6 +61,10 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
             continue;
         }
         footprint=footprint.checked_add(count).filter(|n|*n<=target.storage).ok_or("E_RESOURCE_EXHAUSTED: cumulative acquisition storage")?;
+        // Native spans are immutable and content addressed. A retained link
+        // survives retirement of the parent's name and avoids doubling disk
+        // writes for large tensors. Cross-volume storage uses bounded copying.
+        if fs::hard_link(span_path(&work.root,reference)?,&destination).is_ok(){b.charge(1,0)?;continue;}
         let stage=target.root.join(format!("acquisition-stage-{}",operative::field(reference,"sha256")?));
         if stage.exists(){
             if !fs::symlink_metadata(&stage)?.file_type().is_file(){return Err("E_PERMISSION: refinement staging type".into());}
