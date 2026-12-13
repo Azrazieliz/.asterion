@@ -322,7 +322,7 @@ impl NativeSession{
         // earlier signed studies. Embed the actual operators so exports remain
         // self-contained. The host resolves their source pins independently.
         let parents=q["parents"].as_array().ok_or("E_TYPE: explicit study parents")?;
-        if parents.len()>2||(!parents.is_empty()&&profile!="K02"){return Err("E_TYPE: only paired fitting accepts prior visual rules".into())}
+        if parents.len()>2||(!parents.is_empty()&&!matches!(profile,"K02"|"K04")){return Err("E_TYPE: incompatible study dependency".into())}
         let mut dependencies=Vec::new();let mut last=0;
         for row in parents{
             let ns=nonempty(row,"namespace")?.parse::<NamespaceId>()?;
@@ -330,7 +330,7 @@ impl NativeSession{
             let model:Transfer=serde_json::from_value(row["model"].clone())?;
             model.validate()?;
             let order=match model.profile(){"K03"=>1,"K04"=>2,_=>0};
-            if ns==target||order<=last||row["profile"]!=model.profile()||row["strength"].as_f64()!=Some(1.0){
+            if ns==target||(profile=="K04"&&order!=1)||order<=last||row["profile"]!=model.profile()||row["strength"].as_f64()!=Some(1.0){
                 return Err("E_CONFLICT: incompatible visual parent or order".into())
             }
             last=order;
@@ -368,7 +368,7 @@ impl NativeSession{
             let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":project(&raw,h,w)?}}),b,cancel.clone())?;
             let embedding=mean_feature(&observed["result"]["outputs"]["context"],None,b)?;
             let alignment=similarity(&intent,&embedding)?;
-            let pixels=if !parents.is_empty()&&rows.len()%2==0{
+            let pixels=if profile=="K02"&&!parents.is_empty()&&rows.len()%2==0{
                 let tensor=crate::visual_transfer::apply(project(&raw,SIDE,SIDE)?,&q["parents"],b)?;
                 let values=tensor["values"].as_array().ok_or("E_TYPE: conditioned pixels")?;
                 (0..N).map(|i|std::array::from_fn(|c|(values[c*N+i].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect()
@@ -396,14 +396,14 @@ impl NativeSession{
             b.charge((side*side*96)as u64,0)?;
             let raw=crate::native_session::decode_hex::<16384>(nonempty(row,"detailRgba")?)?;
             if raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: opaque detail study required".into())}
-            let pixels=if !parents.is_empty()&&i%2==0{
+            let pixels=if profile=="K02"&&!parents.is_empty()&&i%2==0{
                 let values=(0..4).flat_map(|c|raw.chunks_exact(4).map(move|p|p[c]as f64/127.5-1.)).collect::<Vec<_>>();
                 let t=crate::visual_transfer::apply(json!({"shape":[1,4,side,side],"values":values}),&q["parents"],b)?;
                 (0..side*side).map(|j|std::array::from_fn(|c|(t["values"][c*side*side+j].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect()
             }else{raw.chunks_exact(4).map(|p|std::array::from_fn(|c|p[c]as f64/255.)).collect()};
             images.push(pixels);
         }
-        let (structure,assessment)=if profile=="K02"{
+        let (mut structure,mut assessment)=if profile=="K02"{
             let mut x=Vec::new();let mut y=Vec::new();let mut baseline=Vec::new();
             for pair in images.chunks_exact(2){
                 x.push(pair[0].clone());y.push(pair[1].clone());
@@ -411,6 +411,35 @@ impl NativeSession{
             }
             crate::visual_structure::paired(&x,&y,&baseline,side,b)?
         }else{crate::visual_structure::observe(profile,&images,side,b)?};
+        let previous=&q["predecessor"];
+        if !previous.is_null(){
+            if previous["profile"]!=profile||previous["namespace"]!=target.to_string(){return Err("E_STALE: visual predecessor identity".into())}
+            let prior:Transfer=serde_json::from_value(previous["model"].clone())?;
+            prior.validate()?;
+            if prior.profile()!=profile{return Err("E_CONFLICT: incompatible predecessor operator".into())}
+            crate::visual_structure::reconcile(&mut structure,&previous["structure"],&mut assessment)?;
+            let baseline=if profile=="K02"{
+                let before=&rows[rows.len()-2].pixels;
+                distance(&before.iter().map(|p|prior.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect::<Vec<_>>(),
+                    &rows[rows.len()-1].pixels)
+            }else{
+                let target=signature(&rows[rows.len()-1].pixels,profile,if profile=="K04"{33}else{8});
+                let predicted=(0..target.len()).map(|i|prior.predict([0.;3],((i%8)as f64+0.5)/8.,
+                    ((i/8)as f64+0.5)/8.,[i as f64/32.;3])).collect::<Vec<_>>();
+                distance(&predicted,&target)
+            };
+            report["previousChannelMAE"]=json!(baseline);
+        }
+        // A style inherits a theme's layout in its actual rendering program.
+        // Measure the composed result on the selection example as well.
+        if profile=="K04"&&!parents.is_empty(){
+            let mut chain=parents.clone();
+            chain.push(json!({"model":model,"structure":structure,"strength":1.}));
+            let sample=&rows[rows.len()-1];
+            let out=crate::visual_transfer::apply(project(&sample.raw,SIDE,SIDE)?,&Value::Array(chain),b)?;
+            let pixels=(0..N).map(|i|std::array::from_fn(|c|(out["values"][c*N+i].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect::<Vec<Rgb>>();
+            report["jointToneDeviation"]=json!(distance(&signature(&pixels,profile,33),&signature(&sample.pixels,profile,33)));
+        }
         structure.check(profile)?;
         report["structure"]=assessment;
         report["detailExtent"]=json!(side);
@@ -448,7 +477,7 @@ impl NativeSession{
             else{image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?};
         data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
-             "parents":parents,"evaluation":report,"accepted":false});
+             "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
         let profile_object=em.object("asterion.profile","asterion:profile",json!({"data":data,"operations":em.ops,"content":content}),b)?;
         em.exports["asterion.profile"]=json!({"object":profile_object,"contract":finish::contract("visual","profile",&[],&[]),
             "policy":{"scope":"private","publication":false},"closureRoots":[{"table":"objects","id":profile_object}]});

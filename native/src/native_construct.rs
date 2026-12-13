@@ -422,10 +422,37 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                     crate::canonical_catalog::preserve_semantic_identity(old.as_ref(),record)?;
                     if profile==Profile::Knowledge(1)&&record["type"]=="asterion:profile"{
                         if let Some(prior)=old.as_ref(){
+                            let identity=&prior["payload"]["data"]["character"]["identity"]["canonicalForm"];
+                            if !identity.is_null()&&identity!=&record["payload"]["data"]["character"]["identity"]["canonicalForm"]{
+                                return Err("E_IDENTITY: Character revision cannot replace its canonical identity".into())
+                            }
                             crate::native_session::preserve_character_voice(&prior["payload"],&record["payload"])?;
                         }
                     }
+                    if let Some(prior)=old.as_ref().filter(|v|v["type"]=="asterion:profile"&&v["payload"]["data"]["visualStudy"].is_object()){
+                        let prev=&prior["payload"]["data"]["visualStudy"];
+                        let next=&record["payload"]["data"]["visualStudy"];
+                        let before=prev["originals"].as_array().ok_or("E_INTEGRITY: previous study evidence")?;
+                        let after=next["originals"].as_array().ok_or("E_INCOMPLETE: successor evidence")?;
+                        if next["previousRevision"]!=q["expectedRevision"]||!after.starts_with(before)||prev["parents"]!=next["parents"]{
+                            return Err("E_CONFLICT: study revision must retain exact originals, operator dependencies and parent".into())
+                        }
+                    }
                     crate::native_session::protect_operational_memory(old.as_ref(),record)?;
+                }
+                // Content-addressed enrichment keeps unchanged records and
+                // Merkle paths exactly as signed in the predecessor.
+                if existing.is_some() && canonical_records.is_empty() && learned_profile_replacement.is_none() &&
+                    nexus_records.is_empty() && matches!(profile,Profile::Knowledge(1..=6)){
+                    if let Some(hash)=index.get(&writer,&semantic.key())?{
+                        let encoded=cbor::encode(&native_value(record)?,Default::default())?;
+                        if Digest::chunk(table_kind(table)?,&encoded)==hash{
+                            if records.insert(id.clone(),(table.into(),record.clone(),hash)).is_some(){
+                                return Err("E_ID: repeated retained record".into())
+                            }
+                            continue
+                        }
+                    }
                 }
                 let bytes=cbor::encode(&native_value(record)?,Default::default())?;let hash=writer.put(table_kind(table)?,&bytes)?;
                 if let Some(old)=old_hash{canonical_replacements.insert(old,ChunkRef{digest:hash,kind:table_kind(table)?,raw_bytes:bytes.len()as u64});}

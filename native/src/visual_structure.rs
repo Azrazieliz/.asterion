@@ -200,3 +200,26 @@ pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,models:&[(S
     }
     Ok(())
 }
+
+// A missing observation cannot disprove a formerly supported band.
+// Explicitly contradicted bands remain inactive, including on revision.
+pub(crate) fn reconcile(next:&mut Structure,prior:&Value,report:&mut Value)->Result<()>{
+    if prior.is_null(){return Ok(())}
+    let old:Structure=serde_json::from_value(prior.clone())?;
+    old.check(&next.role)?;
+    if next.role=="K02"{return Ok(())}
+    let mut retained=Vec::new();let mut disabled=Vec::new();let mut added=Vec::new();
+    for i in 0..48{
+        if old.support[i]>=2&&next.support[i]==0{
+            if report["unobserved"].as_array().is_some_and(|v|v.contains(&json!(i))){
+                next.support[i]=old.support[i];next.energy[i]=old.energy[i];next.dispersion[i]=old.dispersion[i];
+                retained.push(i);
+            }else{disabled.push(i);}
+        }else if old.support[i]==0&&next.support[i]>=2{added.push(i);}
+    }
+    report["detailRms"]=json!(next.energy);
+    report["medianAbsoluteDeviation"]=json!(next.dispersion);
+    report["carried"]=json!(retained);
+    report["disabled"]=json!(disabled);
+    report["added"]=json!(added);
+}
