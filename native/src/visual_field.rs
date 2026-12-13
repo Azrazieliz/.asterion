@@ -4,6 +4,7 @@
 use crate::{operative::Budget,visual_transfer::Rgb,Result};
 use serde_json::{json,Value};
 use std::collections::BTreeSet;
+#[path="visual_induction.rs"] mod induction;
 
 #[derive(Clone,serde::Serialize,serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,11 +13,13 @@ pub(crate) struct Field{
     // for Methodology. None means insufficient or conflicting evidence.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) lift:Option<crate::visual_lift::Predictor>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    program:Option<induction::Program>,
     estimates:Vec<Option<[f64;3]>>,
 }
 impl Field{
     pub(crate) fn check(&self,role:&str)->bool{
-        self.lift.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.estimates.len()==(if role=="K04"{4}else{16})&&self.estimates.iter().flatten().all(|v|
+        self.program.as_ref().is_none_or(|p|p.check(role))&&self.lift.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.estimates.len()==(if role=="K04"{4}else{16})&&self.estimates.iter().flatten().all(|v|
             v.iter().all(|x|x.is_finite()&&x.abs()<=16.)&&v[1]>=0.&&v[2]>=0.)
     }
 }
@@ -118,7 +121,9 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
         let (predictor,selection)=crate::visual_lift::fit(rows,accepted.iter().map(|r|r.0),old.as_ref(),b)?;
         report["lift"]=selection;predictor
     }else{None};
-    Ok((Some(Field{estimates,lift}),report))
+    let (program,selection)=induction::discover(rows,accepted.iter().map(|r|r.0).collect(),role,prior,b)?;
+    report["induction"]=selection;
+    Ok((Some(Field{estimates,lift,program}),report))
 }
 
 fn measure(v:&[Rgb],i:usize,w:usize,h:usize)->(Rgb,f64,usize){
@@ -134,6 +139,7 @@ fn measure(v:&[Rgb],i:usize,w:usize,h:usize)->(Rgb,f64,usize){
 pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,fields:&[(&str,&Field,f64)],b:&mut Budget<'_>)->Result<()>{
     if fields.is_empty()||w.min(h)<9{return Ok(())}
     b.charge(source.len()as u64*1200,0)?;
+    let control=induction::control(source,w,h,fields,b)?;
     let mut energies=[[0f64;2];20];
     for i in 0..source.len(){
         if i%2048==0{b.check()?}
@@ -155,7 +161,7 @@ pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,fields:&[(&
             sum+=confidence*g*residual.clamp(-0.7,0.7);mass+=confidence*g;
             chroma+=confidence*g*material/(1.+material);
         }
-        let gain=libm::exp(sum/mass)-1.;
+        let gain=libm::exp(sum/mass+control[cell])-1.;
         let y=0.2126*fine[0]+0.7152*fine[1]+0.0722*fine[2];
         for c in 0..3{p[c]=(p[c]+gain*(y+(fine[c]-y)*chroma/mass)).clamp(0.,1.);}
     }

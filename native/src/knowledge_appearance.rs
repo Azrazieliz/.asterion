@@ -312,7 +312,7 @@ pub(crate) fn learn_regions(bank:&Value,b:&mut Budget<'_>)->Result<(Value,Value)
     }
     let chart=crate::visual_landmarks::recurring(rows,&distinct,b)?;
     Ok((json!({"schema":"asterion.character-survey/1","chart":chart,"distinct":count,"intervals":intervals,"sources":ids}),
-        json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"landmarks":chart["landmarks"].as_array().map_or(0,Vec::len),"canonicalWrite":false})))
+        json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"shapeLinks":chart["deformation"].as_array().map_or(0,Vec::len),"landmarks":chart["landmarks"].as_array().map_or(0,Vec::len),"canonicalWrite":false})))
 }
 
 pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -363,6 +363,33 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         out["regionalStatus"]=json!("uncalibrated");
         out["outsideRegionalIntervals"]=json!(outside);
         out["contrasts"]=json!(tests);
+    }
+    // Do not rank candidates by sums of incomparable evidence. Retain
+    // alternatives unless direct pairwise region contrasts and independent
+    // geometric and canonical supports all agree.
+    for i in 0..rows.len(){
+        let out=&mut result["comparisons"][i];
+        let mut wins=0;let mut losses=0;
+        if let Some(pairs)=out["contrasts"].as_array(){
+            for pair in pairs{
+                let mut pro=0;let mut con=0;
+                for cell in pair["regions"].as_array().ok_or("E_TYPE: contrast regions")?{
+                    let n=|key:&str|cell[key].as_array().map_or(0,Vec::len);
+                    if n("supports")>=2&&n("opposes")==0{pro+=1;}
+                    if n("opposes")>=2&&n("supports")==0{con+=1;}
+                }
+                if pro>=3&&con==0{wins+=1;}
+                if con>=3&&pro==0{losses+=1;}
+            }
+        }
+        let aligned=out["alignment"]["rigidPairs"].as_u64().unwrap_or(0)>=3;
+        let clash=out["alignment"]["outside"].as_u64().unwrap_or(0)>0;
+        let status=if ranges[i].is_none(){"unknown"}
+            else if clash||losses>0{"conflicting"}
+            else if rows.len()>1&&wins==rows.len()-1&&aligned&&out["coverage"]=="within-observed-variation"{
+                "supported hypothesis"
+            }else{"ambiguous"};
+        out["hypothesis"]=json!({"state":status,"favors":wins,"opposes":losses,"canonical":false});
     }
     result["original"]=json!(key);
     result["coverageDigest"]=q["survey"]["coverageDigest"].clone();

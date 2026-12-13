@@ -64,7 +64,8 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
             "supportMask":support,"exceptionMask":exceptions,"recurrent":support.count_ones(),"exceptions":exceptions.count_ones()}));
         if rules.len()==32{break}
     }
-    Ok(json!({"schema":"asterion.observed-associations/1","originals":hashes,"rules":rules,
+    let geometry=spatial(originals,b)?;
+    Ok(json!({"geometry":geometry,"schema":"asterion.observed-associations/1","originals":hashes,"rules":rules,
         "searched":count,"omittedTerms":omitted,"canonical":false,"causality":"unknown"}))
 }
 
@@ -173,4 +174,41 @@ impl Guidance{
             row["knowledge"]=json!({"sources":self.pins,"matched":used,"activated":self.targets,"paths":self.paths,"withheld":self.withheld,"canonicalClaim":false});
         }
     }
+}
+
+// Written observations may also carry a typed, falsifiable picture of a
+// scene. Infer conditional constraints only where all endpoints co-occur.
+// Missing endpoints are unknown, not negative observations.
+fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
+    type Edge=(String,String,String);
+    let mut present=BTreeMap::<String,u32>::new();
+    let mut observations=BTreeMap::<Edge,u32>::new();
+    for (i,row) in originals.iter().enumerate(){
+        let text=row["text"].as_str().ok_or("E_TYPE: written observation")?;
+        for line in text.lines().map(str::trim).filter_map(|s|s.strip_prefix("@scene ")){
+            b.charge(16384,0)?;
+            let fields=line.split_whitespace().collect::<Vec<_>>();
+            if fields.len()!=3||!matches!(fields[1],"above"|"left"|"touch"|"inside"|"larger"|"focus")||
+                fields[0]==fields[2]||[fields[0],fields[2]].iter().any(|w|w.len()>32||
+                    !w.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'))){
+                return Err("E_TYPE: expected @scene part relation other".into())
+            }
+            let (mut a,mut z)=(fields[0],fields[2]);
+            if fields[1]=="touch"&&a>z{std::mem::swap(&mut a,&mut z);}
+            *present.entry(a.to_owned()).or_default()|=1<<i;
+            *present.entry(z.to_owned()).or_default()|=1<<i;
+            *observations.entry((a.into(),fields[1].into(),z.into())).or_default()|=1<<i;
+            if observations.len()>128{return Err("E_LIMIT: spatial observation graph".into())}
+        }
+    }
+    let mut constraints=Vec::new();let mut unresolved=Vec::new();
+    for ((a,op,z),&mask) in &observations{
+        let joint=present[a]&present[z];
+        let reverse=if op=="touch"{0}else{*observations.get(&(z.clone(),op.clone(),a.clone())).unwrap_or(&0)};
+        let rule=json!({"terms":[a,op,z],"support":mask,"opposing":reverse,"unconfirmed":joint & !mask});
+        if mask.count_ones()>=3&&reverse==0&&mask.count_ones()*4>=joint.count_ones()*3{
+            constraints.push(rule);
+        }else{unresolved.push(rule);}
+    }
+    Ok(json!({"active":constraints,"unresolved":unresolved,"canonical":false}))
 }

@@ -113,9 +113,39 @@ fn register(a:&[Point],z:&[Point],b:&mut Budget<'_>)->Result<Vec<(usize,usize)>>
     Ok(if tied{Vec::new()}else{best})
 }
 
+fn relative_lengths(a:&[Point],z:&[Point],core:&[(usize,usize)],b:&mut Budget<'_>)
+    ->Result<Vec<((usize,usize),f64)>>{
+    if core.len()<4{return Ok(Vec::new())}
+    b.charge((a.len()*z.len()*128+a.len()*a.len()*128)as u64,0)?;
+    let len=|p:Point,q:Point|libm::sqrt((p.x-q.x).powi(2)+(p.y-q.y).powi(2));
+    let mut scales=Vec::new();
+    for (t,&(i,j)) in core.iter().enumerate(){
+        for &(k,l) in &core[t+1..]{
+            let d=len(a[i],a[k]);
+            if d>=20.{scales.push(len(z[j],z[l])/d);}
+        }
+    }
+    if scales.len()<2{return Ok(Vec::new())}
+    scales.sort_by(f64::total_cmp);
+    let scale=scales[scales.len()/2];
+    if scale<0.1{return Ok(Vec::new())}
+    let reverse=z.iter().map(|&p|nearest(p,a)).collect::<Vec<_>>();
+    let mut links=Vec::new();
+    let ids=a.iter().enumerate().map(|(i,&p)|nearest(p,z).filter(|&j|reverse[j]==Some(i))).collect::<Vec<_>>();
+    for (i,&j) in ids.iter().enumerate(){
+        let Some(j)=j else{continue};
+        for k in i+1..a.len(){
+            let Some(l)=ids[k]else{continue};
+            let d=len(a[i],a[k]);
+            if d>=20.{links.push(((i,k),len(z[j],z[l])/(d*scale)));}
+        }
+    }
+    Ok(links)
+}
 pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Value>{
     // Prefer the earliest supported chart so appending another view does
     // not silently move all coordinates to a new reference system.
+    let mut strain=std::collections::BTreeMap::<(usize,usize),Vec<f64>>::new();
     let mut base:Option<(usize,Vec<Point>)>=None;let mut counts=Vec::new();let mut supporting=Vec::new();
     for &i in distinct{
         let points=parse(&rows[i])?;
@@ -123,6 +153,11 @@ pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Resu
         if let Some((_,ref anchor))=base{
             let hits=register(anchor,&points,b)?;
             if !hits.is_empty(){
+                // Normalize pair lengths by a robust frame scale. Retain
+                // mutual descriptor matches outside the rigid inlier set
+                // so their changing relationships remain observable.
+                let pairs=relative_lengths(anchor,&points,&hits,b)?;
+                for (edge,value) in pairs{strain.entry(edge).or_default().push(value);}
                 for (k,_) in hits{counts[k]+=1usize}
                 supporting.push(i);
             }
@@ -133,7 +168,18 @@ pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Resu
     let stable=counts.iter().enumerate().filter(|(_,count)|**count>=2)
         .map(|(k,_)|row["landmarks"][k].clone()).collect::<Vec<_>>();
     if stable.len()<4{return Ok(Value::Null)}
-    Ok(json!({"reference":row["sha256"],"width":row["width"],"height":row["height"],"landmarks":stable,
+    let index=counts.iter().enumerate().filter(|(_,count)|**count>=2)
+        .enumerate().map(|(id,(k,_))|(k,id)).collect::<std::collections::BTreeMap<_,_>>();
+    let mut links=Vec::new();
+    for ((a,z),mut ratios) in strain{
+        let (Some(i),Some(j))=(index.get(&a),index.get(&z))else{continue};
+        if ratios.len()<3{continue}
+        ratios.sort_by(f64::total_cmp);
+        let trim=ratios.len()/10;
+        let l=ratios[trim];let h=ratios[ratios.len()-1-trim];
+        links.push(json!([i,j,l,h,ratios.len()]));
+    }
+    Ok(json!({"deformation":links,"reference":row["sha256"],"width":row["width"],"height":row["height"],"landmarks":stable,
         "supportingViews":supporting.iter().map(|i|&rows[*i]["sha256"]).collect::<Vec<_>>()}))
 }
 pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -141,9 +187,29 @@ pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resul
     let a=parse(model)?;let z=parse(query)?;
     let matches=register(&a,&z,b)?;
     let mut witness=Vec::new();
+    let measurements=relative_lengths(&a,&z,&matches,b)?.into_iter().collect::<std::collections::BTreeMap<_,_>>();
+    let mut within=0;let mut outside=0;let mut stable=0;
+    if let Some(links)=model["deformation"].as_array(){
+        if links.len()>1128{return Err("E_LIMIT: landmark relationship count".into())}
+        let mut seen=std::collections::BTreeSet::new();
+        for link in links{
+            b.charge(256,0)?;
+            let index=|k:usize|link[k].as_u64().filter(|n|*n<a.len()as u64).map(|n|n as usize).ok_or("E_RANGE: landmark pair");
+            let pair=(index(0)?,index(1)?);
+            let low=link[2].as_f64().ok_or("E_RANGE: observed length")?;
+            let high=link[3].as_f64().ok_or("E_RANGE: observed length")?;
+            if !seen.insert(pair)||pair.0>=pair.1||low<0.||low>high||link[4].as_u64().unwrap_or(0)<3{
+                return Err("E_INTEGRITY: unsupported landmark relationship".into())
+            }
+            if let Some(&v)=measurements.get(&pair){
+                if high-low<=0.10{stable+=1;}
+                if v>=low-0.05&&v<=high+0.05{within+=1;}else{outside+=1;}
+            }
+        }
+    }
     for (i,j) in matches{
         witness.push(json!({"reference":[a[i].x,a[i].y],"observed":[z[j].x,z[j].y],
             "differentBits":(a[i].bits^z[j].bits).count_ones()}));
     }
-    Ok(json!({"reference":model["reference"],"recurring":a.len(),"aligned":witness,"identityClaim":false}))
+    Ok(json!({"reference":model["reference"],"recurring":a.len(),"within":within,"outside":outside,"rigidPairs":stable,"aligned":witness,"identityClaim":false}))
 }
