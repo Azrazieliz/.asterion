@@ -579,8 +579,9 @@ pub(crate) fn spatial_observations(images:&[Vec<Rgb>],b:&mut Budget<'_>)->Result
         for (r,indices) in votes.iter().enumerate(){
             if indices.len()<2{continue}
             let (first,second)=if matches!(r,1|3|6|8){(j,i)}else{(i,j)};
+            let relation=["left","left","above","above","touching","darker","darker","smaller","smaller"][r];
             relations.push(json!({"from":first,"to":second,"examples":indices,
-                "relation":["left","left","above","above","touching","darker","darker","smaller","smaller"][r],
+                "relation":relation,
                 "opposingExamples":if r==4{Vec::<usize>::new()}else{votes[if r<4{r^1}else{5+((r-5)^1)}].clone()}}));
         }
     }}
