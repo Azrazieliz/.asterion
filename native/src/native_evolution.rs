@@ -12,6 +12,7 @@ use sha2::{Digest as HashDigest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},io::Read,
     path::{Path,PathBuf},str::FromStr,sync::atomic::{AtomicBool,Ordering}};
 #[path="native_evolution_review.rs"]mod quality_review;
+#[path="native_learning_diagnosis.rs"]pub(crate) mod diagnosis;
 
 /// Separate host review authority. There is deliberately no file-owned import
 /// for the protected ledger, reviewer key, artifact paths or human judgments.
@@ -36,6 +37,12 @@ struct Allocation{
     exposure_digest:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     observation_digest:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    diagnostic_contract:Option<diagnosis::arms::Scope>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    diagnostic_observation_digest:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    diagnosis_digest:Option<String>,
 }
 
 // The signed evaluator record, not just the editable owner's work journal,
@@ -289,7 +296,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
     budget.limits.memory_bytes-=request_bytes;
     if operation=="allocation"&&!Path::new(operative::field(q,"ledger")?).exists(){return Ok(json!({"found":false,"budget":budget.receipt()}));}
     crate::host::report_completed_operation(q,effect,&mut budget,|budget|{
-        let authority=Authority::open(q,!matches!(operation,"inspect"|"review"|"allocation"|"competenceProfile"),budget)?;
+        let authority=Authority::open(q,!matches!(operation,"inspect"|"review"|"allocation"|"competenceProfile"|"diagnosis"),budget)?;
         authority.exclusive(||{
         let(mut state,parent)=authority.load(budget)?;
         match operation{
@@ -345,6 +352,16 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                     }
                     Some(contract)
                 }else{None};
+                let diagnostic_contract=if let Some(value)=q.get("diagnosticContract"){
+                    let competence=competence.as_ref().ok_or("E_EVALUATION: controlled diagnostics require frozen competence observations")?;
+                    budget.charge(6_400_000,0)?;
+                    verify_statement(&authority.trust,&authority.namespace,"learning-diagnostic-contract",value,&q["diagnosticContractProof"])?;
+                    let diagnostics:diagnosis::arms::Scope=serde_json::from_value(value.clone())?;
+                    if serde_json::to_value(&diagnostics)?!=*value{return Err("E_EVALUATION: diagnostic contract must use its exact canonical typed representation".into());}
+                    diagnostics.validate(competence,budget)?;
+                    diagnosis::arms::authenticate(&diagnostics,q,&authority,&namespace,&competence.profile,budget)?;
+                    Some(diagnostics)
+                }else{None};
                 let id=operative::field(q,"allocation")?.to_owned();
                 if state.allocations.contains_key(&id){return Err("E_EVALUATION: allocation identity already used".into());}
                 let(evidence_ids,independent_groups,keys)=evidence_groups(q,&partition,budget)?;
@@ -353,6 +370,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 let(trial,weight)=state.sealed.allocate(&policy.id,&id,keys)?;
                 let allocation=Allocation{id:id.clone(),release:policy.id.clone(),trial,weight,policy,policy_digest,partition_digest:operative::digest("evidence-partition",&partition_value)?,
                     namespace,candidate,baseline,scope,independent_groups,evidence_ids,evidence_groups,initial_comparison,competence,competence_profile:None,exposure_digest:None,observation_digest:None,
+                    diagnostic_contract,diagnostic_observation_digest:None,diagnosis_digest:None,
                     state:"allocated".into(),batch_digest:None,review_digest:None};
                 let receipt=authority.envelope("sealed-allocation",&serde_json::to_value(&allocation)?)?;
                 state.allocations.insert(id,allocation);authority.store(&mut state,parent,budget)?;
@@ -364,8 +382,9 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 let id=operative::field(q,"allocation")?;
                 let mut allocation=state.allocations.get(id).cloned().ok_or("E_EVALUATION: allocation missing")?;
                 let contract=allocation.competence.as_ref().ok_or("E_EVALUATION: frozen competence contract required")?;
-                let body=json!({"allocation":id,"contractDigest":contract.digest()?,"candidate":allocation.candidate,
+                let mut body=json!({"allocation":id,"contractDigest":contract.digest()?,"candidate":allocation.candidate,
                     "baseline":allocation.baseline,"policyDigest":allocation.policy_digest,"partitionDigest":allocation.partition_digest});
+                if let Some(scope)=&allocation.diagnostic_contract{body["diagnosticContractDigest"]=json!(scope.digest()?);}
                 let exposure=operative::digest("competence-exposure",&body)?;
                 if allocation.exposure_digest.as_ref().is_some_and(|old|old!=&exposure){return Err("E_CONFLICT: observation identity changed".into());}
                 if allocation.exposure_digest.is_none(){
@@ -383,6 +402,11 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 let digest=allocation.competence_profile.as_ref().ok_or("E_PENDING: independently qualified competence profile unavailable")?;
                 Ok(json!({"profile":authority.retained_envelope(digest,"competence-profile",budget)?,"profileDigest":digest}))
             }
+            "diagnosis"=>{
+                let allocation=state.allocations.get(operative::field(q,"allocation")?).ok_or("E_EVALUATION: allocation missing")?;
+                let digest=allocation.diagnosis_digest.as_ref().ok_or("E_PENDING: this allocation has no independently derived diagnosis")?;
+                Ok(json!({"diagnosis":authority.retained_envelope(digest,"learning-diagnosis",budget)?,"diagnosisDigest":digest,"published":false}))
+            }
             "evaluate"=>{
                 let batch:EvaluationBatch=serde_json::from_value(q["batch"].clone())?;
                 let mut allocation=state.allocations.get(&batch.allocation).cloned().ok_or("E_EVALUATION: unknown sealed allocation")?;
@@ -394,14 +418,26 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 }
                 let mut body=serde_json::to_value(&batch)?;body.as_object_mut().ok_or("E_TYPE: evaluation batch")?.remove("signature");
                 verify_statement(&authority.trust,&authority.namespace,"evaluation-batch",&body,&batch.signature)?;
+                let mut actual_observation=None;
                 let observation=if let Some(contract)=&allocation.competence{
                     if allocation.exposure_digest.is_none(){return Err("E_PERMISSION: retire sealed families with beginObservation before evaluating completed outputs".into());}
                     let value=&q["competenceObservation"];
                     verify_statement(&authority.trust,&authority.namespace,"competence-observation",value,&q["competenceObservationProof"])?;
                     let observed:crate::native_competence::Observation=serde_json::from_value(value.clone())?;
-                    Some(crate::native_competence::observe(contract,&observed,&allocation.policy,&batch,&allocation.evidence_ids,
-                        &allocation.independent_groups,&allocation.evidence_groups,budget)?)
+                    let checked=crate::native_competence::observe(contract,&observed,&allocation.policy,&batch,&allocation.evidence_ids,
+                        &allocation.independent_groups,&allocation.evidence_groups,budget)?;
+                    actual_observation=Some(observed);Some(checked)
                 }else{None};
+                let diagnostic_observed=if allocation.diagnostic_contract.is_some(){
+                    if let Some(value)=q.get("diagnosticObservation"){
+                        budget.charge(6_400_000,0)?;
+                        verify_statement(&authority.trust,&authority.namespace,"learning-diagnostic-observation",value,&q["diagnosticObservationProof"])?;
+                        Some(serde_json::from_value::<diagnosis::arms::Observed>(value.clone())?)
+                    }else{None}
+                }else{
+                    if q.get("diagnosticObservation").is_some(){return Err("E_PERMISSION: diagnostic arms were not frozen before protected exposure".into());}
+                    None
+                };
                 for observation in &batch.observations{
                     budget.charge(1,0)?;
                     if !allocation.independent_groups.contains(&observation.independent_group)||
@@ -411,11 +447,25 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 }
                 let batch_digest=operative::digest("evaluation-batch",&body)?;
                 let observation_digest=if observation.is_some(){Some(operative::digest("competence-observation",&q["competenceObservation"])?)}else{None};
+                // Explicit absence is committed too. Missing arms cannot be
+                // adaptively filled after a retired comparison was inspected.
+                let diagnostic_observation_digest=if allocation.diagnostic_contract.is_some(){
+                    Some(operative::digest("learning-diagnostic-observation",&q["diagnosticObservation"])?)
+                }else{None};
                 if allocation.batch_digest.as_ref().is_some_and(|digest|digest!=&batch_digest){return Err("E_EVALUATION: consumed allocation cannot accept another adaptive trial".into());}
                 if allocation.observation_digest.as_ref().is_some_and(|digest|Some(digest)!=observation_digest.as_ref()){
                     return Err("E_EVALUATION: consumed dependency combinations cannot be replaced by an adaptive observation".into());
                 }
-                if let Some(review)=&allocation.review_digest{return Ok(json!({"review":authority.retained_envelope(review,"independent-review",budget)?,"reviewDigest":review,"published":false}));}
+                if allocation.diagnostic_observation_digest.as_ref().is_some_and(|digest|Some(digest)!=diagnostic_observation_digest.as_ref()){
+                    return Err("E_EVALUATION: consumed diagnostic arms cannot be replaced or completed adaptively".into());
+                }
+                if let Some(review)=&allocation.review_digest{
+                    let mut result=json!({"review":authority.retained_envelope(review,"independent-review",budget)?,"reviewDigest":review,"published":false});
+                    if let Some(digest)=&allocation.diagnosis_digest{
+                        result["diagnosis"]=authority.retained_envelope(digest,"learning-diagnosis",budget)?;result["diagnosisDigest"]=json!(digest);
+                    }
+                    return Ok(result);
+                }
                 if allocation.initial_comparison.is_some(){
                     // A fresh signature must not attest replacements made
                     // after the last paired case. Reopen both at the pins.
@@ -430,11 +480,14 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                     if allocation.state=="allocated"{state.sealed.retire(&allocation.id)?;}
                     allocation.state="consumed".into();allocation.batch_digest=Some(batch_digest.clone());
                     allocation.observation_digest=observation_digest;
+                    allocation.diagnostic_observation_digest=diagnostic_observation_digest;
                     authority.record("private-evaluation-batch",&serde_json::to_value(&batch)?,budget)?;
+                    if let Some(observed)=&diagnostic_observed{authority.record("private-diagnostic-observation",&serde_json::to_value(observed)?,budget)?;}
                     state.allocations.insert(allocation.id.clone(),allocation.clone());Some(authority.store(&mut state,parent,budget)?)
                 }else{parent};
                 if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: evaluation allocation retired; exact batch can resume".into());}
-                let mut decision=evolution::admit_bounded(&allocation.policy,&batch,allocation.weight,&allocation.scope,budget,|_|Ok(()))?;
+                let main_weight=allocation.weight*(1.0-allocation.diagnostic_contract.as_ref().map_or(0.0,|scope|scope.error_share));
+                let mut decision=evolution::admit_bounded(&allocation.policy,&batch,main_weight,&allocation.scope,budget,|_|Ok(()))?;
                 if observation.as_ref().is_some_and(|value|value["resourceSuitable"]!=true){
                     decision["status"]=json!("retain_previous_revision");decision["disposition"]=json!("resource_unsuitable");
                 }
@@ -448,6 +501,25 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                     "decision":decision,"published":false,"retiredToDevelopment":true});
                 if let Some(pair)=&allocation.initial_comparison{review["initialComparison"]=serde_json::to_value(pair)?;}
                 if let Some(observation)=&observation{review["competence"]=observation.clone();}
+                if let (Some(contract),Some(observed),Some(verified))=(&allocation.competence,&actual_observation,&observation){
+                    let mut previously_qualified=BTreeSet::new();
+                    if let Some(previous)=&contract.predecessor_profile{
+                        let retained=authority.retained(previous,"competence-profile",budget)?;
+                        let old:crate::native_competence::Contract=serde_json::from_value(retained["contract"].clone())?;
+                        contract.preserves_inventory(&old)?;
+                        let scope:BTreeSet<String>=serde_json::from_value(retained["scope"].clone())?;
+                        previously_qualified.extend(old.capabilities.iter().filter(|(id,capability)|
+                            scope.contains(*id)&&capability.requirement!="unmeasured").map(|(id,_)|id.clone()));
+                    }
+                    let controlled=allocation.diagnostic_contract.as_ref().map(|scope|diagnosis::arms::observe(scope,
+                        diagnostic_observed.as_ref(),contract,observed,&allocation.policy,&allocation.scope,
+                        allocation.weight,&authority.namespace,budget)).transpose()?;
+                    review["diagnosis"]=diagnosis::derive(contract,observed,&allocation.policy,&review["decision"],verified,
+                        controlled.as_ref(),&allocation.scope,&previously_qualified,allocation.initial_comparison.is_none(),budget)?;
+                    if let Some(scope)=&allocation.diagnostic_contract{
+                        review["diagnosticContractDigest"]=json!(scope.digest()?);review["releaseAlphaWeight"]=json!(main_weight);
+                    }
+                }
                 let(digest,envelope)=authority.record("independent-review",&review,budget)?;
                 if allocation.initial_comparison.is_none()&&review["decision"]["status"]=="eligible_for_authorized_atomic_promotion"{
                     if let (Some(contract),Some(observed))=(&allocation.competence,&observation){
@@ -458,14 +530,27 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                         allocation.competence_profile=Some(profile_digest);
                     }
                 }
+                let mut result=json!({"review":envelope,"reviewDigest":digest,"published":false});
+                if let Some(contract)=&allocation.competence{
+                    let body=json!({"schema":"asterion.learning-diagnosis/1","namespace":allocation.namespace,"profile":contract.profile,
+                        "contract":contract,"contractDigest":contract.digest()?,"diagnosticContract":allocation.diagnostic_contract,
+                        "releasePolicy":allocation.policy,
+                        "review":envelope,"reviewDigest":digest,"result":review["diagnosis"],"published":false});
+                    let(diagnosis_digest,diagnosis)=authority.record("learning-diagnosis",&body,budget)?;
+                    result["diagnosis"]=diagnosis;result["diagnosisDigest"]=json!(diagnosis_digest);
+                    allocation.diagnosis_digest=Some(diagnosis_digest);
+                }
                 allocation.review_digest=Some(digest.clone());allocation.state="reviewed".into();state.allocations.insert(allocation.id.clone(),allocation);
                 authority.store(&mut state,next_parent,budget)?;
-                Ok(json!({"review":envelope,"reviewDigest":digest,"published":false}))
+                Ok(result)
             }
             "review"=>{
                 let id=operative::field(q,"allocation")?;let allocation=state.allocations.get(id).ok_or("E_EVALUATION: allocation missing")?;
                 let digest=allocation.review_digest.as_ref().ok_or("E_PENDING: independent review not complete")?;
                 let mut result=json!({"review":authority.retained_envelope(digest,"independent-review",budget)?,"reviewDigest":digest,"published":false});
+                if let Some(diagnosis)=&allocation.diagnosis_digest{
+                    result["diagnosis"]=authority.retained_envelope(diagnosis,"learning-diagnosis",budget)?;result["diagnosisDigest"]=json!(diagnosis);
+                }
                 if q["probeRetiredHold"]==true{
                     // Use the actual signed allocation and a fresh trial ID.
                     // Only the locked in-memory view is challenged. This read
@@ -526,10 +611,12 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 Ok(json!({"issuer":authority.namespace,"statement":statement,"proof":envelope["proof"],"published":false,
                     "requiredNextOperation":"authorized signed head-vector transaction"}))
             }
-            "signPolicy"|"signPartition"|"signBatch"|"signCompetence"|"signCompetenceObservation"=>{
+            "signPolicy"|"signPartition"|"signBatch"|"signCompetence"|"signCompetenceObservation"|"signDiagnosticContract"|"signDiagnosticObservation"=>{
                 let(domain,mut body)=match operation{"signPolicy"=>("release-policy",q["policy"].clone()),
                     "signPartition"=>("evidence-partition",q["partition"].clone()),"signCompetence"=>("competence-contract",q["competence"].clone()),
-                    "signCompetenceObservation"=>("competence-observation",q["competenceObservation"].clone()),_=>("evaluation-batch",q["batch"].clone())};
+                    "signCompetenceObservation"=>("competence-observation",q["competenceObservation"].clone()),
+                    "signDiagnosticContract"=>("learning-diagnostic-contract",q["diagnosticContract"].clone()),
+                    "signDiagnosticObservation"=>("learning-diagnostic-observation",q["diagnosticObservation"].clone()),_=>("evaluation-batch",q["batch"].clone())};
                 if operation=="signBatch"{body.as_object_mut().ok_or("E_TYPE: evaluation batch")?.remove("signature");}
                 authority.envelope(domain,&body)
             }

@@ -401,6 +401,7 @@ def comparison_functions(plan):
 
 
 def identification_program(namespace, plan, operations):
+    from .identification_relations_native import relational_observation
     entries={name:operations[value] for name,value in plan["entries"].items()}
     if not {"context","source_decode","perception_decode","perception","evidence_context","interpret","default_taxonomy","measurements","construction_labels","construction_fields"}<=entries.keys():
         raise OwnedFault("incomplete_plan","Native E08 needs its actual image, native-evidence and decision paths")
@@ -409,6 +410,9 @@ def identification_program(namespace, plan, operations):
     temperature,offset=mask_policy["temperature"],mask_policy["offset"]
     if not 0<threshold<1 or not 0<temperature or not math.isfinite(temperature) or not math.isfinite(offset):
         raise OwnedFault("invalid_calibration","Subject support threshold has no valid acquired domain")
+    threshold_logit=temperature*math.log(threshold/(1-threshold))-offset
+    if not math.isfinite(threshold_logit):
+        raise OwnedFault("invalid_calibration","Subject support threshold has no finite signed logit boundary")
     inputs={"op":"input","path":""}
     from .identification_default import acquired_default_taxonomy
     default_taxonomy=acquired_default_taxonomy(plan["default_taxonomy"])
@@ -434,10 +438,13 @@ def identification_program(namespace, plan, operations):
         ("mask_logits",get(var("perception"),"/mask_logits")),
         ("mask_size",integer("mul",at(get(var("mask_logits"),"/shape"),const(2)),at(get(var("mask_logits"),"/shape"),const(3)))),
         ("masks",map_({"op":"range","start":const(0),"end":const(plan["instances"])},"region",map_({"op":"range","start":const(0),"end":var("mask_size")},"pixel",
-            compare("ge",at(get(var("mask_logits"),"/values"),integer("add",integer("mul",var("region"),var("mask_size")),var("pixel"))),const(temperature*math.log(threshold/(1-threshold))-offset))))),
-        ("measurement",get(native_invocation(namespace,entries["measurements"],record(pixels=var("pixels"),masks=var("masks"),
+            compare("ge",at(get(var("mask_logits"),"/values"),integer("add",integer("mul",var("region"),var("mask_size")),var("pixel"))),const(threshold_logit))))),
+        ("region_measurement",get(native_invocation(namespace,entries["measurements"],record(pixels=var("pixels"),masks=var("masks"),
             maskShape=array(at(get(var("mask_logits"),"/shape"),const(2)),at(get(var("mask_logits"),"/shape"),const(3))),
             landmarks=get(var("perception"),"/landmarks"),source=var("source"))),"/result")),
+        ("relational",relational_observation(plan,var("source"),var("pixels"),var("perception"),threshold_logit)),
+        ("measurement",merge(var("region_measurement"),record(relational=var("relational"),
+            catalog=merge(get(var("region_measurement"),"/catalog"),get(var("relational"),"/catalog"))))),
         ("interpretation",call("identify.interpret",var("encoded"),var("perception"),var("measurement"),var("taxonomy"),var("source"),var("masks"))),
         ("interpretations",map_(get(var("interpretation"),"/readings"),"reading",bind([
             ("observed",get(var("reading"),"/checked/value")),

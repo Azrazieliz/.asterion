@@ -1238,7 +1238,7 @@ impl NativeSession {
             "nativeRecoverLearning"=>self.recover_learning_state(&q,&mut b),
             "nativeStereoWindow"=>self.stereo_window(&q,&mut b,&cancel),
             "nativeProductionProbe"=>self.production_probe(&q,&mut b,cancel.clone()),
-            "nativeCompetenceReview"=>{
+            "nativeCompetenceReview"|"nativeLearningDiagnosisReview"=>{
                 if self.output_only||self.source.reader.authority()!=AuthorityState::Authorized {
                     return Err("E_PERMISSION: authenticated producer opening required".into());
                 }
@@ -1254,13 +1254,25 @@ impl NativeSession {
                 }
                 let after=file.metadata()?;
                 if bytes!=before.len()||after.len()!=before.len()||after.modified()?!=before.modified()? {return Err("E_STALE: producer changed during qualification verification".into());}
-                let key=decode_hex::<32>(operative::field(&q["certificate"]["proof"],"publicKey")?)?;
+                let diagnostic=method=="nativeLearningDiagnosisReview";
+                if diagnostic&&q["expected"]!=self.source.revision(){return Err("E_STALE: exact candidate revision required for independent diagnosis import".into());}
+                let envelope=if diagnostic{&q["diagnosis"]}else{&q["certificate"]};
+                let key=decode_hex::<32>(operative::field(&envelope["proof"],"publicKey")?)?;
                 let owner:NamespaceId=self.source.namespace().parse()?;
                 if self.trust.keys.get(&owner).is_some_and(|keys|keys.contains(&key)){
                     return Err("E_AUTHORITY: producer signing key cannot certify its own competence".into());
                 }
-                crate::native_competence::verify_certificate(&q["certificate"],self.source.namespace(),self.source.revision(),
-                    &format!("{:x}",digest.finalize()),self.competence_authorities.as_deref().unwrap_or(&self.trust),&mut b)
+                if diagnostic{
+                    let review_key=decode_hex::<32>(operative::field(&envelope["body"]["review"]["proof"],"publicKey")?)?;
+                    if self.trust.keys.get(&owner).is_some_and(|keys|keys.contains(&review_key)){
+                        return Err("E_AUTHORITY: producer signing key cannot supply its own diagnostic observation review".into());
+                    }
+                    crate::native_evolution::diagnosis::verify(envelope,self.source.namespace(),self.source.revision(),
+                        &format!("{:x}",digest.finalize()),false,self.competence_authorities.as_deref().unwrap_or(&self.trust),&mut b)
+                }else{
+                    crate::native_competence::verify_certificate(envelope,self.source.namespace(),self.source.revision(),
+                        &format!("{:x}",digest.finalize()),self.competence_authorities.as_deref().unwrap_or(&self.trust),&mut b)
+                }
             }
             "nativeCharacterEnvelope"=>self.character_envelope(&q,&mut b,cancel.clone()),
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),

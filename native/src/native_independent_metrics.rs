@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 #[path="native_independent_audio.rs"]mod audio;
 #[path="native_independent_writing.rs"]mod writing;
 #[path="native_independent_structure.rs"]mod structure;
+#[path="native_independent_recognition.rs"]mod recognition;
 
 fn number(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite independent measurement scalar".into())}
 fn positive(value:&Value)->Result<f64>{let v=number(value)?;if v<=0.{return Err("E_RANGE: positive measurement scale".into());}Ok(v)}
@@ -589,6 +590,7 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         "writing-global-consistency"=>writing::global_consistency(actual,truth,spec,b),
         "kinematic-constraints"=>structure::kinematics(side,actual,truth,spec,b),
         "musical-motif-structure"=>structure::motifs(side,actual,truth,spec,b),
+        "recognition-instance-relations"=>recognition::measure(side,actual,truth,spec,b),
         "owner-review"=>owner_review::measure(actual,truth,spec,b),
         "process-observation"=>process_observation(actual,truth,spec,b),
         _=>Err("E_UNSUPPORTED: independent measurement algorithm".into()),

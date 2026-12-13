@@ -582,6 +582,7 @@ fn summary(state:&Value)->Value{
         "developmentCases":state["developmentResults"].as_array().map(Vec::len).unwrap_or(0),
         "sealedCases":state["sealedResults"].as_array().map(Vec::len).unwrap_or(0),"developmentDecision":state["developmentDecision"],
         "independentReview":state["review"],"publication":state["publication"],"rollback":state["rollback"],"pending":state["pending"],
+        "diagnosticAction":state["diagnosticAction"],
         "sealedDetailsExposed":false,"competencePromoted":published,"initialMatchedExperiment":state["initialExperiment"].is_object(),
         "promotionProhibited":state["initialExperiment"].is_object(),"matchedExperimentCompleted":state["phase"]=="experiment-complete"})
 }
@@ -764,7 +765,7 @@ impl NativeSession{
         }
         Ok(path)
     }
-    fn cycle_plan(&self,configuration:&Value,b:&mut Budget<'_>)->Result<(Value,String)>{
+    fn cycle_plan(&self,configuration:&Value,b:&mut Budget<'_>)->Result<(Value,String,Option<Value>)>{
         let evaluator=&configuration["evaluator"];
         // The scorer is sealed first. An immutable plan which includes that
         // revision and its signed policy cannot live inside its own digest.
@@ -829,7 +830,24 @@ impl NativeSession{
         for key in ["descriptionWeight","workWeight","lossWeight","minimumGain","minimumLossGain"]{
             if finite(&plan["development"][key])?<0.0{return Err("E_EVALUATION: negative frozen development criterion".into());}
         }
-        Ok((plan,digest))
+        let diagnostic_action=if let Some(selection)=plan.get("diagnosisSelection"){
+            if learned_projector::requires_d18(&plan)||plan.get("workedD17").is_some(){
+                return Err("E_SCOPE: numerical diagnostic refinement cannot select a structural induction benchmark plan".into());
+            }
+            let diagnosis=&selection["diagnosis"];
+            let owner:NamespaceId=self.source.namespace().parse()?;
+            for envelope in [diagnosis,&diagnosis["body"]["review"]]{
+                let key=decode_hex::<32>(operative::field(&envelope["proof"],"publicKey")?)?;
+                if self.trust.keys.get(&owner).is_some_and(|keys|keys.contains(&key)){
+                    return Err("E_AUTHORITY: producer key cannot admit its own diagnostic retry".into());
+                }
+            }
+            let sha=crate::native_evolution::diagnosis::file_sha256(&self.path,b)?;
+            let verified=crate::native_evolution::diagnosis::verify(diagnosis,self.source.namespace(),self.source.revision(),&sha,true,
+                self.competence_authorities.as_deref().unwrap_or(&self.trust),b)?;
+            Some(crate::native_evolution::diagnosis::admit_cycle(&plan,&verified,b)?)
+        }else{None};
+        Ok((plan,digest,diagnostic_action))
     }
     fn cycle_authority(&self,configuration:&Value,plan:&Value,state:&Value,operation:&str,b:&mut Budget<'_>,extra:Value)->Result<Value>{
         let mut request=configuration["evaluationAuthority"].clone();
@@ -898,7 +916,10 @@ impl NativeSession{
         if operation=="inspect"{let state=current.ok_or("E_UNAVAILABLE: actual learning cycle")?;return summary_bounded(&work,&state,b);}
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: owner learning signature")?.clone();
         let mut state=if matches!(operation,"start"|"startExperiment"){
-            let(plan,plan_digest)=self.cycle_plan(&configuration,b)?;
+            let(plan,plan_digest,diagnostic_action)=self.cycle_plan(&configuration,b)?;
+            if diagnostic_action.is_some()&&operation=="startExperiment"{
+                return Err("E_SCOPE: a baseline-bound diagnostic retry cannot substitute an initial benchmark baseline".into());
+            }
             let episodes=q["episodes"].as_array().filter(|v|!v.is_empty()&&v.len()<=64).ok_or("E_LIMIT: exact bounded episode input set")?;
             let experiment=if operation=="startExperiment"{Some(initial_experiment_policy(&configuration,&plan,episodes)?)}else{None};
             let mut request=json!({"owner":self.source.namespace(),"baseline":self.source.revision(),"episodes":episodes,"plan":plan_digest});
@@ -938,6 +959,7 @@ impl NativeSession{
                 "acquisitionRollbackGenerations":configuration["acquisitionRollbackGenerations"]});
             if let Some(policy)=experiment{initial["initialExperiment"]=policy;}
             if let Some(first)=first{initial["initialComparisonBaseline"]=first;}
+            if let Some(action)=diagnostic_action{initial["diagnosticAction"]=action;}
             initial
         }else{current.ok_or("E_UNAVAILABLE: actual learning cycle")?};
         let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: retained native learning cycle state")?;
@@ -981,17 +1003,21 @@ impl NativeSession{
             // Reject a revoked or substituted baseline grant before another
             // induction/acquisition step, not just at the next paired case.
             self.cycle_comparison_baseline_path(&configuration,&state)?;
-            let(plan,pin)=self.cycle_plan(&configuration,b)?;if pin!=state["planDigest"]||plan!=state["plan"]{return Err("E_REBASE_REQUIRED: frozen independent plan changed".into());}
-            self.advance_learning(&work,&configuration,&plan,&mut state,b,cancel)?;
+            let(plan,pin,diagnostic_action)=self.cycle_plan(&configuration,b)?;if pin!=state["planDigest"]||plan!=state["plan"]{return Err("E_REBASE_REQUIRED: frozen independent plan changed".into());}
+            if &state["diagnosticAction"]!=diagnostic_action.as_ref().unwrap_or(&Value::Null){
+                return Err("E_INTEGRITY: retained cycle changed its independently admitted action".into());
+            }
+            self.advance_learning(&work,&configuration,&plan,&mut state,diagnostic_action.as_ref(),b,cancel)?;
         }
         work.save(&mut state,&key,&configuration,b)?;
         summary_bounded(&work,&state,b)
     }
-    fn advance_learning(&mut self,work:&Work,configuration:&Value,plan:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()> {
+    fn advance_learning(&mut self,work:&Work,configuration:&Value,plan:&Value,state:&mut Value,diagnostic_action:Option<&Value>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()> {
         state["pending"]=Value::Null;
         match operative::field(state,"phase")?{
             "induction"=>{
                 if let Some(proposal)=learned_projector::propose_d18(self,plan,b)?{
+                    if diagnostic_action.is_some(){return Err("E_SCOPE: parameter-refinement diagnosis cannot substitute a structural projector".into());}
                     // D18 replaces one already operative file-owned helper;
                     // acquisition cannot stand in for the original signed law.
                     state["proposal"]=proposal;
@@ -1007,6 +1033,9 @@ impl NativeSession{
                 drop(reservation);drop(retained);
                 worked_d17::verify_induction(plan,&proposed["proposal"]["result"],b)?;
                 state["proposal"]=proposed["proposal"].clone();
+                if diagnostic_action.is_some()&&state["proposal"]["result"]["nativeCandidate"].is_object(){
+                    return Err("E_SCOPE: parameter-refinement diagnosis cannot materialize an unrestricted provider candidate".into());
+                }
                 state["routes"]=json!({"selected":provider["route"],"sourceEpisodes":state["episodes"],"outcome":"candidate-only"});
                 if state["proposal"]["result"]["nativeCandidate"].is_object(){state["phase"]=json!("materialization");}
                 else if provider["route"]=="variable-discovery"{
@@ -1024,6 +1053,7 @@ impl NativeSession{
                 if configuration["acquisitionAuthorized"]!=true{state["pending"]=json!("Future acquisition requires its separately granted execution authority.");return Ok(())}
                 let public=json!({"proposal":state["proposal"],"owner":state["owner"],"baseline":state["baseline"],"episodes":state["episodes"]});
                 let inputs=bind(&acquisition["inputs"],&public,b,0)?;
+                if let Some(action)=diagnostic_action{crate::native_evolution::diagnosis::admit_recipe(plan,&inputs,action,b)?;}
                 initial_experiment_steps(state,&inputs)?;
                 drop(public);
                 let history=if configuration.get("acquisitionRollbackGenerations").is_some(){

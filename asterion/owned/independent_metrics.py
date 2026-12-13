@@ -17,7 +17,7 @@ from .resolver_native import const, record
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
     "waveform", "spectral-window", "acoustic-decay", "acoustic-arrivals", "voice-periodicity", "voice-recognition-edits",
     "stem-additivity", "assertions", "owner-review", "selective-text-edits", "writing-commitments", "writing-global-consistency", "process-observation",
-    "d25-intervention-lattice", "kinematic-constraints", "musical-motif-structure"})
+    "d25-intervention-lattice", "kinematic-constraints", "musical-motif-structure", "recognition-instance-relations"})
 
 
 def fail(message, **details):
@@ -75,6 +75,30 @@ def validate(specification):
     else:
         positive(spec, "lossNormalization")
     measure = spec["measure"]
+    if measure == "recognition-instance-relations":
+        policy = spec.get("scorePolicy")
+        if policy == "acquired-mask-calibration":
+            from .identification import require_calibration
+            calibration = require_calibration(spec.get("maskCalibration"), "independent-mask-observation")
+            for name in ("temperature", "offset", "probability_threshold"):
+                value = calibration.get(name)
+                if type(value) not in (int, float) or not math.isfinite(value):
+                    fail("Recognition observation needs the exact finite acquired score calibration", field=name)
+            if calibration["temperature"] <= 0 or not 0 < calibration["probability_threshold"] < 1:
+                fail("Recognition score calibration has an invalid domain")
+        elif policy != "unvalidated-logit-sigmoid" or "maskCalibration" not in spec or spec["maskCalibration"] is not None:
+            fail("Recognition requires an explicit acquired calibration or an explicitly unvalidated raw-score policy")
+        if (spec.get("quantity") not in {"instance-brier", "instance-and-pair-geometry"}
+                or spec.get("correspondence") != "complete-minimum-upper-brier-dummy-assignment"):
+            fail("Recognition requires its frozen full-instance assignment and explicit measured dimensions")
+        for name in ("actual", "sourceSha256Pointer"):
+            path = spec.get(name)
+            pointer(path)
+            if (not path or not path.startswith(("/conventional/", "/native_state/steps/", "/independentVisual/"))
+                    or path.startswith("/native_state/steps/") and (len(path.split("/")) < 6 or path.split("/")[4] != "result")):
+                fail("Recognition observations must select actual retained output and its original source", field=name)
+        if not spec["sourceSha256Pointer"].endswith("/pixels/sourceSha256"):
+            fail("Recognition masks must bind to the actual retained original image digest")
     if measure == "d25-intervention-lattice":
         actual = spec["actual"].split("/")
         if (spec["kind"] != "exact" or spec["maximumLoss"] != 0 or maximum < 8 or checks < 39

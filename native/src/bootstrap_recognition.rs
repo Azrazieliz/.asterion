@@ -143,6 +143,28 @@ fn production(
     refs["typedShape"] = json!([1, c + n, w]);
     refs["maskShape"] = json!([1, 1, 1, m]);
     symbolically_bind(&mut program, &refs)?;
+    // Keep the acquired sixteen field coordinates, labels, adjacency and
+    // every learned invocation unchanged. Genesis has no acquired relation
+    // calibration/feature contract. Retain independent geometric evidence
+    // alongside its actual mask output; never relabel it learned conditioning.
+    let variable=|name:&str|json!({"op":"var","name":name});
+    let selected=|name:&str,path:&str|json!({"op":"get","value":variable(name),"path":path});
+    let source_pin=json!({"op":"record","fields":{
+        "namespace":selected("info","/namespace"),"revision":selected("info","/revision"),"object":selected("source","/object")}});
+    let bindings=program.pointer_mut("/body/value/bindings").and_then(Value::as_array_mut)
+        .ok_or("E_MODEL: actual recognition production bindings")?;
+    let maximum_pixels=bindings.iter().find(|row|row["name"]=="projected")
+        .and_then(|row|row.pointer("/value/value/body/request/args/1/fields/maximumPixels")).cloned()
+        .ok_or("E_MODEL: actual recognition source pixel grant")?;
+    let position=bindings.iter().position(|row|row["name"]=="perception").ok_or("E_MODEL: actual recognition perception binding")?;
+    bindings.insert(position+1,json!({"name":"relational","value":{"op":"image.recognition-relations","request":{"op":"record","fields":{
+        "schema":{"op":"const","value":"asterion.recognition-relational-observation/1"},
+        "source":source_pin,"sourceSha256":selected("projected","/sourceSha256"),
+        "sourceExtent":{"op":"array","items":[selected("projected","/native/height"),selected("projected","/native/width")]},
+        "logits":selected("perception","/mask_logits"),"calibration":{"op":"const","value":null},
+        "scorePolicy":{"op":"const","value":"unvalidated-logit-sigmoid"},"thresholdLogit":{"op":"const","value":0.0},
+        "maximumPixels":maximum_pixels,"maximumRegions":{"op":"const","value":q}
+    }}}}));
     let op = "produce/identification";
     let mut boundary = contract(
         "e08",
@@ -170,6 +192,13 @@ fn production(
     fields["appearanceComparison"]=json!({"op":"appearance.compare",
         "tensor":{"op":"get","value":{"op":"var","name":"projected"},"path":"/pixels"},
         "models":{"op":"get","value":{"op":"input","path":""},"path":"/visualKnowledge","default":{"op":"const","value":[]}}});
+    fields["pixels"]=json!({"op":"record","fields":{
+        "shape":{"op":"array","items":[{"op":"const","value":1},{"op":"const","value":4},selected("projected","/native/height"),selected("projected","/native/width")]},
+        "source":source_pin,"sourceSha256":selected("projected","/sourceSha256"),
+        "sourceRasterRetained":{"op":"const","value":false},"originalResourcePreserved":{"op":"const","value":true}}});
+    fields["measurements"]=json!({"op":"record","fields":{"relational":variable("relational")}});
+    fields["calibrations"]=json!({"op":"const","value":{"mask_calibration":null}});
+    fields["relationalConditioning"]=json!({"op":"const","value":"unavailable-until-compatible-acquired-feature-contract"});
     let id = em.mechanism(op, program, "native.program", boundary, true, b)?;
     em.records["mechanisms"][&id]["payload"]["mode"] = json!("creative");
     let roots = em.exports[op]["closureRoots"]

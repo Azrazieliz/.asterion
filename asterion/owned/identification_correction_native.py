@@ -48,13 +48,30 @@ def correction_functions(namespace,plan,entries):
         ("subject",require(compare("eq",length(var("matching")),const(1)),at(var("matching"),const(0)),"actual-scene-port-subject")),
     ],require(compare("in",get(var("port"),"/node"),keys(get(var("subject"),"/nodes"))),
         merge(var("port"),record(subject=get(var("subject"),"/identity"))),"actual-scene-port-node")))
-    f["identify.scene-edge"]=function(["edge","subjects","catalog"],bind([
+    pair_support=and_(
+        compare("eq",length(get(var("measured"),"/regions")),const(2)),
+        compare("eq",length({"op":"unique","value":get(var("measured"),"/regions")}),const(2)),
+        all_(get(var("measured"),"/regions"),"region",compare("in",var("region"),var("regions"))))
+    measured_support=bind([("measured",at(var("quantities"),var("key")))],and_(
+        compare("eq",get(var("measured"),"/source"),var("source")),
+        branch(compare("eq",get(var("measured"),"/region"),const(None)),pair_support,
+            compare("in",get(var("measured"),"/region"),var("regions")))))
+    f["identify.scene-edge"]=function(["edge","subjects","catalog","relational","source"],bind([
         ("ports",map_(get(var("edge"),"/ports"),"port",call("identify.scene-port",var("port"),var("subjects")))),
+        ("regions",{"op":"unique","value":map_(var("ports"),"port",get(var("port"),"/subject_region"))}),
         ("quantities",call("quantities",get(var("edge"),"/quantities"),var("catalog"),const(None))),
         ("valid",require(and_(compare("eq",length(var("ports")),length({"op":"unique","value":map_(var("ports"),"port",get(var("port"),"/role"))})),
-            all_(keys(var("quantities")),"key",compare("in",get(at(var("quantities"),var("key")),"/region"),map_(var("ports"),"port",get(var("port"),"/subject_region"))))),const(True),"scene-relation-actual-source-support")),
-    ],merge(var("edge"),record(ports=var("ports"),quantities=var("quantities"),canonicalWrite=const(False)))))
-    f["identify.check"]=function(["reading","source","masks","taxonomy","catalog","knownness"],bind([
+            all_(keys(var("quantities")),"key",measured_support)),const(True),"scene-relation-actual-source-and-port-support")),
+        ("pair_evidence",map_(filter_(get(var("relational"),"/pairs"),"pair",
+            all_(get(var("pair"),"/regions"),"region",compare("in",var("region"),var("regions")))),"pair",
+            record(ordinal=get(var("pair"),"/ordinal"),regions=get(var("pair"),"/regions"),state=get(var("pair"),"/state")))),
+    ],merge(var("edge"),record(ports=var("ports"),quantities=var("quantities"),
+        imagePlaneEvidence=record(inputDigest=get(var("relational"),"/inputDigest"),pairs=var("pair_evidence"),
+            semanticRelationProven=const(False),hiddenDepthObserved=const(False)),canonicalWrite=const(False)))))
+    f["identify.check"]=function(["reading","source","masks","taxonomy","catalog","knownness","relational"],bind([
+        ("relational_source",require(and_(compare("eq",get(var("relational"),"/source"),var("source")),
+            compare("eq",get(var("relational"),"/scorePolicy"),const("acquired-mask-calibration")),
+            compare("eq",get(var("relational"),"/calibration"),const(plan["mask_calibration"]))),const(True),"same-source-and-acquired-relational-score-policy")),
         ("subjects",map_(get(var("reading"),"/subjects"),"subject",bind([
             ("graph",call("subject_graph",var("subject"),var("source"),var("masks"),var("taxonomy"),var("catalog"))),
         ],merge(var("graph"),record(knownness=call("identify.knownness",at(get(var("knownness"),"/values"),get(var("subject"),"/region")),at(var("masks"),get(var("subject"),"/region")))))))),
@@ -63,18 +80,20 @@ def correction_functions(namespace,plan,entries):
             require(compare("eq",get(at(get(var("taxonomy"),"/families"),get(var("attribute"),"/family")),"/scope"),const("image")),
                 call("observation",var("attribute"),const(None),var("source"),const(None),var("taxonomy")),"actual-image-family-scope"))),
         ("unique_image",require(compare("eq",length(keys(var("image_observations"))),length(get(var("reading"),"/image_attributes"))),const(True),"unique-image-level-observations")),
-        ("scene_relations",map_(get(var("reading"),"/scene_relations"),"edge",call("identify.scene-edge",var("edge"),var("subjects"),var("catalog")))),
+        ("scene_relations",map_(get(var("reading"),"/scene_relations"),"edge",call("identify.scene-edge",var("edge"),var("subjects"),var("catalog"),var("relational"),var("source")))),
         ("unique_relations",require(compare("eq",length(var("scene_relations")),length({"op":"unique","value":map_(var("scene_relations"),"edge",get(var("edge"),"/id"))})),const(True),"unique-actual-scene-relations")),
     ],record(subjects=var("subjects"),imageObservations=var("image_observations"),sceneRelations=var("scene_relations"),canonicalWrite=const(False))))
     f["identify.interpret-step"]=function(["state","encoded","perception","measurement","taxonomy","source","masks"],branch(get(var("state"),"/finished"),var("state"),bind([
-        ("field_context",call("construction.context",record(measurements=get(var("measurement"),"/summary"),taxonomy=var("taxonomy"),counterexamples=get(var("state"),"/counterexamples")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))),
+        ("field_context",call("construction.context",record(measurements=get(var("measurement"),"/summary"),
+            imagePlaneRelations=get(var("measurement"),"/relational/context"),
+            taxonomy=var("taxonomy"),counterexamples=get(var("state"),"/counterexamples")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))),
         ("evidence_context",get(native_invocation(namespace,entries["evidence_context"],record(features=get(var("perception"),"/features"),native=get(var("field_context"),"/context"))),"/result/outputs/context")),
         ("evidence_mask",record(shape=const([1,1,1,plan["context_capacity"]+plan["construction_profile"]["nodes"]+plan["instances"]]),
             values=concat(get(var("field_context"),"/mask/values"),const([1]*plan["instances"])))),
         ("decoded",get(native_invocation(namespace,entries["interpret"],record(context_tensor=var("evidence_context"),context_mask=var("evidence_mask"),
             value_schema=call("observation_schema",var("taxonomy"),get(var("measurement"),"/catalog")))),"/result")),
         ("attempts",map_(get(var("decoded"),"/values"),"proposal",record(proposal=var("proposal"),checked={"op":"attempt","value":call("identify.check",
-            get(var("proposal"),"/value"),var("source"),var("masks"),var("taxonomy"),get(var("measurement"),"/catalog"),get(var("perception"),"/knownness"))}))),
+            get(var("proposal"),"/value"),var("source"),var("masks"),var("taxonomy"),get(var("measurement"),"/catalog"),get(var("perception"),"/knownness"),get(var("measurement"),"/relational"))}))),
         ("readings",filter_(var("attempts"),"attempt",get(var("attempt"),"/checked/accepted"))),
         ("errors",map_(filter_(var("attempts"),"attempt",{"op":"not","value":get(var("attempt"),"/checked/accepted")}),"attempt",
             record(proposal=get(var("attempt"),"/proposal/value"),error=get(var("attempt"),"/checked/error")))),

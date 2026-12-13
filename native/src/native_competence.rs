@@ -12,6 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Component {
     pub before: Option<String>, pub after: Option<String>,
     pub uses: BTreeSet<String>, pub independently_routable: bool,
+    /// Optional exact native trainable identities. Absence preserves older
+    /// contracts but cannot authorize a diagnosis-driven numerical recipe.
+    #[serde(default,skip_serializing_if="BTreeSet::is_empty")]
+    pub parameters: BTreeSet<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all="camelCase")]
@@ -61,6 +65,7 @@ impl Contract {
             b.charge(1,0)?;label(id)?;
             if component.before.is_none()&&component.after.is_none(){return Err("E_TYPE: component absent from both revisions".into());}
             for value in [&component.before,&component.after].into_iter().flatten(){pin(value)?;}
+            for parameter in &component.parameters{label(parameter)?;b.charge(1,0)?;}
             if component.uses.iter().any(|id|!self.components.contains_key(id)){return Err("E_DEPENDENCY: incomplete component closure".into());}
             if component.before!=component.after {affected.insert(id.clone());}
         }
