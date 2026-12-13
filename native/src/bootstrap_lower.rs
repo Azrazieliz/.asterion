@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 mod animation;
 #[path = "bootstrap_creator.rs"]
 mod creator;
+#[path = "bootstrap_visual_study.rs"]
+mod visual_study;
 #[path = "bootstrap_finish.rs"]
 mod finish;
 #[path = "bootstrap_geometry.rs"]

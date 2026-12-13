@@ -1204,6 +1204,7 @@ impl NativeSession {
             "nativeText"=>self.native_text(&q,&mut b,cancel.clone()),
             "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
             "nativeAcquisition"=>self.corpus_acquisition(&q,&mut b,cancel.clone()),
+            "nativeVisualStudy"=>self.visual_study(&q,&mut b,cancel.clone()),
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
             "nativeOriginalCharacter"=>self.original_character(&q,&mut b,cancel.clone()),
             "nativeCollection"=>self.collection(&q,&mut b,cancel.clone()),

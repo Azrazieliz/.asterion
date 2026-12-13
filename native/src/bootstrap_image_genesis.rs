@@ -248,12 +248,22 @@ fn production(
         } else {
             dependencies.push("flow");
         }
-        let c = contract(
+        // Preserve the original invocation ABI. Missing Knowledge is an
+        // identity transform and editing still applies its mask *after* transfer.
+        let bindings=p["body"]["value"]["bindings"].as_array_mut().ok_or("E_MODEL: image controller")?;
+        let raw=bindings.iter_mut().find(|r|r["name"]=="raw").ok_or("E_MODEL: decoded image")?;
+        let decoded=raw["value"].take();
+        raw["value"]=json!({"op":"image.transfer","tensor":decoded,
+            "models":{"op":"get","value":{"op":"input","path":""},"path":"/visualKnowledge","default":{"op":"const","value":[]}}});
+        let rules=raw["value"]["models"].clone();
+        p["body"]["value"]["body"]["body"]["fields"]["objects"]["items"][1]["fields"]["payload"]["fields"]["visualKnowledge"]=rules;
+        let mut c = contract(
             domain,
             operation,
             &inputs,
             &["artifacts", "objects", "outputs", "construction", "state"],
         );
+        c["inputs"]["visualKnowledge"]=contract(domain,operation,&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone();
         let id = em.mechanism(operation, p, "native.program", c, true, b)?;
         em.records["mechanisms"][&id]["payload"]["mode"] = json!("creative");
         let roots = em.exports[operation]["closureRoots"]
@@ -270,7 +280,7 @@ fn production(
         "title":title,"actions":{"produce":{"operation":"produce/image","mode":"creative"}},
         "actionLabels":{"produce":"Create image"},"inputSlots":[],
         "parameterControls":[{"id":"instruction","type":"text","label":"Visual brief"}],
-        "nativeStateRetained":true,"contextCapacity":count,"height":h,"width":w,
+        "visualKnowledge":"asterion.visual-transfer/1","nativeStateRetained":true,"contextCapacity":count,"height":h,"width":w,
         "mechanism":em.ops["produce/image"],"gridCorrection":{"operation":"produce/image-edit",
             "source":"signed-unit-NCHW","authorizedMask":"editable","preserveAlpha":true,
             "fields":["labels","fields","adjacency","valid"],"localization":"proposal-only"}}),

@@ -22,6 +22,7 @@ pub mod native_acceleration;
 pub mod native_acceleration_android;
 pub(crate) mod native_acceleration_qualification;
 pub mod native_program;
+mod visual_transfer;
 pub(crate) mod native_independent_metrics;
 pub mod owned_inference;
 pub(crate) mod owned_backward;

@@ -33,6 +33,12 @@ public final class PackageView extends View implements AutoCloseable {
      * native worker before presentation; no output, authority or receipt may
      * be supplied by the observer in place of the real returned result. */
     public interface ProductionObserver { void completed(NativePackage source,String output) throws IOException; }
+    public interface VisualKnowledge {
+        void select(android.widget.Button summary);
+        String resolve() throws IOException;
+    }
+    private volatile VisualKnowledge visualKnowledge;
+    public void setVisualKnowledge(VisualKnowledge source){visualKnowledge=source;}
     private volatile ProductionObserver productionObserver;
     public void setProductionObserver(ProductionObserver observer){productionObserver=observer;}
 
@@ -337,11 +343,19 @@ public final class PackageView extends View implements AutoCloseable {
         if(closed)return;
         try{
             final boolean single="single".equals(descriptor.optString("execution"));
+            final VisualKnowledge studies=visualKnowledge;
+            final boolean supportsStudies=single&&studies!=null&&descriptor.has("contract")&&
+                descriptor.getJSONObject("contract").getJSONObject("inputs").has("visualKnowledge");
             final boolean protectedCorrection=descriptor.optBoolean("protectedTextCorrection");
             android.widget.LinearLayout form=new android.widget.LinearLayout(getContext());form.setOrientation(1);
             android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(form);
             EditText instruction=new EditText(getContext());instruction.setMinLines(3);instruction.setContentDescription("Production request");
             instruction.setHint(descriptor.optString("instructionPlaceholder","Describe the result you want."));form.addView(instruction);
+            if(supportsStudies){
+                android.widget.Button knowledge=new android.widget.Button(getContext());
+                knowledge.setText("Select visual Knowledge");
+                knowledge.setOnClickListener(v->studies.select(knowledge));form.addView(knowledge);
+            }
             final JSONObject fixedInputs=descriptor.optJSONObject("fixedInputs");
             final boolean fixedInstruction=fixedInputs!=null&&fixedInputs.has("instruction");
             final boolean hiddenInstruction=descriptor.optBoolean("hideInstruction")||fixedInstruction;
@@ -829,7 +843,7 @@ public final class PackageView extends View implements AutoCloseable {
                 JSONObject request=new JSONObject().put("method",single?"derivativeAction":"derivativeTask").put("operation",single?"invoke":"start").put("namespace",descriptor.getString("namespace"))
                     .put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision")).put("object",descriptor.getString("object")).put("action",descriptor.getString("action"))
                     .put("selection",descriptor.opt("selection")).put("inputs",inputs);
-                dialog.dismiss();if(single)runAction(request);else render(request.toString());
+                dialog.dismiss();if(single)runAction(request,supportsStudies?studies:null);else render(request.toString());
             }catch(Exception e){taskError(e);}});});dialog.show();
         }catch(Exception e){taskError(e);}
     }
@@ -898,12 +912,17 @@ public final class PackageView extends View implements AutoCloseable {
         JSONObject form=prepared.optJSONObject(single?"actionPrompt":"taskPrompt");
         if(form==null)throw new IOException("The actual production operation could not be refreshed.");return form;
     }
-    private void runAction(JSONObject request){
+    private void runAction(JSONObject request,VisualKnowledge studies){
         if(closed)return;
         AlertDialog progress=new AlertDialog.Builder(getContext()).setTitle("Creating native output")
             .setMessage("The selected file is carrying out its production request.").setCancelable(false)
             .setNegativeButton("Cancel",(dialog,which)->file.cancel()).create();progress.show();
         worker.execute(()->{try{
+            if(studies!=null){
+                JSONArray operators=new JSONArray(studies.resolve());
+                if(operators.length()>0)request.getJSONObject("inputs").put("visualKnowledge",operators);
+                if(closed)return;
+            }
             JSONObject output=new JSONObject(file.request(request.toString()));
             ProductionObserver observer=productionObserver;
             if(observer!=null)try{observer.completed(file,output.toString());}

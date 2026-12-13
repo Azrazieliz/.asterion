@@ -1,0 +1,327 @@
+//! Construction from whole-frame, host-observed sRGB projections. Stored
+//! SHA-256s distinguish original files from the actual studied projections.
+use super::*;
+use crate::{native_session::NativeSession,neutral::identity::Profile,operative::Snapshot,
+    visual_transfer::{Rgb,Transfer}};
+use std::sync::Arc;
+const SIDE:usize=32;
+const N:usize=SIDE*SIDE;
+struct Study {
+    raw:Vec<u8>, pixels:Vec<Rgb>, root:String,
+    feature:Vec<f64>, alignment:f64,
+}
+
+fn mean_feature(t:&Value,valid:Option<usize>,b:&mut Budget<'_>)->Result<Vec<f64>>{
+    let s=t["shape"].as_array().filter(|s|s.len()==3&&s[0]==1).ok_or("E_SHAPE: E09 sequence")?;
+    let dim=|i:usize|s[i].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: feature extent");
+    let (n,w)=(dim(1)? as usize,dim(2)? as usize);
+    let used=valid.unwrap_or(n);
+    let rows=t["values"].as_array().filter(|r|used>0&&used<=n&&r.len()==n.checked_mul(w).unwrap_or(0))
+        .ok_or("E_SHAPE: actual E09 feature coverage")?;
+    b.charge(rows.len() as u64*4,0)?;
+    let mut out=vec![0.;w];
+    for row in rows.chunks_exact(w).take(used){
+        for (sum,x) in out.iter_mut().zip(row){*sum+=x.as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: E09 feature")?/used as f64;}
+    }
+    let norm=out.iter().map(|x|x*x).sum::<f64>().sqrt();
+    if !norm.is_finite()||norm<=1e-12{return Err("E_INCONCLUSIVE: no directional E09 features".into())}
+    for x in &mut out{*x/=norm}
+    Ok(out)
+}
+fn similarity(a:&[f64],z:&[f64])->Result<f64>{
+    if a.len()!=z.len(){return Err("E_SHAPE: source and brief spaces differ".into())}
+    Ok(a.iter().zip(z).map(|(x,y)|x*y).sum::<f64>().clamp(-1.,1.))
+}
+fn project(raw:&[u8],h:usize,w:usize)->Result<Value>{
+    if h==0||w==0||SIDE%h!=0||SIDE%w!=0{return Err("E_CAPACITY: exact divisors of the observed image grid required".into())}
+    let mut values=vec![0.;4*h*w];
+    for (i,p) in raw.chunks_exact(4).enumerate(){
+        let j=(i/SIDE*h/SIDE)*w+(i%SIDE*w/SIDE);
+        for c in 0..4{values[c*w*h+j]+=(p[c] as f64/127.5-1.)/(N/(w*h)) as f64;}
+    }
+    Ok(json!({"shape":[1,4,h,w],"values":values}))
+}
+
+fn signature(pixels:&[Rgb],profile:&str,k:usize)->Vec<Rgb>{
+    if profile=="K04"{
+        let mut q=vec![[0.;3];k];
+        for c in 0..3{
+            let mut values=pixels.iter().map(|p|p[c]).collect::<Vec<_>>();
+            values.sort_by(f64::total_cmp);
+            for (i,v) in q.iter_mut().enumerate(){v[c]=values[i*(N-1)/(k-1)];}
+        }
+        q
+    }else{
+        let mut grid=vec![[0.;3];k*k];let mut avg=[0.;3];
+        for (i,rgb) in pixels.iter().enumerate(){
+            let cell=&mut grid[(i/SIDE*k/SIDE)*k+i%SIDE*k/SIDE];
+            for c in 0..3 {cell[c]+=rgb[c]/(N/(k*k)) as f64;avg[c]+=rgb[c]/N as f64;}
+        }
+        for cell in &mut grid{for c in 0..3{cell[c]=(cell[c]-avg[c]).clamp(-1.,1.);}}
+        grid
+    }
+}
+
+// Solve the ridge normal equations with a prior on the identity map.
+// Each original pair contributes equally, regardless of spatial resolution.
+fn fit_pairs(rows:&[Study],lambda:f64)->Result<Transfer>{
+    let mut a=[[0.;7];4];
+    for (i,row) in a.iter_mut().enumerate(){row[i]=lambda;if i<3{row[4+i]=lambda;}}
+    for pair in rows.chunks_exact(2){
+        for (x,y) in pair[0].pixels.iter().zip(&pair[1].pixels){
+            let v=[x[0],x[1],x[2],1.,y[0],y[1],y[2]];
+            for i in 0..4{for j in 0..7{a[i][j]+=v[i]*v[j]/N as f64;}}
+        }
+    }
+    for i in 0..4{
+        let mut p=i;
+        for r in i+1..4{if a[r][i].abs()>a[p][i].abs(){p=r}}
+        a.swap(i,p);let d=a[i][i];
+        if d.abs()<1e-10{return Err("E_INCONCLUSIVE: underdetermined colour mapping".into())}
+        for v in &mut a[i]{*v/=d}
+        let pivot=a[i];
+        for (r,row) in a.iter_mut().enumerate(){if r!=i{let gain=row[i];for j in i..7{row[j]-=gain*pivot[j];}}}
+    }
+    Ok(Transfer::Affine{rows:std::array::from_fn(|c|std::array::from_fn(|i|a[i][4+c]))})
+}
+fn distance(a:&[Rgb],z:&[Rgb])->Rgb{
+    std::array::from_fn(|c|a.iter().zip(z).map(|(x,y)|(x[c]-y[c]).abs()).sum::<f64>()/a.len() as f64)
+}
+fn fit(profile:&str,rows:&[Study],b:&mut Budget<'_>)->Result<(Transfer,Value)>{
+    let paired=profile=="K02";
+    let split=rows.len()-if paired{2}else{1};
+    let (train,check)=rows.split_at(split);
+    let mut choices=Vec::new();let mut report=Vec::new();
+    let mut weights=Vec::new();
+    for row in train{
+        let mut density=0.;
+        for other in train{density+=1.+similarity(&row.feature,&other.feature)?;}
+        // Downweight redundant sources. The acquired brief affinity is a
+        // bounded relevance prior, never a truth or an authorship decision.
+        weights.push((1.+0.25*row.alignment)/(1.+density/train.len() as f64));
+    }
+    let sum=weights.iter().sum::<f64>();
+    for w in &mut weights{*w/=sum;}
+    let mut control=None;
+    for variant in 0..3{
+        b.charge((rows.len()*N*320) as u64,0)?;
+        let (model,errors)=if paired{
+            let lambda=[0.0001,0.01,0.1][variant];
+            let model=fit_pairs(train,lambda)?;
+            let prediction=check[0].pixels.iter().map(|p|model.predict(*p,0.,0.,[0.;3]).map(|x|x.clamp(0.,1.))).collect::<Vec<_>>();
+            control=Some(distance(&check[0].pixels,&check[1].pixels));
+            (model,distance(&prediction,&check[1].pixels))
+        }else{
+            let k=if profile=="K04"{[5,17,33][variant]}else{[2,4,8][variant]};
+            let mut field=vec![[0.;3];if profile=="K04"{k}else{k*k}];
+            for (row,w) in train.iter().zip(&weights){
+                for (cell,s) in field.iter_mut().zip(signature(&row.pixels,profile,k)){
+                    for c in 0..3{cell[c]+=s[c]*w;}
+                }
+            }
+            for cell in &mut field{for v in cell{*v=(*v).clamp(-1.,1.);}}
+            let model=if profile=="K04"{Transfer::Tone{quantiles:field}}else{Transfer::Layout{side:k,residual:field}};
+            // All alternatives face the same dense comparison grid.
+            let resolution=if profile=="K04"{33}else{8};
+            let target=signature(&check[0].pixels,profile,resolution);
+            let prediction=(0..target.len()).map(|i|model.predict([0.;3],((i%8)as f64+0.5)/8.,
+                ((i/8)as f64+0.5)/8.,[i as f64/32.;3])).collect::<Vec<_>>();
+            (model,distance(&prediction,&target))
+        };
+        model.validate()?;
+        let worst=errors.iter().copied().fold(0.,f64::max);
+        report.push(json!({"variant":variant,"channelMAE":errors,"worstChannel":worst}));
+        choices.push((worst,model,errors));
+    }
+    let (index,(_,model,error))=choices.into_iter().enumerate().min_by(|a,z|a.1.0.total_cmp(&z.1.0)).ok_or("E_INCOMPLETE: no operator")?;
+    if let Some(base)=control{
+        if (0..3).any(|c|error[c]>base[c]+1./255.)||!(0..3).any(|c|error[c]+1./255. < base[c]){
+            return Err("E_INCONCLUSIVE: paired mapping did not improve unseen colours while preserving the other channels".into())
+        }
+    }else if error.iter().any(|x|*x>0.25){
+        return Err("E_CONFLICT: independent example disagrees with the visual collection".into())
+    }
+    Ok((model,json!({"alternatives":report,"selected":index,"identityChannelMAE":control,
+        "selectionRoots":check.iter().map(|r|&r.root).collect::<Vec<_>>(),
+        "fitRoots":train.iter().map(|r|&r.root).collect::<Vec<_>>(),
+        "visualWeights":if paired{None}else{Some(weights)},"independentQuality":"unevaluated"})))
+}
+fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],report:&Value,
+    mechanism:&str,b:&mut Budget<'_>)->Result<(Value,Value,BTreeSet<String>)>{
+    let mut examples=Vec::new();let mut roots=BTreeSet::new();
+    for row in rows{
+        b.charge((N*256) as u64,0)?;
+        let bytes=crate::owned_codec::png(&row.raw,SIDE,SIDE)?;
+        let chunk=em.chunk(&bytes,b)?;
+        roots.insert(nonempty(&chunk,"chunk")?.to_owned());
+        let resource=em.object(&format!("projection/{}",row.root),"native:resource",
+            json!({"chunks":[chunk],"size":bytes.len(),"mime":"image/png","sha256":hash(&bytes)}),b)?;
+        let palette=signature(&row.pixels,"K04",5);
+        let id=em.object(&format!("study/{}",row.root),"native:representation",json!({
+            "title":brief,"resource":resource,"sourceSha256":row.root,"projectionSha256":hash(&row.raw),
+            "legend":{"sampleDomain":"sRGB","quantileStep":0.25,"extent":[SIDE,SIDE]},
+            "palette":palette,"briefAffinity":row.alignment,"construction":{"method":"whole-frame-projection"}
+        }),b)?;
+        examples.push(id);
+    }
+    let identity=em.object("identity","native:representation",json!({"title":brief,"purpose":brief,
+        "examples":examples,"operator":mechanism,"qualityAccepted":false}),b)?;
+    let study=em.object("comparison","native:representation",json!({"title":"Construction comparison",
+        "comparison":report,"mechanism":mechanism}),b)?;
+    let (content,data)=match profile{
+        "K02"=>{
+            let controls=em.object("controls","native:representation",json!({"title":"Transfer strength","range":[0,1],
+                "input":"strength","preserves":["alpha","protected pixels"]}),b)?;
+            let pairs=examples.chunks_exact(2).map(|p|json!({"before":p[0],"after":p[1]})).collect::<Vec<_>>();
+            let taxonomy=em.object("taxonomy","native:representation",json!({"title":"Registered colour transformations",
+                "pairs":pairs,"space":"sRGB","mapping":"RGB to RGB","evaluation":"channelMAE"}),b)?;
+            let lab=em.object("lab","owned:production-interface",json!({"title":"Paired colour transfer",
+                "actions":{"condition":{"operation":"visual.condition"}},"inputDefaults":{"strength":1.0},
+                "parameterControls":[{"id":"strength","type":"number","minimum":0,"maximum":1,"label":"Strength"}],
+                "mechanism":mechanism,"examples":pairs}),b)?;
+            (json!({"methodology.purpose":[identity],"methodology.rules":[study],"methodology.controls":[controls],
+                "methodology.taxonomy":[taxonomy],"methodology.laboratory":[lab],"methodology.experiments":[study]}),json!({}))
+        },
+        "K03"=>{
+            let system=em.object("layout","native:representation",json!({"title":"Spatial light and colour",
+                "requirements":["normalised whole-frame coordinates"],"dependencies":examples,
+                "variation":{"strength":[0,1]},"interaction":"bilinear residual over decoded colour",
+                "verification":study,"mechanism":mechanism}),b)?;
+            let links=rows.windows(2).enumerate().map(|(i,w)|Ok(json!({"from":examples[i],"to":examples[i+1],
+                "featureCosine":similarity(&w[0].feature,&w[1].feature)?,
+                "spatialDifference":distance(&signature(&w[0].pixels,profile,4),&signature(&w[1].pixels,profile,4))})))
+                .collect::<Result<Vec<_>>>()?;
+            let relations=em.object("relations","native:representation",json!({"title":"Observed scene relationships","edges":links}),b)?;
+            let version=em.object("version","native:representation",json!({"title":brief,"version":"observed","system":system}),b)?;
+            (json!({"theme.identity":[identity],"theme.representations":examples,"theme.systems":[system],
+                "theme.relations":[relations],"theme.versions":[version],"theme.variation":[study]}),
+                json!({"theme":{"shared":{"rules":{"composition":{"id":"composition","obligation":"preferred",
+                    "mechanism":mechanism,"dependencies":[],"conditions":[]}}},"versions":{"observed":{
+                    "delta":{"refinements":{},"overrides":{},"additions":{}}}}}}))
+        },
+        "K04"=>{
+            let grammar=em.object("transfer","native:representation",json!({"title":"Channel rank transfer",
+                "mechanism":mechanism,"examples":examples,"preserves":["alpha","channel order by intensity"]}),b)?;
+            let variation=em.object("variation","native:representation",json!({"title":"Tonal variation",
+                "domain":"sRGB","comparison":study,"channelRanges":rows.iter().map(|r|signature(&r.pixels,profile,5)).collect::<Vec<_>>()}),b)?;
+            (json!({"style.identity":[identity],"style.illustrations":examples,"style.grammar":[grammar],
+                "style.studies":[study],"style.variation":[variation]}),json!({}))
+        },
+        _=>return Err("E_TYPE: visual Knowledge profile".into())
+    };
+    Ok((content,data,roots))
+}
+
+impl NativeSession{
+    pub(in crate::native_session) fn visual_study(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let manifest=&self.source.reader.manifest().manifest;
+        if manifest.profile!=Some(Profile::Executable(9))||q["expected"]!=self.source.revision()||!self.compute||self.output_only{
+            return Err("E_PERMISSION: current signed E09 required".into())
+        }
+        let profile=nonempty(q,"derivative")?;
+        if !matches!(profile,"K02"|"K03"|"K04"){return Err("E_UNSUPPORTED: visual construction scope".into())}
+        let brief=nonempty(q,"instruction")?.trim();
+        let target=nonempty(q,"target")?.parse::<NamespaceId>()?;
+        if target==manifest.namespace{return Err("E_IDENTITY: separate Knowledge authority required".into())}
+        let input=q["originals"].as_array().filter(|v|v.len()<=16&&if profile=="K02"{v.len()>=6&&v.len()%2==0}else{v.len()>=3})
+            .ok_or("E_INCOMPLETE: three distinct examples or three ordered before/after pairs required")?;
+        let head=|name:&str|->Result<&str>{
+            let mut candidates=manifest.exports.keys().filter(|s|s.starts_with("owned/")&&s.rsplit('/').next()==Some(name));
+            let selected=candidates.next().ok_or("E_UNAVAILABLE: Creator observation head")?;
+            if candidates.next().is_some(){return Err("E_AMBIGUOUS: multiple observation heads".into())}
+            Ok(selected.as_str())
+        };
+        let feature=head("image-source-features")?;
+        let context=head("context")?;
+        let profile_id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Creator profile")?.object.to_string();
+        let root=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: E09 root")?;
+        let production=nonempty(&json!({"id":root["payload"]["content"]["executable.production"][0]}),"id")?.to_owned();
+        let form=self.source.record("objects",&production,b)?.ok_or("E_INCOMPLETE: E09 production")?;
+        let size=&form["payload"]["observationWindows"]["image"]["source_extent"];
+        let dim=|i:usize|size[i].as_u64().filter(|v|*v<=SIDE as u64).ok_or("E_CAPACITY: image observation shape");
+        let (h,w)=(dim(1)? as usize,dim(2)? as usize);
+        if size[0]!=4{return Err("E_TYPE: RGBA E09 required".into())}
+        let _held=self.reserve_external(16<<20)?;
+        let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":format!("{profile}:{brief}")}}),b,cancel.clone())?;
+        let intent=mean_feature(&goal["result"]["context"],Some(goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: brief tokens")? as usize),b)?;
+        drop(goal);
+        // A paired procedure can learn the residual correction after composing
+        // earlier signed studies. Embed the actual operators so exports remain
+        // self-contained. The host resolves their source pins independently.
+        let parents=q["parents"].as_array().ok_or("E_TYPE: explicit study parents")?;
+        if parents.len()>2||(!parents.is_empty()&&profile!="K02"){return Err("E_TYPE: only paired fitting accepts prior visual rules".into())}
+        let mut dependencies=Vec::new();let mut last=0;
+        for row in parents{
+            let ns=nonempty(row,"namespace")?.parse::<NamespaceId>()?;
+            for k in ["revision","sha256","manifestChunk"]{let _:Digest=nonempty(row,k)?.parse()?;}
+            let model:Transfer=serde_json::from_value(row["model"].clone())?;
+            model.validate()?;
+            let order=match model.profile(){"K03"=>1,"K04"=>2,_=>0};
+            if ns==target||order<=last||row["profile"]!=model.profile()||row["strength"].as_f64()!=Some(1.0){
+                return Err("E_CONFLICT: incompatible visual parent or order".into())
+            }
+            last=order;
+            dependencies.push(json!({"namespace":row["namespace"],"revision":row["revision"],"manifestChunk":row["manifestChunk"],
+                "class":3,"policy":{"embeddedVisualRule":true,"sha256":row["sha256"],"profile":row["profile"]}}));
+        }
+        let mut rows=Vec::new();let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();
+        for row in input{
+            b.charge((N*128) as u64,0)?;
+            let root=nonempty(row,"sha256")?.to_string();
+            let _:Digest=root.parse()?;
+            let raw=crate::native_session::decode_hex::<{4*N}>(nonempty(row,"rgba")?)?.to_vec();
+            if !originals.insert(root.clone())||!projections.insert(hash(&raw)){
+                return Err("E_CONFLICT: repeated original or identical visual observation".into())
+            }
+            if raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: colour fitting requires opaque originals".into())}
+            let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":project(&raw,h,w)?}}),b,cancel.clone())?;
+            let embedding=mean_feature(&observed["result"]["outputs"]["context"],None,b)?;
+            let alignment=similarity(&intent,&embedding)?;
+            let pixels=if !parents.is_empty()&&rows.len()%2==0{
+                let tensor=crate::visual_transfer::apply(project(&raw,SIDE,SIDE)?,&q["parents"],b)?;
+                let values=tensor["values"].as_array().ok_or("E_TYPE: conditioned pixels")?;
+                (0..N).map(|i|std::array::from_fn(|c|(values[c*N+i].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect()
+            }else{raw.chunks_exact(4).map(|rgb|std::array::from_fn(|c|rgb[c] as f64/255.)).collect()};
+            rows.push(Study{root,raw,pixels,feature:embedding,alignment});
+        }
+        let (model,report)=fit(profile,&rows,b)?;
+        let mut bytes=Vec::new();
+        let mut sink=|block:&[u8]|->Result<()>{bytes.extend_from_slice(block);Ok(())};
+        let registry=Value::Null;
+        let mut em=new_emitter(target,&registry,1<<20,&mut sink,b)?;
+        let rule=json!({"op":"record","fields":{"model":{"op":"const","value":model},
+            "strength":{"op":"input","path":"/strength"}}});
+        let mut chain=parents.iter().map(|r|json!({"op":"const","value":r})).collect::<Vec<_>>();
+        chain.push(rule.clone());
+        for (name,inputs,out,expression) in [
+            ("visual.condition",vec!["strength"],"condition",rule.clone()),
+            ("visual.apply",vec!["strength","media"],"media",json!({"op":"image.transfer",
+                "models":{"op":"array","items":chain},"tensor":{"op":"input","path":"/media"}}))
+        ]{
+            let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+                "body":{"op":"record","fields":{(out):expression}}});
+            let contract=finish::contract("visual",name,&inputs,&[out]);
+            em.mechanism(name,program,"native.program",contract,true,b)?;
+        }
+        let mechanism=nonempty(&em.ops,"visual.apply")?.to_owned();
+        let (content,mut data,evidence)=image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?;
+        data["visualStudy"]=json!({"schema":"asterion.visual-transfer/1","instruction":brief,"creator":self.source.namespace(),
+             "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
+             "parents":parents,"evaluation":report,"accepted":false});
+        let profile_object=em.object("asterion.profile","asterion:profile",json!({"data":data,"operations":em.ops,"content":content}),b)?;
+        em.exports["asterion.profile"]=json!({"object":profile_object,"contract":finish::contract("visual","profile",&[],&[]),
+            "policy":{"scope":"private","publication":false},"closureRoots":[{"table":"objects","id":profile_object}]});
+        let mut chunks=em.chunks;
+        let mut result=json!({"derivative":profile,"namespace":target.to_string(),"records":em.records,"exports":em.exports,
+            "ownedRoots":em.roots,"evidenceRoots":evidence,"dependencies":dependencies,"comparison":report});
+        for chunk in &mut chunks{
+            let i=chunk["offset"].as_u64().ok_or("E_INTEGRITY: pack offset")? as usize;
+            let n=chunk["length"].as_u64().ok_or("E_INTEGRITY: pack length")? as usize;
+            b.charge(n as u64*4,0)?;
+            *chunk=json!({"kind":6,"bytes":bytes.get(i..i+n).ok_or("E_INTEGRITY: emitted visual pack")?,
+                "expectedDigest":chunk["expectedDigest"],"expectedSha256":chunk["expectedSha256"]});
+        }
+        result["chunks"]=Value::Array(chunks);
+        b.output(&result)?;Ok(result)
+    }
+}
