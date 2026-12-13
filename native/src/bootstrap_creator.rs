@@ -325,7 +325,7 @@ pub(super) fn compile(
     namespace: &str,
     epoch: u64,
     maximum: u64,
-    seed: &str,
+    seed: Option<&str>,
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
     b: &mut Budget<'_>,
     c: &AtomicBool,
@@ -333,10 +333,10 @@ pub(super) fn compile(
     if maximum == 0
         || target.registry["profile"] != "E09"
         || target.request["profile"] != "E09"
-        || seed.parse::<Digest>()? == Digest::default()
+        || seed.map(str::parse::<Digest>).transpose()?.is_some_and(|pin|pin==Digest::default())
         || resolver.registry["profile"] != "E07"
     {
-        return Err("E_PERMISSION: Creator requires bound K06 and a distinct E07".into());
+        return Err("E_PERMISSION: Creator requires acquired E09 and a distinct acquired E07".into());
     }
     let arch = &target.request["proposal"]["architecture"];
     let source = &arch["source"];
@@ -348,7 +348,8 @@ pub(super) fn compile(
         b,
     )?;
     let mut em = new_emitter(namespace.parse()?, target.registry, maximum, sink, b)?;
-    em.creator_seed = Some(seed.to_owned());
+    em.creator_seed = seed.map(str::to_owned);
+    em.creator_operational = seed.is_none();
     let mut templates = parse(include_bytes!("bootstrap_creator.json"), b)?;
     for key in ["sequence.encode", "profileContract"] {
         em.templates[key] = templates[key].take();

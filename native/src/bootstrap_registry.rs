@@ -805,6 +805,10 @@ fn invoke_pair(
                         c,
                     );
                 }
+                if target.registry["profile"] == "E09" {
+                    return bootstrap_lower::compile_operational_creator(
+                        target,resolver,scope_sha256,namespace,epoch,maximum,sink,b,c);
+                }
                 bootstrap_lower::compile_paired(
                     target,
                     resolver,

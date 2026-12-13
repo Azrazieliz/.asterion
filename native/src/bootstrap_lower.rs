@@ -168,11 +168,21 @@ pub(super) fn compile_creator(
         namespace,
         epoch,
         maximum,
-        seed,
+        Some(seed),
         sink,
         b,
         c,
     )
+}
+
+/// A same-host operational state is not a first-edition qualification. All
+/// actual trained E09/E07 journals and originals remain independently reopened.
+pub(super) fn compile_operational_creator(
+    target: Acquired<'_>, resolver: Acquired<'_>, scope: &str, namespace: &str,
+    epoch: u64, maximum: u64, sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>, c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    creator::compile(target,resolver,scope,namespace,epoch,maximum,None,sink,b,c)
 }
 
 const MAX_PLAN: usize = 6 << 20;
@@ -469,6 +479,7 @@ struct Emitter<'a> {
     primary: BTreeSet<String>,
     projection: u64,
     creator_seed: Option<String>,
+    creator_operational: bool,
 }
 impl Emitter<'_> {
     fn id(&self, label: &str) -> String {
@@ -956,6 +967,7 @@ fn new_emitter<'a>(
         primary: BTreeSet::new(),
         projection: 0,
         creator_seed: None,
+        creator_operational: false,
     })
 }
 

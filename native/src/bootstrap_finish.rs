@@ -197,7 +197,8 @@ pub(super) fn paired<'a>(
     let domain = nonempty(registry, "profile")?;
     let namespace = em.owner.to_string();
     if scope_sha256.parse::<Digest>()? == Digest::default()
-        || (domain == "E09") != em.creator_seed.is_some()
+        || (domain == "E09") != (em.creator_seed.is_some() || em.creator_operational)
+        || (em.creator_seed.is_some() && em.creator_operational)
         || !matches!(domain, "E01" | "E02" | "E03" | "E04" | "E05" | "E06" | "E08" | "E09")
         || resolver.registry["profile"] != "E07"
         || registry["productionSourceBound"] != true
@@ -317,6 +318,11 @@ pub(super) fn paired<'a>(
         "dependencies":[],"discovery":{"initialOwnedRegistry":pin(registry),"requestResolver":resolver_pin}});
     if let Some(seed) = em.creator_seed {
         plan["seedObservationSha256"] = json!(seed);
+    }
+    if em.creator_operational {
+        plan["discovery"]["integratedCreator"] = json!({"operationalInitialization":true,
+            "scopeSha256":scope_sha256,"independentMotionQualification":"not-evaluated",
+            "empiricalQualityAccepted":false,"canonicalAuthority":false});
     }
     plan["records"] = em.records;
     plan["exports"] = em.exports;

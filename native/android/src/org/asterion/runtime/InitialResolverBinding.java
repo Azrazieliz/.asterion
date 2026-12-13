@@ -34,6 +34,7 @@ public final class InitialResolverBinding {
     private static final String SCHEMA = "asterion.initial-native-resolver-pair/1";
     private static final String LOWERING = "asterion.initial-native-genesis-pair-lowering/1";
     private static final String CREATOR = "asterion.initial-native-genesis-creator-lowering/1";
+    private static final String OPERATIONAL_CREATOR = "asterion.integrated-creator-initialization/1";
     private static final String[] PINS = {"approvalBinding", "checkpointSha256", "job",
             "modelRevision", "profile", "requestSha256", "selectorDigest"};
     private static final String[] WRITING = {"discourse-plan", "discourse-revision",
@@ -244,6 +245,26 @@ public final class InitialResolverBinding {
                 privatePack, null, null, null);
     }
 
+    /** Same-application initialization from real acquired state. The signed
+     * purpose cannot be used for historical first-edition qualification,
+     * canonical admission or empirical acceptance. No fabricated K06 witness. */
+    public static byte[] lowerOperationalCreatorStored(
+            byte[] targetRequest, byte[] targetSignature, byte[] targetProgress,
+            byte[] targetProgressSignature, PublicKey targetHost, File targetRoot, long targetMaximum,
+            byte[] resolverRequest, byte[] resolverSignature, byte[] resolverProgress,
+            byte[] resolverProgressSignature, PublicKey resolverHost, File resolverRoot, long resolverMaximum,
+            byte[] scopeUtf8, byte[] signatureDer, PublicKey pinnedOperator, OutputStream privatePack)
+            throws IOException {
+        require(privatePack != null, "private operational state sink required");
+        require(scopeUtf8!=null&&scopeUtf8.length>0&&scopeUtf8.length<=288<<10,"bounded operational scope required");
+        try { require(OPERATIONAL_CREATOR.equals(new JSONObject(new String(scopeUtf8,StandardCharsets.UTF_8)).getString("schema")),
+            "explicit operational initialization purpose required"); }
+        catch(JSONException failure){throw new IOException("E_SCHEMA: operational Creator scope",failure);}
+        return paired(targetRequest,targetSignature,targetProgress,targetProgressSignature,targetHost,targetRoot,targetMaximum,
+            resolverRequest,resolverSignature,resolverProgress,resolverProgressSignature,resolverHost,resolverRoot,resolverMaximum,
+            scopeUtf8,signatureDer,pinnedOperator,privatePack,null,null,null);
+    }
+
     /**
      * Independently reconstruct the exact privately lowered plan. The
      * independently enrolled operator must sign both immutable documents, in
@@ -369,9 +390,12 @@ public final class InitialResolverBinding {
             }
             String raw = new String(scope, StandardCharsets.US_ASCII);
             JSONObject grant = new JSONObject(raw);
+            boolean operational=OPERATIONAL_CREATOR.equals(grant.getString("schema"));
+            require(!operational || (witness==null&&verifiedLineage==null&&privatePack!=null),
+                "operational initialization cannot issue an acceptance witness");
             JSONObject target = grant.getJSONObject("target");
             JSONObject resolver = grant.getJSONObject("resolver");
-            require(witness != null ? text(target,"profile").equals("E09") : text(target, "profile").matches("E0(?:[1-6]|8)"),
+            require(witness != null || operational ? text(target,"profile").equals("E09") : text(target, "profile").matches("E0(?:[1-6]|8)"),
                     "unsupported paired target");
             String namespace = text(grant, "namespace");
             String job = text(target, "job");
@@ -407,7 +431,7 @@ public final class InitialResolverBinding {
                     ",\"heldOutSha256\":" + held + ",\"hostSpkiPin\":\"" + host +
                     "\",\"maximumSourceBytes\":" + maximumSourceBytes + ",\"namespace\":\"" + namespace +
                     "\",\"notBeforeUtcMs\":" + from + ",\"operatorSpkiPin\":\"" + operator +
-                    "\",\"resolver\":" + selection(resolver, true) + ",\"schema\":\"" + (witness != null ? CREATOR : LOWERING) +
+                    "\",\"resolver\":" + selection(resolver, true) + ",\"schema\":\"" + (witness != null ? CREATOR : operational ? OPERATIONAL_CREATOR : LOWERING) +
                     "\",\"target\":" + selection(target, false) + "}";
             require(raw.equals(expected), "exact signed lowering scope required");
             live(from, until);

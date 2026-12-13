@@ -14,6 +14,7 @@ use std::{
 
 const SCOPE: &str = "asterion.initial-native-genesis-pair-lowering/1";
 const CREATOR_SCOPE: &str = "asterion.initial-native-genesis-creator-lowering/1";
+const OPERATIONAL_CREATOR_SCOPE: &str = "asterion.integrated-creator-initialization/1";
 
 // Java authenticates the observer with an independently enrolled key. The
 // operator's scope commits the full, unmodified gate bytes, not just a seed
@@ -130,6 +131,8 @@ fn check_time(scope: &Value, now: u64) -> Result<()> {
 }
 
 fn validate_scope(scope: &Value, host: Digest, operator: Digest, creator: bool) -> Result<()> {
+    let operational = scope["schema"] == OPERATIONAL_CREATOR_SCOPE;
+    if creator && operational {return Err("E_PERMISSION: operational initialization is not independent qualification".into());}
     let mut fields = vec![
         "authorityEpoch",
         "expiresAtUtcMs",
@@ -150,7 +153,7 @@ fn validate_scope(scope: &Value, host: Digest, operator: Digest, creator: bool) 
     exact(scope, &fields)?;
     let namespace = operative::field(scope, "namespace")?;
     let _: NamespaceId = namespace.parse()?;
-    if scope["schema"] != (if creator { CREATOR_SCOPE } else { SCOPE })
+    if scope["schema"] != (if creator { CREATOR_SCOPE } else if operational { OPERATIONAL_CREATOR_SCOPE } else { SCOPE })
         || host != pin(&scope["hostSpkiPin"])?
         || operator != pin(&scope["operatorSpkiPin"])?
         || operator == host
@@ -173,7 +176,7 @@ fn validate_scope(scope: &Value, host: Digest, operator: Digest, creator: bool) 
         let _: NamespaceId = job.parse()?;
         let valid = if name == "resolver" {
             selection["profile"] == "E07"
-        } else if creator {
+        } else if creator || operational {
             selection["profile"] == "E09"
         } else {
             matches!(
@@ -268,6 +271,9 @@ pub(super) fn lower(
     let c = AtomicBool::new(false);
     let mut b = budget(memory, &c)?;
     let scope = parse(raw, &mut b)?;
+    if scope["schema"] == OPERATIONAL_CREATOR_SCOPE && (review.is_some() || witness.is_some()) {
+        return Err("E_PERMISSION: integrated initialization cannot issue an empirical acceptance receipt".into());
+    }
     validate_scope(&scope, host, operator, witness.is_some())?;
     check_time(&scope, instant()?)?;
     let roster = scope["heldOutSha256"].as_array().map_or(0, Vec::len);
