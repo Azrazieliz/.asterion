@@ -287,6 +287,47 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
             let(_,root,_)=stored_record(&writer,&manifest,&object,memory)?;
             crate::canonical_catalog::require_mutable_native_view(&root["payload"]["data"]["taxonomy"])?;
         }
+        // A region study is a sparse extension. It may add its own three
+        // programs, but cannot replace a profile, existing asset or voice.
+        if q["characterObservation"]==true{
+            let prior=&existing.as_ref().ok_or("E_INCOMPLETE: signed Character required")?.manifest().manifest;
+            let names=["character.appearance","character.compare","character.observations"];
+            if profile!=Profile::Knowledge(1)||!prior.dependencies.is_empty()||
+                q["exports"].as_object().is_none_or(|v|v.len()!=names.len())||
+                q["records"]["objects"].as_object().is_none_or(|v|v.len()!=names.len())||
+                q["records"]["mechanisms"].as_object().is_none_or(|v|v.len()!=names.len())||
+                ["assertions","relations"].iter().any(|k|q["records"][*k].as_object().is_none_or(|v|!v.is_empty()))||
+                q["dependencies"].as_array().is_none_or(|v|!v.is_empty())||
+                q.get("nexusOriginals").is_some()||q.get("discovery").is_some(){
+                return Err("E_PERMISSION: isolated Character appearance extension".into())
+            }
+            let mut keys=BTreeSet::new();
+            for name in names{
+                let id=operative::field(&q["exports"][name],"object")?;
+                let record=&q["records"]["mechanisms"][id];
+                let program=operative::field(&record["payload"],"program")?;
+                if !keys.insert(id)||!keys.insert(program)||record["type"]!="owned:program-closure"||
+                    q["records"]["objects"][program]["type"]!="owned:native-program"{
+                    return Err("E_TYPE: separate Character observation programs required".into())
+                }
+                if let Some(old)=prior.exports.get(name){
+                    let (_,row,_)=stored_record(&writer,prior,id,memory)?;
+                    if old.object.to_string()!=id||row["payload"]["program"]!=program||
+                        row["payload"]["contract"]!=record["payload"]["contract"]||projection(&old.policy)?!=q["exports"][name]["policy"]{
+                        return Err("E_CONFLICT: Character extension binding changed".into())
+                    }
+                }else{
+                    for key in [id,program]{
+                        let key=SemanticId::from_str(key)?.key();
+                        for root in prior.semantic_roots.values(){
+                            if (MerkleMap{root:Some(*root)}).get(&writer,&key)?.is_some(){
+                                return Err("E_IDENTITY: Character study would replace prior knowledge".into())
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut canonical_records=BTreeMap::<String,Value>::new();let mut canonical_receipt=Value::Null;let mut canonical_accounting=Value::Null;
         let mut canonical_replacements=BTreeMap::<Digest,ChunkRef>::new();
         let mut canonical_profile_replacement:Option<(String,Digest)>=None;

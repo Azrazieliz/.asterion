@@ -164,6 +164,12 @@ fn production(
         .as_array_mut()
         .ok_or("E_INTERNAL: E08 prompt preconditions")?
         .truncate(4);
+    boundary["inputs"]["visualKnowledge"]=contract("e08",op,&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone();
+    let fields=program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields")
+        .filter(|f|f.is_object()).ok_or("E_MODEL: recognition construction")?;
+    fields["appearanceComparison"]=json!({"op":"appearance.compare",
+        "tensor":{"op":"get","value":{"op":"var","name":"projected"},"path":"/pixels"},
+        "models":{"op":"get","value":{"op":"input","path":""},"path":"/visualKnowledge","default":{"op":"const","value":[]}}});
     let id = em.mechanism(op, program, "native.program", boundary, true, b)?;
     em.records["mechanisms"][&id]["payload"]["mode"] = json!("creative");
     let roots = em.exports[op]["closureRoots"]

@@ -50,8 +50,20 @@ impl Transfer {
 
 pub(crate) fn apply(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}
-    let ops=models.as_array().filter(|v|v.len()<=3).ok_or("E_LIMIT: visual operator roster")?;
+    let ops=models.as_array().filter(|v|v.len()<=4).ok_or("E_LIMIT: visual operator roster")?;
     if ops.is_empty(){return Ok(tensor)}
+    if ops[0]["model"]["kind"]=="CharacterRegions"{
+        if ops[1..].iter().any(|r|r["model"]["kind"]=="CharacterRegions"){return Err("E_CONFLICT: one Character per appearance frame".into())}
+        let extent=crate::native_program::value_bytes(&tensor,b.limits.memory_bytes,0)?;
+        let roster=crate::native_program::value_bytes(models,1<<20,0)?;
+        let free=b.limits.memory_bytes.checked_sub(extent+roster*3+65536).ok_or("E_RESOURCE_EXHAUSTED: appearance constraint")?;
+        b.charge(extent.div_ceil(8)+roster,0)?;
+        return b.with_memory_cap(free,|b|{
+            let mut out=apply(tensor.clone(),&Value::Array(ops[1..].to_vec()),b)?;
+            crate::knowledge_appearance::constrain(&tensor,&mut out,&ops[0],b)?;
+            Ok(out)
+        })
+    }
     let shape=tensor["shape"].as_array().filter(|s|s.len()==4&&s[0]==1&&matches!(s[1].as_u64(),Some(3|4)))
         .ok_or("E_TYPE: NCHW RGB or RGBA required")?;
     let dim=|i:usize|shape[i].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: visual operator");

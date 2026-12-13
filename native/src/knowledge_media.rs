@@ -116,7 +116,7 @@ fn retime(values:&mut [Value],pixels:usize,t:usize,m:&Motion,gain:f64,b:&mut Bud
 }
 pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}
-    let ops=models.as_array().filter(|r|r.len()<=4).ok_or("E_TYPE: clip Knowledge")?;
+    let ops=models.as_array().filter(|r|r.len()<=5).ok_or("E_TYPE: clip Knowledge")?;
     if ops.is_empty(){return Ok(tensor)}
     let shape=tensor["shape"].as_array().filter(|s|s.len()==5&&s[0]==1&&s[1]==4).ok_or("E_TYPE: NCTHW animation")?;
     let dim=|i:usize|shape[i].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: animation dimension");

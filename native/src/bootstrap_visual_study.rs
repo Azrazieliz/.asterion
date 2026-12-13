@@ -291,7 +291,7 @@ impl NativeSession{
             return Err("E_PERMISSION: current signed E09 required".into())
         }
         let profile=nonempty(q,"derivative")?;
-        if !matches!(profile,"K02"|"K03"|"K04"|"K05"|"K06"){return Err("E_UNSUPPORTED: visual construction scope".into())}
+        if !matches!(profile,"K01"|"K02"|"K03"|"K04"|"K05"|"K06"){return Err("E_UNSUPPORTED: visual construction scope".into())}
         let brief=nonempty(q,"instruction")?.trim();
         let target=nonempty(q,"target")?.parse::<NamespaceId>()?;
         if target==manifest.namespace{return Err("E_IDENTITY: separate Knowledge authority required".into())}
@@ -375,7 +375,19 @@ impl NativeSession{
             }else{raw.chunks_exact(4).map(|rgb|std::array::from_fn(|c|rgb[c] as f64/255.)).collect()};
             rows.push(Study{root,raw,pixels,feature:embedding,alignment});
         }
-        let (mut rule,mut report)=if artist{
+        let character=profile=="K01";
+        let (mut rule,mut report)=if character{
+            let identity=nonempty(q,"identity")?;
+            if identity.len()>512||q["predecessor"]["namespace"]!=target.to_string()||q["predecessor"]["profile"]!="K01"||
+                input[0]["canonicalResourceSha256"]!=input[0]["sha256"]{
+                return Err("E_IDENTITY: require existing K01 and its signed canonical illustration".into())
+            }
+            let _:Digest=nonempty(&q["predecessor"],"revision")?.parse()?;
+            let images=rows.iter().map(|r|r.pixels.clone()).collect::<Vec<_>>();
+            let (model,mut report)=crate::knowledge_appearance::construct(identity,&images,b)?;
+            report["briefAffinity"]=json!(rows.iter().map(|r|r.alignment).collect::<Vec<_>>());
+            (json!({"op":"record","fields":{"model":{"op":"const","value":model},"strength":{"op":"input","path":"/strength"}}}),report)
+        }else if artist{
             let pairs=bands.chunks_exact(2).map(|pair|std::array::from_fn(|c|pair[1][c]-pair[0][c])).collect::<Vec<[f64;4]>>();
             let (offset,assessment)=crate::knowledge_audio::fit(&pairs)?;
             (json!({"op":"record","fields":{"model":{"op":"const","value":{"kind":"ArtistContrast","offset":offset}},
@@ -461,7 +473,8 @@ impl NativeSession{
         let mut em=new_emitter(target,&registry,1<<20,&mut sink,b)?;
         let mut chain=parents.iter().map(|r|json!({"op":"const","value":r})).collect::<Vec<_>>();
         chain.push(rule.clone());
-        let (condition,apply,operator)=if artist{("artist.condition","artist.apply","artist.transfer")}
+        let (condition,apply,operator)=if character{("character.appearance","character.compare","appearance.compare")}
+            else if artist{("artist.condition","artist.apply","artist.transfer")}
             else if profile=="K06"{("motion.condition","motion.apply","animation.transfer")}
             else{("visual.condition","visual.apply","image.transfer")};
         for (name,mut inputs,out,mut expression) in [
@@ -469,6 +482,10 @@ impl NativeSession{
             (apply,vec!["strength","media"],"media",json!({"op":operator,
                 "models":{"op":"array","items":chain},"tensor":{"op":"input","path":"/media"}}))
         ]{
+            if character&&name==apply{
+                // Comparison output is evidence, never a recognized identity.
+                expression["models"]["items"][0]["fields"]["namespace"]=json!({"op":"const","value":target.to_string()});
+            }
             if artist&&name==apply{
                 inputs.push("sampleRate");
                 expression["rate"]=json!({"op":"input","path":"/sampleRate"});
@@ -478,6 +495,21 @@ impl NativeSession{
             let contract=finish::contract("visual",name,&inputs,&[out]);
             em.mechanism(name,program,"native.program",contract,true,b)?;
         }
+        let evidence=if character{
+            let data=json!({"schema":"asterion.character-regions/1","instruction":brief,"creator":self.source.namespace(),
+                "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
+                "parents":[],"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
+            em.mechanism("character.observations",json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+                "body":{"op":"record","fields":{"observations":{"op":"const","value":data}}}}),"native.program",
+                finish::contract("character","character.observations",&[],&["observations"]),true,b)?;
+            let mut roots=BTreeSet::new();
+            for row in &rows{
+                let bytes=crate::owned_codec::png(&row.raw,SIDE,SIDE)?;
+                let chunk=em.chunk(&bytes,b)?;
+                roots.insert(nonempty(&chunk,"chunk")?.to_owned());
+            }
+            roots
+        }else{
         let mechanism=nonempty(&em.ops,apply)?.to_owned();
         let (content,mut data,evidence)=if artist{artist_content(&mut em,input,brief,&report,&mechanism,b)?}
             else{image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?};
@@ -490,6 +522,8 @@ impl NativeSession{
         let profile_object=em.object("asterion.profile","asterion:profile",json!({"data":data,"operations":em.ops,"content":content}),b)?;
         em.exports["asterion.profile"]=json!({"object":profile_object,"contract":finish::contract("visual","profile",&[],&[]),
             "policy":{"scope":"private","publication":false},"closureRoots":[{"table":"objects","id":profile_object}]});
+        evidence
+        };
         let mut chunks=em.chunks;
         let mut result=json!({"derivative":profile,"namespace":target.to_string(),"records":em.records,"exports":em.exports,
             "ownedRoots":em.roots,"evidenceRoots":evidence,"dependencies":dependencies,"comparison":report});
