@@ -177,11 +177,54 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
     if !base.is_null(){
         let mut fields=vec!["schema","requestSha256","checkpointSha256","signerSha256","parameters"];
         if let Some(growth)=base.get("capacityMigration"){
-            if growth["schema"]!="asterion.causal-window-growth/1"||growth["newLearnedParameters"]!=0||
-                growth["changes"].as_array().is_none_or(|rows|rows.is_empty()||rows.len()>2){
-                return Err("E_INTEGRITY: unsupported growth record".into())
+            if growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
+            match growth["schema"].as_str(){
+                Some("asterion.writing-window-growth/1") if request["profile"]=="E07"=>{
+                    exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;
+                    let from:[u64;2]=serde_json::from_value(growth["previous"].clone())?;
+                    let to:[u64;2]=serde_json::from_value(growth["next"].clone())?;
+                    let programs=&request["proposal"]["architecture"]["programs"];
+                    if from==to||from[0]<2944||from[1]<256||to[0]>8192||to[1]>2048||growth["qualityEvaluated"]!=false||
+                        (0..2).any(|i|from[i]>to[i]||to[i]%128!=0||programs[["request-encoder","request-decoder"][i]]["inputs"]["tokens"]["shape"][1]!=to[i]){
+                        return Err("E_INTEGRITY: Writing migration".into())
+                    }
+                },
+                Some("asterion.visual-grid-growth/1"|"asterion.causal-window-growth/1") if matches!(request["profile"].as_str(),Some("E01"|"E02"))=>{
+                    exact(growth,&["schema","changes","newLearnedParameters"])?;
+                    let changes=growth["changes"].as_array().filter(|v|!v.is_empty()&&v.len()<=3).ok_or("E_LIMIT: growth record")?;
+                    let mut graphs=std::collections::BTreeSet::new();
+                    for change in changes{
+                        let graph=operative::field(change,"graph")?;
+                        if !graphs.insert(graph){return Err("E_INTEGRITY: duplicate growth".into())}
+                        if graph=="visual-lattice"{
+                            let from:[u64;2]=serde_json::from_value(change["oldGrid"].clone())?;
+                            let to:[u64;2]=serde_json::from_value(change["newGrid"].clone())?;
+                            if from==to||(0..2).any(|i|from[i]<16||from[i]>to[i]||to[i]>128||from[i]%8!=0||to[i]%8!=0)||
+                                to[0]*to[1]>8192||change["oldLatentCells"]!=from[0]*from[1]/4||change["newLatentCells"]!=to[0]*to[1]/4||
+                                change["qualityEvaluated"]!=false||change["newGrid"]!=request["proposal"]["architecture"]["source"]["imageProfile"]["extent"]{
+                                return Err("E_INTEGRITY: visual lattice migration".into())
+                            }
+                        }else{
+                            let from=change["oldWindow"].as_u64().ok_or("E_SHAPE: old query window")?;
+                            let to=change["newWindow"].as_u64().ok_or("E_SHAPE: new query window")?;
+                            if !matches!(graph,"analytic-drawing"|"radiometric-construction"|"radiometric-inverse")||from<2||from>=to||to>512||to%32!=0||
+                                request["proposal"]["architecture"]["programs"][graph]["inputs"]["tokens"]["shape"][1]!=to{
+                                return Err("E_INTEGRITY: visual token migration".into())
+                            }
+                        }
+                    }
+                    if graphs.contains("visual-lattice")!=(growth["schema"]=="asterion.visual-grid-growth/1"){
+                        return Err("E_INTEGRITY: inconsistent growth kind".into())
+                    }
+                }
+                _=>return Err("E_INTEGRITY: unsupported growth record".into())
             }
             fields.push("capacityMigration");
+        }
+        if let Some(origin)=base.get("optimizerRestart"){
+            if origin!="authenticated-weights-missing-moments/1"||base.get("capacityMigration").is_some()||
+                request["authority"].get("refinementFocus").is_some(){return Err("E_INTEGRITY: incompatible restart".into())}
+            fields.push("optimizerRestart");
         }
         exact(base,&fields)?;
         if base["schema"]!="asterion.native-refinement-base/1"||base["signerSha256"]!=receipt["signerSha256"]
@@ -196,6 +239,17 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
         let row = rows
             .get(name)
             .ok_or("E_INTEGRITY: missing acquired parameter")?;
+        if !base.is_null(){
+            let prior=&base["parameters"][name];
+            if base.get("optimizerRestart").is_some(){
+                if prior["step"]!=0||prior["acquisition"]["updates"]!=0||prior["priorUpdates"].as_u64().unwrap_or(0)==0||
+                    operative::field(prior,"tensorSha256")?.parse::<Digest>()?==Digest::default(){
+                    return Err("E_INTEGRITY: missing restart provenance".into())
+                }
+            }else if prior.get("priorUpdates").is_some()||prior["step"]==0{
+                return Err("E_INTEGRITY: unmarked optimizer restart".into())
+            }
+        }
         if row["tensor"]["sha256"] != receipt["tensorSha256"][name]
             || row["tensor"]["shape"] != descriptor["shape"]
             || row["step"].as_u64().is_none_or(|n| {

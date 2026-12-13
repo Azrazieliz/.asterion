@@ -540,6 +540,17 @@ fn advance(
     inputs["recipe"] = checked.recipe;
     inputs["checkpoint"] = saved;
     let mut numeric = Numeric::new(scratch, b.limits.work - b.work);
+    if base.get("optimizerRestart").is_some(){
+        if let Some(bank)=warm.as_mut(){
+            let store=disk.ok_or("E_PERMISSION: restart requires private storage")?;
+            for row in bank["parameters"].as_object_mut().ok_or("E_TYPE: restart weights")?.values_mut(){
+                if row["step"]!=0||!row["first"].is_null()||!row["second"].is_null(){return Err("E_INTEGRITY: nonempty restart".into())}
+                let shape:Vec<usize>=serde_json::from_value(row["tensor"]["shape"].clone())?;
+                let zero=store.zero_f64(&shape,&mut numeric,cancel)?;
+                row["first"]=zero.clone();row["second"]=zero;
+            }
+        }
+    }
     let mut output = owned_training::acquire_seeded(
         &checked.program,
         &checked.graphs,

@@ -247,10 +247,31 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     bootstrap_component_admission::admit(&source,&proof,b)?;
     let rows=proof["checkpoint"]["parameters"].as_object().ok_or("E_TYPE: inherited parameter bank")?;
+    let work=parent.grant.open(&source,b)?;
+    // Only total absence qualifies. A truncated, changed, partially present
+    // or inaccessible optimizer is an integrity failure, never a reset.
+    let mut present=false;let mut absent=false;
+    for row in rows.values(){for name in ["first","second"]{
+        for span in row[name]["nativeSpans"].as_array().filter(|s|!s.is_empty()).ok_or("E_INTEGRITY: original slot index")?{
+            b.charge(64,0)?;
+            match fs::symlink_metadata(span_path(&work.root,span)?){
+                Ok(meta) if meta.file_type().is_file()=>present=true,
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>absent=true,
+                _=>return Err("E_INTEGRITY: invalid optimizer span".into())
+            }
+        }
+    }}
+    if absent&&(present||!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
+        return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and no retained moment spans".into())
+    }
     let mut lineage=serde_json::Map::new();
     for(name,row)in rows{
         b.branch()?;
         let mut old=json!({"step":row["step"],"acquisition":row["acquisition"],"tensorSha256":row["tensor"]["sha256"]});
+        if absent{
+            old["priorUpdates"]=row["step"].clone();
+            old["step"]=json!(0);old["acquisition"]["updates"]=json!(0);
+        }
         if checked.recipe.get("exclusiveParameters").is_some(){
             old["firstSha256"]=row["first"]["sha256"].clone();
             old["secondSha256"]=row["second"]["sha256"].clone();
@@ -260,11 +281,14 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     let mut base=json!({"schema":"asterion.native-refinement-base/1","requestSha256":format!("{:x}",Sha256::digest(parent.request)),
         "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress)),"signerSha256":key.to_string(),"parameters":lineage});
     if !migration.is_null(){base["capacityMigration"]=migration;}
+    if absent{base["optimizerRestart"]=json!("authenticated-weights-missing-moments/1");}
     if !initial{return Ok((Value::Null,base));}
-    let work=parent.grant.open(&source,b)?;
-    storage::verify(&work,&source,&proof["checkpoint"],b)?;
+    if absent{
+        crate::native_session::acquisition_storage::verify_retained_slots(&work.root,&proof["checkpoint"],true,b)?;
+    }else{storage::verify(&work,&source,&proof["checkpoint"],b)?;}
     let mut references=BTreeMap::new();
     for row in rows.values(){for slot in ["tensor","first","second"]{
+        if absent&&slot!="tensor"{continue}
         for reference in row[slot]["nativeSpans"].as_array().ok_or("E_INTEGRITY: inherited native spans")?{
             b.branch()?;let name=operative::field(reference,"sha256")?.to_owned();
             if references.insert(name,reference).is_some_and(|old|old!=reference){return Err("E_INTEGRITY: inherited span alias".into());}
@@ -306,7 +330,13 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     fs::File::open(&target.root)?.sync_all()?;
     // Verify copied bytes as complete tensor and optimizer records, including
     // finite values, nonnegative variance, full digests and exact extents.
-    crate::native_session::acquisition_storage::verify_retained_checkpoint(&target.root,&proof["checkpoint"],b)?;
+    crate::native_session::acquisition_storage::verify_retained_slots(&target.root,&proof["checkpoint"],absent,b)?;
+    if absent{
+        for row in proof["checkpoint"]["parameters"].as_object_mut().ok_or("E_TYPE: optimizer restart")?.values_mut(){
+            row["step"]=json!(0);row["acquisition"]["updates"]=json!(0);
+            row["first"]=Value::Null;row["second"]=Value::Null;
+        }
+    }
     Ok((proof["checkpoint"].take(),base))
 }
 

@@ -26,6 +26,11 @@ fn chunk_hash(bytes:u64)->Sha256{
 /// Independent host-side verification before a signed CURRENT rollback.
 /// No parameter, activation, or optimizer array is loaded as a whole.
 pub(super) fn verify_retained_checkpoint(root:&Path,checkpoint:&Value,b:&mut Budget<'_>)->Result<()>{
+    verify_retained_slots(root,checkpoint,false,b)
+}
+// A weights-only read cannot be used for rollback, lowering or continuation.
+// Its only caller initializes a distinct job with fresh optimizer slots.
+pub(super) fn verify_retained_slots(root:&Path,checkpoint:&Value,weights_only:bool,b:&mut Budget<'_>)->Result<()>{
     let rows=checkpoint["parameters"].as_object().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: rollback parameter set")?;
     let mut buffer=[0u8;65536];
     if b.limits.memory_bytes<buffer.len()as u64*4{return Err("E_RESOURCE_EXHAUSTED: rollback verification buffer".into());}
@@ -33,6 +38,7 @@ pub(super) fn verify_retained_checkpoint(root:&Path,checkpoint:&Value,b:&mut Bud
         b.branch()?;row["step"].as_u64().ok_or("E_INTEGRITY: rollback optimizer step")?;
         let shape=integers(&row["tensor"]["shape"])?;
         for (slot,width,dtype) in [("tensor",4,"f32le"),("first",8,"f64le"),("second",8,"f64le")]{
+            if weights_only&&slot!="tensor"{continue}
             let record=&row[slot];let expected=(extent(&shape)?as u64).checked_mul(width as u64).ok_or("E_LIMIT: restored optimizer extent")?;
             if record["dtype"]!=dtype||integers(&record["shape"])?!=shape||record["bytes"].as_u64()!=Some(expected){return Err("E_INTEGRITY: restored optimizer representation".into());}
             let mut full=Sha256::new();let mut total=0u64;

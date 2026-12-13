@@ -1057,7 +1057,7 @@ fn confirm_refined(row: &Value, reachable: u128, records: &[Record<'_>], base:&V
     }
     if updates==0{return Err("E_INCOMPLETE: refinement must actually visit each selected parameter".into());}
     if !base.is_null(){
-        let inherited=base["step"].as_u64().filter(|n|*n>0).ok_or("E_INTEGRITY: inherited optimizer clock")?;
+        let inherited=base["step"].as_u64().filter(|n|*n>0||base["priorUpdates"].as_u64().unwrap_or(0)>0).ok_or("E_INTEGRITY: inherited optimizer clock")?;
         if base["acquisition"]["updates"]!=inherited{return Err("E_INTEGRITY: inherited update lineage".into());}
         updates=updates.checked_add(inherited).ok_or("E_LIMIT: cumulative parameter updates")?;
         evidence.extend(keys(&base["acquisition"]["evidence"])?);
