@@ -260,7 +260,7 @@ fn artist_content(em:&mut Emitter<'_>,input:&[Value],brief:&str,report:&Value,me
     }
     let id=em.object("identity","native:representation",json!({"title":brief,"attribution":input[1]["attribution"],
         "authority":"user supplied","authorshipVerified":false}),b)?;
-    let rule=em.object("contrast","native:representation",json!({"title":"Relative spectral balance","mechanism":mechanism,
+    let rule=em.object("contrast","native:representation",json!({"title":"Relative spectral balance and local level variation","mechanism":mechanism,
         "observations":report["artist"],"excludes":["intent","independent attribution","voice identity"]}),b)?;
     let study=em.object("pairs","native:representation",json!({"title":"Matched material","attributed":examples,
         "comparators":controls,"comparison":report}),b)?;
@@ -271,7 +271,7 @@ fn artist_content(em:&mut Emitter<'_>,input:&[Value],brief:&str,report:&Value,me
     let original=audio_original(&input[input.len()-2])?;
     let audio=crate::knowledge_audio::read(&original,b)?;
     let t=json!({"shape":[1,1,audio.samples.len()],"values":audio.samples});
-    let out=crate::knowledge_audio::apply(t,&json!([{"model":{"kind":"ArtistContrast","offset":report["artist"]["offset"]},
+    let out=crate::knowledge_audio::apply(t,&json!([{"model":{"kind":"ArtistContrast","offset":report["artist"]["offset"],"levelExponent":report["artist"]["levelExponent"]},
         "strength":1.}]),audio.rate,false,b)?;
     let mut cursor=std::io::Cursor::new(Vec::new());
     let mut wav=hound::WavWriter::new(&mut cursor,hound::WavSpec{channels:1,sample_rate:audio.rate,bits_per_sample:16,sample_format:hound::SampleFormat::Int})?;
@@ -369,7 +369,7 @@ impl NativeSession{
                 "class":3,"policy":{"embeddedVisualRule":true,"sha256":row["sha256"],"profile":row["profile"]}}));
         }
         let mut rows=Vec::new();let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();
-        let mut bands=Vec::new();let mut affinity=Vec::new();
+        let mut levels=Vec::new();let mut bands=Vec::new();let mut affinity=Vec::new();
         for (index,row) in input.iter().enumerate(){
             if artist{
                 if index%2==0{
@@ -385,6 +385,7 @@ impl NativeSession{
                 let projection=(0..width*channels).map(|i|clip.samples[(i%width)*clip.samples.len()/width]).collect::<Vec<_>>();
                 let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":{"shape":[1,channels,width],"values":projection}}}),b,cancel.clone())?;
                 affinity.push(similarity(&intent,&mean_feature(&observed["result"]["outputs"]["context"],None,b)?)?);
+                levels.push(crate::knowledge_audio::dynamics(&clip.samples,clip.rate));
                 bands.push(crate::knowledge_audio::measure(&clip.samples,clip.rate,b)?);
                 continue
             }
@@ -420,8 +421,10 @@ impl NativeSession{
             (json!({"op":"record","fields":{"model":{"op":"const","value":model},"strength":{"op":"input","path":"/strength"}}}),report)
         }else if artist{
             let pairs=bands.chunks_exact(2).map(|pair|std::array::from_fn(|c|pair[1][c]-pair[0][c])).collect::<Vec<[f64;4]>>();
-            let (offset,assessment)=crate::knowledge_audio::fit(&pairs)?;
-            (json!({"op":"record","fields":{"model":{"op":"const","value":{"kind":"ArtistContrast","offset":offset}},
+            let contrasts=levels.chunks_exact(2).map(|pair|[pair[0],pair[1]]).collect::<Vec<_>>();
+            let control=crate::knowledge_audio::read(&audio_original(&input[input.len()-2])?,b)?;
+            let (model,assessment)=crate::knowledge_audio::select(&pairs,&contrasts,&control,bands[bands.len()-1],&q["predecessor"]["model"],b)?;
+            (json!({"op":"record","fields":{"model":{"op":"const","value":model},
                 "strength":{"op":"input","path":"/strength"}}}),
              json!({"artist":assessment,"comparisons":pairs,"briefAffinity":affinity,"independentQuality":"unevaluated"}))
         }else if profile=="K06"{

@@ -50,7 +50,7 @@ pub(crate) fn measure(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<Bands>{
     if !total.is_finite()||total<1e-10{return Err("E_INCONCLUSIVE: no measurable audio".into())}
     Ok(energy.map(|v|0.5*libm::log((v/total).max(1e-8))))
 }
-pub(crate) fn fit(pairs:&[Bands])->Result<(Bands,Value)>{
+fn fit(pairs:&[Bands])->Result<(Bands,Value)>{
     let (check,train)=pairs.split_last().ok_or("E_INCOMPLETE: matched recordings")?;
     let mut unsupported=Vec::new();let mut offset=[0.;4];let mut ranges=Vec::new();
     for k in 0..4{
@@ -62,9 +62,85 @@ pub(crate) fn fit(pairs:&[Bands])->Result<(Bands,Value)>{
             unsupported.push(k);
         }else{offset[k]=shift;}
     }
-    if unsupported.len()==4{return Err("E_CONFLICT: no repeatable spectral difference against controls".into())}
     Ok((offset,json!({"offset":offset,"unsupported":unsupported,"trainingRange":ranges,
         "selectionDifference":check,"quantity":"log relative RMS amplitude","crossoversHz":[200,900,3000]})))
+}
+// Estimate local level relative to the whole work in physical time.
+// A shared control signal avoids changing the stereo image. No event
+// locations from an attributed work are replayed in the generated sound.
+fn contour(samples:&[f64],rate:u32)->Vec<f64>{
+    let step=(rate as usize/100).max(1);
+    let rms=samples.iter().map(|x|x*x).sum::<f64>()/samples.len()as f64;
+    let floor=(rms*1e-4).max(1e-15);
+    samples.chunks_exact(step).map(|part|{
+        let mean=part.iter().map(|x|x*x).sum::<f64>()/step as f64;
+        0.5*libm::log((mean+floor)/(rms+floor))
+    }).collect()
+}
+pub(crate) fn dynamics(samples:&[f64],rate:u32)->Option<f64>{
+    let mut e=contour(samples,rate);
+    e.retain(|v|*v> -4.);
+    if e.len()<8{return None}
+    e.sort_by(f64::total_cmp);
+    Some(e[(e.len()-1)*9/10]-e[(e.len()-1)/10])
+}
+fn dynamics_gain(pairs:&[[Option<f64>;2]])->f64{
+    let mut shifts=Vec::new();
+    for pair in pairs{
+        let [Some(a),Some(z)]=*pair else{return 0.};
+        if a<0.05||z<0.05{return 0.}
+        shifts.push(z/a-1.);
+    }
+    let Some(check)=shifts.pop()else{return 0.};
+    if shifts.len()<2||shifts.iter().any(|d|d*check<=0.){return 0.}
+    shifts.sort_by(f64::total_cmp);
+    let fitted=0.5*(shifts[shifts.len()/2]+shifts[(shifts.len()-1)/2]);
+    if (fitted-check).abs()>=check.abs(){0.}else{fitted.clamp(-0.5,0.5)}
+}
+pub(crate) fn select(pairs:&[Bands],levels:&[[Option<f64>;2]],control:&Recording,goal:Bands,prior:&Value,
+    b:&mut Budget<'_>)->Result<(Value,Value)>{
+    let (offset,mut report)=fit(pairs)?;
+    let exponent=dynamics_gain(levels);
+    let reference=levels.last().ok_or("E_INCOMPLETE: audio selection pair")?[1];
+    let evaluate=|model:&Value,b:&mut Budget<'_>|->Result<(f64,Option<f64>)>{
+        b.charge(control.samples.len() as u64*256,0)?;
+        let tensor=json!({"shape":[1,1,control.samples.len()],"values":control.samples});
+        let t=apply(tensor,&json!([{"model":model,"strength":1.}]),control.rate,false,b)?;
+        let samples=t["values"].as_array().ok_or("E_TYPE: transferred audio")?.iter()
+            .map(|x|x.as_f64().unwrap_or(f64::NAN).clamp(-1.,1.)).collect::<Vec<_>>();
+        let current=measure(&samples,control.rate,b)?;
+        let error=(0..4).map(|c|(goal[c]-current[c]).abs()).sum::<f64>()/4.;
+        Ok((error,reference.zip(dynamics(&samples,control.rate)).map(|(r,v)|(r-v).abs())))
+    };
+    let mut alternatives=Vec::new();
+    let mut best=None;let mut baseline=None;
+    for (weight,level) in [(0.,0.),(0.5,0.),(1.,0.),(0.,exponent),(0.5,exponent),(1.,exponent)]{
+        if exponent==0.&&alternatives.len()>=3{break}
+        let model=json!({"kind":"ArtistContrast","offset":offset.map(|v|v*weight),"levelExponent":level});
+        let errors=evaluate(&model,b)?;
+        let base=*baseline.get_or_insert(errors);
+        let improvement=errors.0+1e-6<base.0||matches!((errors.1,base.1),(Some(a),Some(z)) if a+1e-6<z);
+        let preserves=errors.0<=base.0+1e-6&&match (errors.1,base.1){
+            (Some(a),Some(z))=>a<=z+1e-6,(None,Some(_))=>false,(_,None)=>true,
+        };
+        let index=alternatives.len();
+        alternatives.push(json!({"spectralStrength":weight,"levelExponent":level,"bandMAE":errors.0,
+            "levelSpreadError":errors.1,"admissible":preserves&&improvement}));
+        if preserves&&improvement&&best.as_ref().is_none_or(|(e,_,_):&((f64,Option<f64>),usize,Value)|errors<*e){
+            best=Some((errors,index,model));
+        }
+    }
+    let (_,choice,model)=best.ok_or("E_INCONCLUSIVE: no rendered correction improved the paired control without regression")?;
+    if prior.is_object(){
+        let (error,spread)=evaluate(prior,b)?;
+        report["previous"]=json!({"bandMAE":error,"levelSpreadError":spread});
+    }
+    report["offset"]=model["offset"].clone();
+    report["levelExponent"]=model["levelExponent"].clone();
+    report["levelRanges"]=json!(levels);
+    report["alternatives"]=Value::Array(alternatives);
+    report["selected"]=json!(choice);
+    Ok((model,report))
 }
 pub(crate) fn voice(rows:&[Bands])->Result<Value>{
     if rows.len()<2{return Err("E_INCOMPLETE: need multiple attributed samples".into())}
@@ -104,12 +180,28 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         let delta=params[k].as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: acoustic parameter")?-current[k];
         gains[k]=libm::exp(gain*delta.clamp(-0.69,0.69));
     }
+    let exponent=if !vocal&&model.get("levelExponent").is_some(){
+        model["levelExponent"].as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_RANGE: acoustic dynamics")?*gain
+    }else{0.};
+    let levels=if exponent!=0.{
+        b.charge(n as u64*120,0)?;
+        let v=contour(&mono,rate);
+        if v.len()<2{return Err("E_CAPACITY: auditory dynamics need two 10 ms windows".into())}
+        v
+    }else{Vec::new()};
+    let step=(rate/100) as f64;
     for channel in values.chunks_exact_mut(n){
         let mut filter=split(rate);
         for (i,x) in channel.iter_mut().enumerate(){
             if i%4096==0{b.check()?}
             let y=filter(x.as_f64().ok_or("E_TYPE: audio")?);
-            *x=json!(y.iter().zip(gains).map(|(a,g)|a*g).sum::<f64>()as f32);
+            let scale=if levels.is_empty(){1.}else{
+                let p=((i as f64+0.5)/step-0.5).clamp(0.,(levels.len()-1)as f64);
+                let j=(p as usize).min(levels.len()-2);let f=p-j as f64;
+                let local=(1.-f)*levels[j]+f*levels[j+1];
+                libm::exp((exponent*local).clamp(-0.69,0.69))
+            };
+            *x=json!((scale*y.iter().zip(gains).map(|(a,g)|a*g).sum::<f64>())as f32);
         }
     }
     Ok(tensor)
