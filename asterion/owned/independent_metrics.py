@@ -16,7 +16,7 @@ from .resolver_native import const, record
 
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
     "waveform", "spectral-window", "acoustic-decay", "acoustic-arrivals", "voice-periodicity", "voice-recognition-edits",
-    "stem-additivity", "assertions", "owner-review", "selective-text-edits", "writing-commitments", "process-observation",
+    "stem-additivity", "assertions", "owner-review", "selective-text-edits", "writing-commitments", "writing-global-consistency", "process-observation",
     "d25-intervention-lattice", "kinematic-constraints", "musical-motif-structure"})
 
 
@@ -58,12 +58,19 @@ def validate(specification):
                 ("text","unicode-scalars"),("text","whitespace-words"),("phones","literal-tokens")} or not all(
                 isinstance(spec.get(key),str) and 0<len(spec[key])<=1024 for key in ("recognizerNamespace","recognizerRevision")):
             fail("Independent speech error needs a pinned recognizer and an explicit text or phone measurement")
+        if "artifactSha256Pointer" in spec:
+            binding = spec["artifactSha256Pointer"]
+            pointer(binding)
+            if (not binding or not binding.startswith(("/conventional/", "/native_state/steps/", "/independentVisual/"))
+                    or not binding.endswith("/sha256") or binding.startswith("/native_state/steps/")
+                    and (len(binding.split("/")) < 6 or binding.split("/")[4] != "result")):
+                fail("Generated speech recognition must bind to actual decoded audio, not the requested words")
     checks = positive(spec, "maximumChecks", integral=True)
     pointer(spec.get("actual"))
     pointer(spec.get("truth"))
     if spec["kind"] == "exact":
         positive(spec, "maximumLoss", zero=True)
-        if spec["measure"] in {"canonical-set", "protected-rgba", "assertions", "owner-review", "selective-text-edits", "writing-commitments"} and spec["maximumLoss"] != 0:
+        if spec["measure"] in {"canonical-set", "protected-rgba", "assertions", "owner-review", "selective-text-edits", "writing-commitments", "writing-global-consistency"} and spec["maximumLoss"] != 0:
             fail("Exact set, protected-content and invariant gates permit no failed required observation")
     else:
         positive(spec, "lossNormalization")
@@ -105,9 +112,14 @@ def validate(specification):
         if (spec["kind"] != "exact" or spec["maximumLoss"] != 0
                 or spec["actual"] != "/native_state/processObservation" or spec["truth"] != "/processObservation"):
             fail("Process acceptance requires the actual parent observation and its separately frozen process allocation")
-    if measure=="writing-commitments" and not all(isinstance(spec.get(key),str) and 0<len(spec[key])<=1024
+    if measure in {"writing-commitments", "writing-global-consistency"} and not all(isinstance(spec.get(key),str) and 0<len(spec[key])<=1024
             for key in ("semanticObserverNamespace","semanticObserverRevision","semanticObserverMechanism")):
         fail("Independent Writing commitments need the exact owner, revision and mechanism of a separate observer")
+    if measure == "writing-global-consistency":
+        actual = spec["actual"]
+        if (not actual.startswith(("/conventional/", "/native_state/steps/", "/independentVisual/"))
+                or actual.startswith("/native_state/steps/") and (len(actual.split("/")) < 6 or actual.split("/")[4] != "result")):
+            fail("Full-work Writing observations must come from actual completed outputs and a separate observer")
     if measure in {"kinematic-constraints", "musical-motif-structure"}:
         if not all(isinstance(spec.get(key), str) and 0 < len(spec[key]) <= 1024
                    for key in ("observerNamespace", "observerRevision", "observerMechanism")):

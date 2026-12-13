@@ -482,6 +482,7 @@ struct Emitter<'a> {
     projection: u64,
     creator_seed: Option<String>,
     creator_operational: bool,
+    recovery_blueprint: Option<String>,
 }
 impl Emitter<'_> {
     fn id(&self, label: &str) -> String {
@@ -581,6 +582,23 @@ impl Emitter<'_> {
         only: Option<&BTreeSet<&str>>,
         b: &mut Budget<'_>,
     ) -> Result<()> {
+        // Retain the actual admitted training representation independently of
+        // a particular installation's private journal. Corpus samples and
+        // optimizer moments are deliberately not copied into the package.
+        self.recovery_blueprint=if only.is_none(){
+            let model=nonempty(self.registry,"modelRevision")?.to_owned();
+            let mut proposal=request["proposal"].clone();
+            let tokenizer=proposal["architecture"]["source"]["ownedAssets"]["tokenizer"].clone();
+            // Training originals/targets stay in their authorized evidence
+            // storage. Only token identity is needed in a portable blueprint.
+            proposal["architecture"]["source"]["ownedAssets"]=if tokenizer.is_null(){json!({})}else{json!({"tokenizer":tokenizer})};
+            let id=self.object(&format!("learning-blueprint/{model}"),"owned:learning-blueprint",
+                json!({"schema":"asterion.embedded-learning-blueprint/1","profile":request["profile"],
+                    "modelRevision":model,"proposal":proposal,
+                    "requestSha256":self.registry["requestSha256"],"checkpointSha256":self.registry["checkpointSha256"],
+                    "signerSha256":self.registry["signerSha256"],"optimizerHistoryEmbedded":false}),b)?;
+            Some(id)
+        }else{None};
         for (wire, owned) in object(
             &request["proposal"]["architecture"]["source"],
             "parameterNames",
@@ -712,6 +730,7 @@ impl Emitter<'_> {
             payload["acquisitionState"] = json!("trained_candidate");
             payload["evidence"] = self.registry["manifest"]["evidence_roots"].clone();
             payload["nativeModelRevision"] = json!(model);
+            if let Some(blueprint)=&self.recovery_blueprint{payload["learningBlueprint"]=json!(blueprint);}
             ty = "owned:learned-closure";
             self.primary.insert(name.to_owned());
         } else if kernel == "tensor.acquire" {
@@ -974,6 +993,7 @@ fn new_emitter<'a>(
         projection: 0,
         creator_seed: None,
         creator_operational: false,
+        recovery_blueprint: None,
     })
 }
 

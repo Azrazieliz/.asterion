@@ -568,6 +568,7 @@ pub struct NativeSession {
     acceleration_qualifications:Arc<Value>,
     inference_scratch:Option<Arc<acquisition_storage::InferenceScratchGrant>>,
     projection_cache:Option<Arc<candidate_postings::ProjectionCache>>,
+    learning_recovery:Option<Arc<learning_origin::RecoveryGrant>>,
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
 impl NativeSession {
@@ -606,6 +607,10 @@ impl NativeSession {
         let projection_cache=options.get("projectionCache").filter(|v|!v.is_null()).map(|v|{
             if inspect||options["compute"]!=true{return Err("E_AUTHORITY: disposable projections belong to a trusted compute host".into());}
             candidate_postings::ProjectionCache::new(v).map(Arc::new)
+        }).transpose()?;
+        let learning_recovery=options.get("learningRecovery").filter(|v|!v.is_null()).map(|value|{
+            if inspect||options["compute"]!=true{return Err("E_AUTHORITY: embedded learning recovery belongs to the trusted opening host".into());}
+            learning_origin::RecoveryGrant::new(value).map(Arc::new)
         }).transpose()?;
         let task_runtime=if let Some(configuration)=options.get("taskRuntime").filter(|value|!value.is_null()){
             if inspect||!configuration.is_object(){return Err("E_AUTHORITY: durable task configuration belongs to a trusted opening host".into());}
@@ -710,7 +715,7 @@ impl NativeSession {
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
             registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
-            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,embedded_library:None,
+            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,embedded_library:None,
             continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
@@ -1222,6 +1227,7 @@ impl NativeSession {
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeSoundSequence"=>self.sound_sequence(&q,&mut b,cancel.clone()),
             "nativeLearningOrigin"=>self.learning_origin(&q,&mut b),
+            "nativeRecoverLearning"=>self.recover_learning_state(&q,&mut b),
             "nativeStereoWindow"=>self.stereo_window(&q,&mut b,&cancel),
             "nativeProductionProbe"=>self.production_probe(&q,&mut b,cancel.clone()),
             "nativeCompetenceReview"=>{
@@ -1795,7 +1801,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn result_consumption(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){

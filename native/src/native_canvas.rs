@@ -58,7 +58,9 @@ impl NativeSession{
         let config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision()});
         if q["mode"]=="inspect"{return Ok(config)}
         if q["mode"]=="review"{
-            let _held=self.reserve_external(16<<20)?;
+            let workspace=scene_review::workspace(q)?;
+            if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: original-resolution scene review grant".into())}
+            let _held=self.reserve_external(workspace)?;
             let mut answer=scene_review::inspect(q,b)?;
             answer["revision"]=json!(self.source.revision());
             b.output(&answer)?;return Ok(answer)

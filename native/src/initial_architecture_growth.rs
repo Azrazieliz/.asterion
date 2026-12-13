@@ -53,13 +53,24 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     let parent=digest(&proposal["architecture"],b)?;
     let mut result=proposal.clone();let mut identities=BTreeSet::new();let mut added=BTreeSet::new();let mut count=0u64;
     for spec in components{
-        b.branch()?;exact(spec,&["id","graph","edge","width","depth","attentionHeads","causal"])?;
+        b.branch()?;let mut fields=vec!["id","graph","edge","width","depth","attentionHeads","causal"];
+        if spec.get("mirrors").is_some(){fields.push("mirrors");}exact(spec,&fields)?;
         let id=name(spec,"id")?;
         if !identities.insert(id.clone()){return Err("E_CONFLICT: repeated expansion identity".into())}
-        let graph=operative::field(spec,"graph")?.to_owned();let edge=operative::field(spec,"edge")?.to_owned();
+        let mut targets=vec![(operative::field(spec,"graph")?.to_owned(),operative::field(spec,"edge")?.to_owned())];
+        if let Some(mirrors)=spec.get("mirrors"){
+            for mirror in mirrors.as_array().ok_or("E_TYPE: shared component mirrors")?{
+                exact(mirror,&["graph","edge"])?;
+                let graph=operative::field(mirror,"graph")?.to_owned();
+                if targets.iter().any(|(old,_)|old==&graph){return Err("E_CONFLICT: one component insertion per graph".into())}
+                targets.push((graph,operative::field(mirror,"edge")?.to_owned()));
+            }
+        }
         let width=positive(spec,"width")?;let depth=positive(spec,"depth")?;
         let heads=usize::try_from(spec["attentionHeads"].as_u64().ok_or("E_SHAPE: attention heads")?)?;
         let causal=spec["causal"].as_bool().ok_or("E_TYPE: attention causality")?;
+        for (target_index,(graph,edge)) in targets.into_iter().enumerate(){
+        b.branch()?;
         let original=result["architecture"]["programs"].get(&graph).ok_or("E_MODEL: existing expansion graph required")?.clone();
         let nodes=original["nodes"].as_array().ok_or("E_MODEL: ordered expansion graph")?;
         let position=nodes.iter().position(|v|v["id"].as_str()==Some(edge.as_str()));
@@ -87,11 +98,16 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                 (up.clone(),json!([width,channels]),json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(channels as f64)})),
                 (down.clone(),json!([channels,width]),json!({"kind":"constant","value":0.0})),
             ]{
-                if result["architecture"]["parameters"].get(&key).is_some()||!added.insert(key.clone()){
-                    return Err("E_CONFLICT: existing parameter identity cannot be replaced by expansion".into())
+                let descriptor=json!({"shape":s,"dtype":"f32le","trainable":true,"initializer":init});
+                if target_index==0{
+                    if result["architecture"]["parameters"].get(&key).is_some()||!added.insert(key.clone()){
+                        return Err("E_CONFLICT: existing parameter identity cannot be replaced by expansion".into())
+                    }
+                    count=count.checked_add(elements(&s)?).ok_or("E_LIMIT: expanded parameter count")?;
+                }else if !added.contains(&key)||result["architecture"]["parameters"][&key]!=descriptor{
+                    return Err("E_INCOMPATIBLE: shared component mirrors require identical feature and parameter dimensions".into())
                 }
-                count=count.checked_add(elements(&s)?).ok_or("E_LIMIT: expanded parameter count")?;
-                declarations.insert(key,json!({"shape":s,"dtype":"f32le","trainable":true,"initializer":init}));
+                declarations.insert(key,descriptor);
             }
             let normalized=format!("{prefix}.normalized");let lifted=format!("{prefix}.lifted");let nonlinear=format!("{prefix}.nonlinear");
             let projected=format!("{prefix}.projected");let residual=format!("{prefix}.residual");
@@ -129,6 +145,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
         for (key,descriptor) in declarations{
             result["architecture"]["parameters"][&key]=descriptor;
             result["architecture"]["source"]["parameterNames"][&key]=json!(key.strip_prefix("parameter/").unwrap_or(&key));
+        }
         }
     }
     // Production graph cuts use stable topological ordinals. Alpha-rename

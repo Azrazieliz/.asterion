@@ -297,6 +297,8 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     let mut base=json!({"schema":"asterion.native-refinement-base/1","requestSha256":format!("{:x}",Sha256::digest(parent.request)),
         "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress)),"signerSha256":key.to_string(),"parameters":lineage});
+    let prior_evidence=if proof.get("recoveryBase").is_some()||proof["refinementBase"].get("priorEvidence").is_some(){inherited_roots(&proof)?}else{BTreeSet::new()};
+    if !prior_evidence.is_empty(){base["priorEvidence"]=json!(prior_evidence.into_iter().map(|d|d.to_string()).collect::<Vec<_>>());}
     if !migration.is_null(){base["capacityMigration"]=migration;}
     if absent{base["optimizerRestart"]=json!("authenticated-weights-missing-moments/1");}
     if !initial{return Ok((Value::Null,base));}
@@ -359,7 +361,8 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         // may itself execute the expanded graph. Existing spans stay exact.
         let store=crate::native_session::acquisition_storage::Storage::open(&target.root,target.storage,Some(&proof["checkpoint"]),b)?;
         store.admit_metadata((b.limits.memory_bytes/12).min(8<<20))?;
-        store.grant(b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2),target.storage.min(2u64<<30))?;
+        let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);
+        store.grant(reads.clone(),target.storage.min(2u64<<30))?;
         let mut numeric=Numeric::new(b.limits.memory_bytes/2,b.limits.work-b.work);
         for name in &fresh{
             let row=owned_training::initialize_record(name,&checked.parameters[name],&checked.recipe["seed"],&store,&mut numeric,b.cancellation())?;
@@ -368,7 +371,9 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
             }
             proof["checkpoint"]["parameters"][name]=row;
         }
+        store.persist_seed(&proof["checkpoint"],&mut numeric,b.cancellation())?;
         b.charge(numeric.work,0)?;
+        b.observed_precharged_reads(reads.used())?;
     }
     Ok((proof["checkpoint"].take(),base))
 }

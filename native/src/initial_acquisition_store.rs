@@ -173,10 +173,17 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
         return Err("E_INTEGRITY: exact private acquired checkpoint".into());
     }
     check_last_sample(receipt, request, step)?;
+    if let Some(origin)=receipt.get("recoveryBase"){
+        if !receipt["refinementBase"].is_null(){return Err("E_INTEGRITY: competing inherited learning origins".into())}
+        super::recovery::check_base(origin,request,&receipt["signerSha256"])?;
+    }
     let base=&receipt["refinementBase"];
     let mut fresh=std::collections::BTreeSet::new();
     if !base.is_null(){
         let mut fields=vec!["schema","requestSha256","checkpointSha256","signerSha256","parameters"];
+        if let Some(evidence)=base.get("priorEvidence"){
+            super::lineage_roots(evidence)?;fields.push("priorEvidence");
+        }
         if let Some(growth)=base.get("capacityMigration"){
             if growth["schema"]!=super::architecture_growth::RECORD&&growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
             match growth["schema"].as_str(){

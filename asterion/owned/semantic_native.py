@@ -44,6 +44,8 @@ def semantic_functions(namespace, entries, plan):
     from .writing_factual_context_native import factual_claim_functions
     f.update(ambiguity_functions())
     f.update(factual_claim_functions())
+    from .semantic_relations_native import relation_claim_schemas, relation_functions, connect_claim_checker
+    f.update(relation_functions())
     label = const({"type": "string", "minLength": 1, "maxLength": limits["maximum_label_bytes"]})
     scalar = record(oneOf=array(label, const({"type": "number", "maxDigits": 20}), const({"type": "boolean"}), const({"type": "null"})))
     position = record(type=const("integer"), minimum=const(0), maximum=length(var("text")), maxDigits=const(20))
@@ -70,7 +72,7 @@ def semantic_functions(namespace, entries, plan):
         "reference":record(const=source_ref),"predicate":record(const=get(decl(conditional_claims),"/property")),
         "subject":record(const=get(decl(conditional_claims),"/subject")),"object":record(const=get(decl(conditional_claims),"/object"))}))
     claim = record(oneOf=concat(legacy_claims,branch(compare("eq",get(var("memory"),"/narrativePerspective",None),const(None)),
-        const([]),array(belief_claim)),source_schema,conclusion_schema))
+        const([]),array(belief_claim)),source_schema,conclusion_schema,relation_claim_schemas(label,scalar)))
     mention = schema_object({"span": span, "alternatives": bounded_array(optional_enum(entities), const(limits["maximum_references"])), "selected": optional_enum(entities)})
     clause = schema_object({"span": span, "commitment": const({"enum": ["asserted", "hypothetical", "questioned", "quoted", "nonpropositional"]}),
         "speaker": optional_enum(entities), "claims": bounded_array(claim, const(limits["maximum_claims"])), "mentions": bounded_array(mention, const(limits["maximum_references"]))})
@@ -177,6 +179,7 @@ def semantic_functions(namespace, entries, plan):
         all_(var("readings"),"reading",both(get(var("reading"),"/check/compatible"),get(var("reading"),"/supportedInterpretation")))),
         calibration=const(calibration["revision"]),modelScope=const(calibration.get("scope")),canonicalAcceptance=const(False),parseRepair=get(var("state"),"/trace"))))
     f.update(repair_functions(namespace, entries, limits))
+    connect_claim_checker(f)
     return f
 
 

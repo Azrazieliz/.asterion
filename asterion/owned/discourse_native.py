@@ -40,6 +40,8 @@ def discourse_program(namespace,plan,operations):
                 id=get(var("handle"),"/object"),pointer=get(var("inputs"),"/memoryPointer"))}),
         ],get(require({"op":"and","items":[get(var("selected"),"/complete"),compare("eq",length(get(var("selected"),"/records")),const(1))]},
             at(get(var("selected"),"/records"),const(0)),"actual-pinned-narrative-memory"),"/value")))))
+    from .semantic_relations_native import connect_memory
+    connect_memory(functions)
     functions["discourse.capture"]=function(["inputs","memory","source_document","perspective","language","facts"],
         record(instruction=get(var("inputs"),"/instruction"),nativeMemory=var("memory"),
             sourceText=branch(compare("eq",var("source_document"),const(None)),const(None),get(var("source_document"),"/text")),

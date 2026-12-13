@@ -65,7 +65,9 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
         if rules.len()==32{break}
     }
     let geometry=spatial(originals,b)?;
+    let semantic=crate::native_program::semantic_memory::from_written_originals(originals,b)?;
     Ok(json!({"geometry":geometry,"schema":"asterion.observed-associations/1","originals":hashes,"rules":rules,
+        "semanticMemory":semantic["memory"],"semanticReasoning":semantic,
         "searched":count,"omittedTerms":omitted,"canonical":false,"causality":"unknown"}))
 }
 

@@ -10,31 +10,104 @@ fn neighbours(i:usize,w:usize,h:usize)->[usize;4]{
     [if i%w>0{i-1}else{i},if i%w+1<w{i+1}else{i},
      if i>=w{i-w}else{i},if i+w<h*w{i+w}else{i}]
 }
-fn component(start:usize,seen:&mut [bool],w:usize,h:usize,allow:impl Fn(usize)->bool)->Vec<usize>{
+fn component(start:usize,seen:&mut [bool],w:usize,h:usize,allow:impl Fn(usize)->bool,b:&mut Budget<'_>)->Result<Vec<usize>>{
     let mut q=vec![start];seen[start]=true;
     let mut at=0;
     while at<q.len(){
+        if at%1024==0{b.check()?;}
         for j in neighbours(q[at],w,h){
             if !seen[j]&&allow(j){seen[j]=true;q.push(j);}
         }
         at+=1;
     }
-    q
+    Ok(q)
+}
+pub(super) fn workspace(q:&Value)->Result<u64>{
+    let dimension=|key:&str|q[key].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: scene resolution");
+    let pixels=dimension("width")?.checked_mul(dimension("height")?).ok_or("E_LIMIT: scene extent")?;
+    let parts=q["scene"]["parts"].as_array().ok_or("E_TYPE: scene parts")?.len()as u64;
+    let links=q["scene"]["links"].as_array().ok_or("E_TYPE: scene links")?.len()as u64;
+    // Includes both decoded originals, labels, connected-component queues,
+    // scratch visitation, per-part observations and returned region records.
+    pixels.checked_mul(128).and_then(|v|v.checked_add(parts.checked_add(links)?.checked_mul(4096)?))
+        .and_then(|v|v.checked_add(65536)).ok_or_else(||"E_LIMIT: complete scene review allocation".into())
+}
+fn regime_observation(q:&Value,actual:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<Value>{
+    let regime=match q.get("regime"){
+        None=>"original-creation",Some(v)=>v.as_str().ok_or("E_TYPE: explicit artistic evaluation regime")?,
+    };
+    if !matches!(regime,"original-creation"|"reconstruction"|"selective-transformation"){
+        return Err("E_TYPE: artistic evaluation regime".into())
+    }
+    if regime=="original-creation"{
+        return Ok(json!({"kind":regime,"referenceFidelityUsed":false,
+            "scope":"requested observed relationships, acquired identity and output differentiation",
+            "artisticCriticism":"requires independently qualified or blinded observation"}));
+    }
+    let n=w.checked_mul(h).ok_or("E_LIMIT: reference image extent")?;
+    let reference=super::bytes(q["referenceRgba"].as_str().ok_or("E_EVIDENCE: exact original raster required for this regime")?,n*4)?;
+    let edit=if regime=="selective-transformation"{
+        Some(super::bytes(q["editableMask"].as_str().ok_or("E_SCOPE: explicit editable pixel support required")?,n)?)
+    }else{None};
+    let mut mae=[0f64;4];let mut protected=0usize;let mut changed=0usize;let mut maximum=0f64;
+    let mut edited_change=0.;let mut edited=0usize;let mut bounds=[w,h,0usize,0usize];
+    for i in 0..n{
+        if i%1024==0{b.check()?;}b.charge(32,0)?;
+        let is_protected=edit.as_ref().is_none_or(|mask|mask[i]==0);let mut pixel=0f64;
+        for c in 0..4{let error=actual[4*i+c].abs_diff(reference[4*i+c])as f64/255.;pixel=pixel.max(error);
+            if is_protected{mae[c]+=error;}}
+        if is_protected{protected+=1;maximum=maximum.max(pixel);if pixel>0.{changed+=1;
+            bounds[0]=bounds[0].min(i%w);bounds[1]=bounds[1].min(i/w);bounds[2]=bounds[2].max(i%w+1);bounds[3]=bounds[3].max(i/w+1);}}
+        else{edited+=1;edited_change+=pixel;}
+    }
+    if regime=="selective-transformation"&&(protected==0||edited==0){
+        return Err("E_SCOPE: selective transformation requires both editable and protected support".into())
+    }
+    let mut scales=Vec::new();let mut radius=1usize;
+    while radius<w.max(h){
+        let mut horizontal=0.;let mut vertical=0.;let mut pairs=0usize;
+        for y in 0..h{b.check()?;for x in 0..w{
+            let i=y*w+x;
+            if edit.as_ref().is_some_and(|mask|mask[i]!=0){continue}
+            for (dx,dy) in [(radius,0),(0,radius)]{
+                let Some(xx)=x.checked_add(dx).filter(|v|*v<w)else{continue};
+                let Some(yy)=y.checked_add(dy).filter(|v|*v<h)else{continue};let j=yy*w+xx;
+                if edit.as_ref().is_some_and(|mask|mask[j]!=0){continue}
+                b.charge(24,0)?;let mut error=0.;
+                for c in 0..3{let a=actual[4*i+c]as f64-actual[4*j+c]as f64;
+                    let r=reference[4*i+c]as f64-reference[4*j+c]as f64;error+=(a-r).abs()/765.;}
+                if dx>0{horizontal+=error}else{vertical+=error}pairs+=1;
+            }
+        }}
+        scales.push(json!({"radiusPixels":radius,"horizontalDifference":horizontal,"verticalDifference":vertical,"observedPairs":pairs}));
+        let Some(next)=radius.checked_mul(2)else{break};radius=next;
+    }
+    Ok(json!({"kind":regime,"referenceFidelityUsed":true,"protectedPixels":protected,"changedProtectedPixels":changed,
+        "channelMAE":mae.map(|v|v/protected.max(1)as f64),"maximumProtectedError":maximum,
+        "changedProtectedBounds":if changed>0{json!(bounds)}else{Value::Null},
+        "editablePixels":edited,"meanEditableChange":if edited>0{Some(edited_change/edited as f64)}else{None},
+        "spatialDifferenceScales":scales,"scope":"exact decoded raster preservation and multiscale finite differences",
+        "requestedTransformationStatus":"requires-independent-observation","artisticExcellenceEstablished":false}))
 }
 pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let (w,h)=(super::axis(&q["width"],256)?,super::axis(&q["height"],256)?);
-    let n=w*h;
-    let bytes=super::bytes(q["rgba"].as_str().ok_or("E_TYPE: scene pixels")?,4*n)?;
-    let nodes=q["scene"]["parts"].as_array().filter(|v|v.len()<=12).ok_or("E_LIMIT: scene parts")?;
-    let links=q["scene"]["links"].as_array().filter(|v|v.len()<=32).ok_or("E_LIMIT: scene links")?;
+    let maximum=usize::try_from(b.limits.memory_bytes/128)?;
+    let (w,h)=(super::axis(&q["width"],maximum)?,super::axis(&q["height"],maximum)?);
+    let n=w.checked_mul(h).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: scene original-resolution workspace")?;
+    let bytes=super::bytes(q["rgba"].as_str().ok_or("E_TYPE: scene pixels")?,n.checked_mul(4).ok_or("E_LIMIT: scene pixels")?)?;
+    let nodes=q["scene"]["parts"].as_array().ok_or("E_TYPE: scene parts")?;
+    let links=q["scene"]["links"].as_array().ok_or("E_TYPE: scene links")?;
+    if workspace(q)?>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: complete scene review workspace".into())}
     let mut colors=Vec::<Rgb>::new();
     for node in nodes{
         let rgb=super::bytes(node["rgb"].as_str().ok_or("E_TYPE: scene swatch")?,3)?;
         let c=std::array::from_fn(|k|rgb[k]as f64/255.);
+        b.charge((colors.len()as u64).checked_mul(32).ok_or("E_LIMIT: scene color correspondences")?,0)?;
         if colors.iter().any(|&a|distance(a,c)<0.12){return Err("E_AMBIGUOUS: close scene swatches".into())}
         colors.push(c);
     }
-    b.charge(n as u64*(512+nodes.len()as u64*256+links.len()as u64*32),0)?;
+    let work=(nodes.len()as u64).checked_mul(256).and_then(|v|v.checked_add((links.len()as u64).checked_mul(32)?))
+        .and_then(|v|v.checked_add(512)).and_then(|v|v.checked_mul(n as u64)).ok_or("E_LIMIT: scene review work")?;
+    b.charge(work,0)?;
     let pixels=bytes.chunks_exact(4).map(|p|{
         let a=p[3]as f64/255.;
         std::array::from_fn(|k|a*p[k]as f64/255.+(1.-a)*0.5)
@@ -65,7 +138,7 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut main=vec![Vec::<usize>::new();none];let mut second=vec![0usize;none];
     for i in 0..n{
         let k=labels[i];if k==none||seen[i]{continue}
-        let mut part=component(i,&mut seen,w,h,|j|labels[j]==k);
+        let mut part=component(i,&mut seen,w,h,|j|labels[j]==k,b)?;
         mass[k]+=part.len();
         if part.len()>main[k].len(){std::mem::swap(&mut main[k],&mut part);}
         second[k]=second[k].max(part.len());
@@ -100,7 +173,7 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         seen.fill(false);
         for i in 0..n{
             if seen[i]||owner[i]==k{continue}
-            let region=component(i,&mut seen,w,h,|j|owner[j]!=k);
+            let region=component(i,&mut seen,w,h,|j|owner[j]!=k,b)?;
             if region.len()>=2&&region.iter().all(|&j|j%w>0&&j%w+1<w&&j>=w&&j+w<n){
                 holes+=1;
                 for j in region{if owner[j]!=none{apertures.insert((owner[j],k));}}
@@ -208,8 +281,19 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         }
     }
     let hierarchy=cells.iter().map(|v|(v[0]/energy[0].max(1e-8)-v[2]/energy[2].max(1e-8)).abs()).sum::<f64>()*0.5;
+    let regime=regime_observation(q,&bytes,w,h,b)?;
+    let mut corrections=Vec::new();
+    for (k,part) in observed.iter().enumerate(){
+        let mut causes=Vec::new();
+        for field in ["absent","shape","fragmentation"]{let name=format!("{field}/{k}");
+            if let Some(loss)=errors.get(&name).filter(|loss|**loss>0.){causes.push(json!({"measurement":name,"loss":loss}));}}
+
+        if !causes.is_empty(){corrections.push(json!({"part":k,"box":part["box"],"causes":causes,
+            "scope":if part.is_null(){"unlocalized-missing-support"}else{"observed-regional-support"}}));}
+    }
     Ok(json!({"layoutDifferences":differentiation,"errors":errors,"parts":observed,"ambiguous":uncertain,"identity":identity,
         "bridges":chains,"contacts":contacts,"scales":energy.map(|v|v/n as f64),
-        "detailRedistribution":hierarchy,"mirrorDifference":mirror/n as f64,
+        "detailRedistribution":hierarchy,"mirrorDifference":mirror/n as f64,"regime":regime,
+        "correctionRegions":corrections,"observedResolution":[w,h],
         "saturationBoundary":clipping as f64/n as f64,"qualityAccepted":false}))
 }

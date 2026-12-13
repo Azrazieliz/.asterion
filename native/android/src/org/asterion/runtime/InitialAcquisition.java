@@ -102,6 +102,32 @@ public final class InitialAcquisition {
         }
     }
 
+    /** Start a new learning history from parameters independently recovered
+     * from an authenticated embedded edition. The receipt is signed by the
+     * enrolled host after native recovery; it cannot invent optimizer history
+     * or replace the separate qualification of the resulting candidate. */
+    public static byte[] advanceRecoveredStored(byte[] requestUtf8, byte[] requestSignature,
+            byte[] previousUtf8, byte[] previousSignature, PublicKey pinnedLocalKey,
+            File privateRoot, long maximumBytes, byte[] recoveryUtf8, byte[] recoverySignature)
+            throws IOException {
+        if (privateRoot == null || !privateRoot.isAbsolute() || !privateRoot.isDirectory() ||
+                maximumBytes < (4L << 20) || maximumBytes > (8L << 30) ||
+                (previousUtf8 == null) != (previousSignature == null))
+            throw new IOException("E_PERMISSION: isolated recovery learning journal required");
+        try {
+            byte[] key = fingerprint(pinnedLocalKey);
+            byte[] request = checked(requestUtf8, requestSignature, 1 << 20, pinnedLocalKey);
+            byte[] previous = previousUtf8 == null ? new byte[0] :
+                    checked(previousUtf8, previousSignature, 2 << 20, pinnedLocalKey);
+            byte[] recovery = checked(recoveryUtf8, recoverySignature, 2 << 20, pinnedLocalKey);
+            System.loadLibrary("asterion_store");
+            return recovered0(request, previous, key,
+                    privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes, recovery);
+        } catch (GeneralSecurityException ex) {
+            throw new IOException("E_PERMISSION: recovered learning authentication", ex);
+        }
+    }
+
     /** Read back every selected sample and every retained parameter, first
      * moment and variance from the exact retained revision. No optimizer work
      * is performed and no installation or evaluation authority is implied. */
@@ -285,4 +311,6 @@ public final class InitialAcquisition {
     private static native byte[] advance0(byte[] request, byte[] previous, byte[] keyDigest)
             throws IOException;
     private static native byte[] expand0(byte[] proposal, byte[] plan) throws IOException;
+    private static native byte[] recovered0(byte[] request, byte[] previous, byte[] keyDigest,
+            byte[] privatePath, long maximumBytes, byte[] recovery) throws IOException;
 }

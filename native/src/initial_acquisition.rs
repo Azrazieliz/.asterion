@@ -38,6 +38,8 @@ mod storage;
 mod refinement;
 #[path = "initial_architecture_growth.rs"]
 mod architecture_growth;
+#[path = "initial_recovery.rs"]
+mod recovery;
 #[path = "initial_architecture_bridge.rs"]
 mod architecture_bridge;
 use crate::owned_training::CheckpointStorage;
@@ -113,6 +115,12 @@ fn lineage_roots(value:&Value)->Result<BTreeSet<Digest>>{
 }
 fn inherited_roots(proof:&Value)->Result<BTreeSet<Digest>>{
     let mut out=BTreeSet::new();
+    if let Some(origin)=proof.get("recoveryBase"){
+        out.extend(lineage_roots(&origin["sourceEvidence"])?);
+    }
+    if let Some(evidence)=proof["refinementBase"].get("priorEvidence"){
+        out.extend(lineage_roots(evidence)?);
+    }
     if let Some(rows)=proof["refinementBase"]["parameters"].as_object(){
         for row in rows.values(){
             if row["origin"]=="initialized-component/1"{
@@ -426,6 +434,24 @@ fn measure(
 }
 
 fn advance(
+    bytes:&[u8],previous:&[u8],signer:Digest,memory:u64,grant:Option<&Grant>,prompt:Option<&[u8]>,
+    parent:Option<&refinement::Parent<'_>>,cancel:&AtomicBool,
+)->Result<Vec<u8>>{
+    advance_with_recovery(bytes,previous,signer,memory,grant,prompt,parent,None,cancel)
+}
+
+/// Called only after the trusted host verifies and pins its signed recovery
+/// receipt. The native boundary independently verifies every persisted span.
+pub(crate) fn advance_recovered(
+    bytes:&[u8],previous:&[u8],signer:Digest,memory:u64,root:&std::path::Path,maximum:u64,
+    recovered:&[u8],cancel:&AtomicBool,
+)->Result<Vec<u8>>{
+    if recovered.is_empty()||recovered.len()>PROGRESS{return Err("E_LIMIT: signed embedded recovery receipt".into())}
+    let grant=Grant{root:root.to_path_buf(),maximum,verify:false};
+    advance_with_recovery(bytes,previous,signer,memory,Some(&grant),None,None,Some(recovered),cancel)
+}
+
+fn advance_with_recovery(
     bytes: &[u8],
     previous: &[u8],
     signer: Digest,
@@ -433,6 +459,7 @@ fn advance(
     grant: Option<&Grant>,
     prompt: Option<&[u8]>,
     parent: Option<&refinement::Parent<'_>>,
+    recovered: Option<&[u8]>,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
     if bytes.is_empty()
@@ -476,6 +503,7 @@ fn advance(
     let revision = format!("{:x}", Sha256::digest(bytes));
     let signer = signer.to_string();
     let mut base=Value::Null;
+    let mut recovery_base=Value::Null;
     let mut warm=None;
     let saved = if previous.is_empty() {
         Value::Null
@@ -492,6 +520,7 @@ fn advance(
             return Err("E_INCOMPLETE: private sequence requires exact completed optimizer movement and sample".into());
         }
         base=prior.get("refinementBase").cloned().unwrap_or(Value::Null);
+        recovery_base=prior.get("recoveryBase").cloned().unwrap_or(Value::Null);
         checkpoint(&mut prior, &request, &revision, &signer, grant)?
     };
     let checked = admit(&request, &mut b)?;
@@ -522,12 +551,20 @@ fn advance(
             return Ok(vec![]);
         }
         if let Some(parent)=parent{
+            if recovered.is_some()||!recovery_base.is_null(){return Err("E_PERMISSION: one exact inherited learning origin required".into())}
             let (parameters,inheritance)=refinement::prepare(parent,&request,&checked,signer.parse()?,&work,saved.is_null(),&mut b)?;
             if !base.is_null()&&base!=inheritance{return Err("E_STALE: refinement parent differs from the signed continued revision".into());}
             if !saved.is_null()&&base.is_null(){return Err("E_STALE: an initial job cannot become a refinement midway".into());}
             base=inheritance;
             if !parameters.is_null(){warm=Some(parameters);}
         }else if !base.is_null(){return Err("E_PERMISSION: continued refinement requires its exact authenticated parent".into());}
+        if let Some(raw)=recovered{
+            if request["authority"].get("refinementFocus").is_some(){return Err("E_PERMISSION: recovery requires full current-evidence acquisition".into())}
+            let (parameters,origin)=recovery::prepare(raw,&request,&checked,&signer,&work,saved.is_null(),&mut b)?;
+            if !recovery_base.is_null()&&recovery_base!=origin{return Err("E_STALE: recovered origin differs from the signed continued revision".into())}
+            if !saved.is_null()&&recovery_base.is_null(){return Err("E_STALE: an initial job cannot become recovered midway".into())}
+            recovery_base=origin;if !parameters.is_null(){warm=Some(parameters);}
+        }else if !recovery_base.is_null(){return Err("E_PERMISSION: recovery resumption requires its exact signed origin".into())}
         Some(storage::Window::open(
             work,
             &request,
@@ -540,9 +577,10 @@ fn advance(
     } else {
         None
     };
-    if !base.is_null(){
-        let metadata=value_bytes(&base,b.limits.memory_bytes,0)?.checked_add(
-            warm.as_ref().map(|v|value_bytes(v,b.limits.memory_bytes,0)).transpose()?.unwrap_or(0))
+    if !base.is_null()||!recovery_base.is_null(){
+        let warm_metadata=warm.as_ref().map(|v|value_bytes(v,b.limits.memory_bytes,0)).transpose()?.unwrap_or(0);
+        let metadata=value_bytes(&base,b.limits.memory_bytes,0)?.checked_add(value_bytes(&recovery_base,b.limits.memory_bytes,0)?)
+            .and_then(|n|n.checked_add(warm_metadata))
             .ok_or("E_LIMIT: inherited state workspace")?;
         b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(metadata).ok_or("E_RESOURCE_EXHAUSTED: inherited state residency")?;
     }
@@ -611,6 +649,7 @@ fn advance(
         output["refinementBase"]=base;
         output["improvementEvaluated"]=json!(false);
     }
+    if !recovery_base.is_null(){output["recoveryBase"]=recovery_base;output["improvementEvaluated"]=json!(false);}
     output["job"] = request["job"].take();
     output["profile"] = request["profile"].take();
     output["requestSha256"] = json!(revision);

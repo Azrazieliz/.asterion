@@ -2,6 +2,7 @@
 //! never enters the producer. No file write, identity decision or authority
 //! to promote an edition is available here.
 use super::*;
+#[path="native_probe_motion.rs"]mod motion_evidence;
 
 fn number(v:&Value)->Result<f64>{
     v.as_f64().filter(|x|x.is_finite()&&x.abs()<1e12).ok_or_else(||"E_NUMERIC: observation".into())
@@ -91,61 +92,6 @@ fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     Ok(json!({"duplicateFaces":repeated,"jointDiscontinuity":seams,"width":errors[0],"height":errors[1],"depth":errors[2],"degenerateFaces":collapsed,
         "unusedVertices":rows.len()-used.len(),"worstTriangleDistortion":worst,"unboundVertices":unbound,"weightDefect":defect,
         "nonManifoldEdges":incidence.values().filter(|v|v.0>2).count(),"windingConflicts":incidence.values().filter(|v|v.0==2&&v.1!=0).count()}))
-}
-
-fn motion(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let (s,v)=tensor(&p["rawFrames"],5,observation_capacity(b,96)?)?;
-    let (frames,h,w)=(s[2],s[3],s[4]);
-    if s[1]<3||frames<3||h<8||w<8{return Err("E_SHAPE: need adjacent RGB frames".into())}
-    let n=h*w;
-    let gray=|t:usize,x:usize,y:usize|{
-        let i=t*n+y*w+x;
-        0.2126*v[i]+0.7152*v[i+frames*n]+0.0722*v[i+2*frames*n]
-    };
-    let mut track=Vec::<[f64;2]>::new();let mut residual=0.;
-    let mut regional=Vec::<[[f64;2];4]>::new();
-    let mut unsupported=0;
-    let mut ambiguous=0;let mut total=0;
-    for t in 1..frames{
-        let mut shifts=[Vec::new(),Vec::new()];
-        let mut cells=[[0.;2];4];let mut counts=[0usize;4];
-        for y in (3..h-3).step_by(3){for x in (3..w-3).step_by(3){
-            b.charge(16384,0)?;
-            let mut first=f64::INFINITY;let mut second=first;let mut best=[0.;2];
-            for dy in -2isize..=2{for dx in -2isize..=2{
-                let mut err=0.;
-                for j in y-1..=y+1{for i in x-1..=x+1{
-                    err+=(gray(t-1,i,j)-gray(t,(i as isize+dx)as usize,(j as isize+dy)as usize)).abs();
-                }}
-                if err<first{second=first;first=err;best=[dx as f64,dy as f64];}else{second=second.min(err)}
-            }}
-            total+=1;residual+=first/9.;
-            if second-first<1e-6{ambiguous+=1;continue}
-            let cell=(y*2/h)*2+x*2/w;
-            counts[cell]+=1;
-            for k in 0..2{shifts[k].push(best[k]);cells[cell][k]+=best[k];}
-        }}
-        if shifts[0].is_empty(){return Err("E_AMBIGUOUS: unresolved frame displacement".into())}
-        for k in 0..4{
-            if counts[k]==0{unsupported+=1;}
-            for c in 0..2{cells[k][c]/=counts[k].max(1)as f64;}
-        }
-        regional.push(cells);
-        track.push(shifts.map(|mut a|{a.sort_by(f64::total_cmp);(a[a.len()/2]+a[(a.len()-1)/2])*0.5}));
-    }
-    let delta=|k:usize|track.iter().map(|p|p[k]).sum::<f64>();
-    let jitter=track.windows(2).map(|v|(v[0][0]-v[1][0]).abs()+(v[0][1]-v[1][1]).abs()).sum::<f64>()/(frames-2)as f64;
-    let mut shear=0.;
-    for a in regional.windows(2){
-        for (i,j) in [(0,1),(2,3),(0,2),(1,3)]{
-            for k in 0..2{
-                shear+=((a[1][i][k]-a[1][j][k])-(a[0][i][k]-a[0][j][k])).abs();
-            }
-        }
-    }
-    Ok(json!({"relativeMotionJitter":shear/(8*(frames-2))as f64,"untrackedRegions":unsupported,"horizontalTravel":(delta(0)/w as f64-number(&target[0])?).abs(),
-        "verticalTravel":(delta(1)/h as f64-number(&target[1])?).abs(),
-        "velocityVariation":jitter,"motionResidual":residual/total as f64,"ambiguousBlocks":ambiguous}))
 }
 
 // Compare energy envelopes, lag structure and band redistribution separately.
@@ -303,14 +249,11 @@ fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     Ok(json!({"unreachableNodes":nodes.len()-visited.len(),"duplicateKeys":duplicates,
         "missingPaths":missing,"contradictedValues":wrong,"failedRelations":inconsistent}))
 }
-fn text_input(text:&str,n:usize,markers:bool)->Result<Value>{
-    let mut v=Vec::new();
-    if markers{v.push(1u32)}
-    v.extend(text.bytes().map(|x|x as u32+8));
-    if markers{v.push(2)}
-    if v.len()>n||text.trim().is_empty(){return Err("E_SHAPE: complete evidence must fit the acquired lexical window".into())}
-    v.resize(n,0);
-    Ok(json!({"shape":[1,n],"dtype":"int32","values":v}))
+struct TextOnly;
+impl crate::owned_inference::ParameterSource for TextOnly{
+    fn load(&self,_:&str,_:&Value,_:&mut crate::owned_inference::Budget,_:&AtomicBool)->Result<crate::owned_inference::Tensor>{
+        Err("E_PERMISSION: comparison tokenization cannot read parameters".into())
+    }
 }
 fn entailment(v:&Value,target:&Value)->Result<Value>{
     let (_,scores)=tensor(v,2,3)?;
@@ -365,6 +308,34 @@ impl NativeSession{
         if extent>observation_capacity(b,64)?{return Err("E_RESOURCE_EXHAUSTED: comparison lexical workspace".into())}
         Ok(extent)
     }
+    fn probe_text(&self,operation:&str,text:&str,capacity:usize,markers:bool,b:&mut Budget<'_>)->Result<Value>{
+        if text.trim().is_empty(){return Err("E_TYPE: complete comparison text required".into())}
+        let manifest=&self.source.reader.manifest().manifest;
+        let id=manifest.exports.get(operation).ok_or("E_INCOMPLETE: signed comparison tokenizer")?.object.to_string();
+        let mechanism=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: actual comparison lexical mechanism")?;
+        let source=self.source.record("objects",operative::field(&mechanism["payload"],"program")?,b)?.ok_or("E_INCOMPLETE: actual comparison tokenizer program")?;
+        let tokenizer=&source["payload"]["tokenizer"];
+        if !tokenizer.is_object(){return Err("E_MODEL: actual acquired lexical identity table required".into())}
+        let pad=usize::try_from(tokenizer["pad"].as_u64().ok_or("E_MODEL: acquired comparison padding token")?)?;
+        let encoded_capacity=capacity.checked_add(if markers{0}else{2}).ok_or("E_LIMIT: comparison lexical shape")?;
+        let source_bytes=crate::native_program::value_bytes(&source,b.limits.memory_bytes,0)?;
+        let held=crate::native_program::value_bytes(tokenizer,b.limits.memory_bytes,0)?.checked_add(text.len()as u64)
+            .and_then(|v|v.checked_mul(8)).and_then(|v|v.checked_add(source_bytes)).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: comparison tokenizer workspace")?;
+        let available=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: comparison lexical observation")?;
+        let program=json!({"version":1,"origin":"asterion-developed","encode_only":true,"token_capacity":encoded_capacity,
+            "context_encode":{"input":"text","textOnly":true},"tokenizer":tokenizer});
+        let mut numeric=crate::owned_inference::Budget::new(available,b.limits.work.saturating_sub(b.work));
+        let encoded=crate::owned_decode::encode(&program,&json!({"text":text}),&TextOnly,&mut numeric,b.cancellation());
+        b.record_observed(numeric.work,0,false)?;
+        let encoded=encoded?;
+        let used=usize::try_from(encoded["tokenCount"].as_u64().filter(|v|*v>=2).ok_or("E_SHAPE: complete signed comparison tokenization")?)?;
+        let values=encoded["tokens"]["values"].as_array().filter(|v|v.len()==encoded_capacity&&used<=v.len()).ok_or("E_SHAPE: comparison token extent")?;
+        let selected=if markers{&values[..used]}else{&values[1..used-1]};
+        if selected.len()>capacity{return Err("E_CAPACITY: complete comparison text exceeds actual lexical head".into())}
+        let mut ids=Vec::new();ids.try_reserve_exact(capacity)?;
+        for value in selected{ids.push(usize::try_from(value.as_u64().ok_or("E_TYPE: comparison token identity")?)?);}
+        ids.resize(capacity,pad);Ok(json!({"shape":[1,capacity],"dtype":"int32","values":ids}))
+    }
     pub(super) fn production_probe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
@@ -390,17 +361,18 @@ impl NativeSession{
             self.check_output_retention(&r["dependencies"],"local",&cancel)?;
             Ok(r["result"].take())
         };
+        let mut details=Value::Null;
         let (output,errors,scope)=if profile==7{
-            let r=call("writing/semantic-entailment",json!({"brief_tokens":text_input(brief,self.probe_input_slots("writing/semantic-entailment","brief_tokens",b)?,true)?,
-                "plan_tokens":text_input(operative::field(case,"argument")?,self.probe_input_slots("writing/semantic-entailment","plan_tokens",b)?,true)?,
-                "statement_tokens":text_input(operative::field(case,"statement")?,self.probe_input_slots("writing/semantic-entailment","statement_tokens",b)?,true)?}),b)?;
+            let r=call("writing/semantic-entailment",json!({"brief_tokens":self.probe_text("asterion.request.decode",brief,self.probe_input_slots("writing/semantic-entailment","brief_tokens",b)?,true,b)?,
+                "plan_tokens":self.probe_text("asterion.request.decode",operative::field(case,"argument")?,self.probe_input_slots("writing/semantic-entailment","plan_tokens",b)?,true,b)?,
+                "statement_tokens":self.probe_text("asterion.request.decode",operative::field(case,"statement")?,self.probe_input_slots("writing/semantic-entailment","statement_tokens",b)?,true,b)?}),b)?;
             let errors=entailment(&r["outputs"]["logits"],target)?;
             (r,errors,"three-way semantic consistency only")
         }else if profile==8{
             let mut labels=m.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/perception"));
             let label=labels.next().ok_or("E_INCOMPLETE: perception")?;
             if labels.next().is_some(){return Err("E_AMBIGUOUS: perception".into())}
-            let ctx=call(&format!("owned/{label}/context"),json!({"tokens":text_input(brief,self.probe_input_slots(&format!("owned/{label}/context"),"tokens",b)?,false)?}),b)?;
+            let ctx=call(&format!("owned/{label}/context"),json!({"tokens":self.probe_text(&format!("owned/{label}/lexical"),brief,self.probe_input_slots(&format!("owned/{label}/context"),"tokens",b)?,false,b)?}),b)?;
             let r=call(&format!("owned/{label}/perception"),json!({"image":q["image"],"native":ctx["outputs"]["context"]}),b)?;
             let errors=localization(&r["outputs"]["mask_logits"],target,b)?;
             (r,errors,"mask support for an annotated rectangle, no identity decision")
@@ -419,7 +391,8 @@ impl NativeSession{
             if !p.is_object(){return Err("E_INCOMPLETE: missing operational observation".into())}
             let (errors,scope)=match profile{
                 3=>(geometry(p,target,b)?,"mesh incidence, proportions and skin binding"),
-                4=>(motion(p,target,b)?,"short-range screen motion, excludes articulated contacts"),
+                4=>{let mut measured=motion_evidence::measure(p,target,b)?;details=measured["details"].take();
+                    (measured["errors"].take(),"multiscale bidirectionally checked screen correspondence; excludes inferred articulated contacts")},
                 5|6=>(acoustic(p,target,profile==6,usize::try_from(r["objects"][0]["payload"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual produced audio clock")?)?,b)?,"acoustic reference only, excludes musical intent, language and speaker identity"),
                 _=>(tree_errors(&p["typedTree"],target,b)?,"proposal tree and expected facts only, downstream operation untested")
             };
@@ -427,7 +400,7 @@ impl NativeSession{
         };
         let digest=operative::digest_metered("production-probe", &output,&mut |n|b.charge(n,0))?;
         let r=json!({"revision":self.source.revision(),"outputDigest":digest,"errors":errors,"scope":scope,
-            "qualityAccepted":false,"canonicalWrite":false});
+            "details":details,"qualityAccepted":false,"canonicalWrite":false});
         b.output(&r)?;Ok(r)
         })
     }

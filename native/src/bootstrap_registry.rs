@@ -166,6 +166,7 @@ fn registry(
         "components":components,"stages":source["acquisitionComponents"],
         "cursors":proof["checkpoint"]["cursors"],"movedParameters":proof["movedParameters"]});
     if let Some(change)=proof["refinementBase"].get("capacityMigration"){lineage["capacityMigration"]=change.clone();}
+    if let Some(origin)=proof.get("recoveryBase"){lineage["recoveryOrigin"]=origin.clone();}
     if let Some(focus)=request["authority"].get("refinementFocus"){lineage["refinementFocus"]=focus.clone();}
     // Native spans are retrieved only through the host's immutable job
     // grant. No content address is ever interpreted as a filesystem path.

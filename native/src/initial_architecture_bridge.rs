@@ -3,6 +3,37 @@
 use super::*;
 
 #[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_recovered0(
+    mut env:JNIEnv,_:JClass,request:JByteArray,previous:JByteArray,key:JByteArray,
+    root:JByteArray,maximum:jni::sys::jlong,recovered:JByteArray)->jbyteArray{
+    let result=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
+        let admission=host::begin_abi_admission()?;
+        if admission.memory_limit()<(16<<20)||
+            !(1..=REQUEST as i32).contains(&env.get_array_length(&request)?)||
+            !(0..=PROGRESS as i32).contains(&env.get_array_length(&previous)?)||
+            !(1..=PROGRESS as i32).contains(&env.get_array_length(&recovered)?)||
+            !(1..=4096).contains(&env.get_array_length(&root)?)||env.get_array_length(&key)?!=32{
+            return Err("E_LIMIT: recovered acquisition wire".into());
+        }
+        let signer=Digest(env.convert_byte_array(&key)?.try_into().map_err(|_|"E_TYPE: local signing key digest")?);
+        let root:std::path::PathBuf=String::from_utf8(env.convert_byte_array(&root)?)?.into();
+        let bytes=advance_recovered(&env.convert_byte_array(&request)?,&env.convert_byte_array(&previous)?,
+            signer,admission.memory_limit(),&root,u64::try_from(maximum)?,
+            &env.convert_byte_array(&recovered)?,&AtomicBool::new(false))?;
+        Ok(env.byte_array_from_slice(&bytes)?.into_raw())
+    }));
+    match result{
+        Ok(Ok(reply))=>reply,
+        failure=>{
+            let message=match failure{Ok(Err(error))=>error.to_string(),_=>"E_INTERNAL: recovered acquisition interrupted".into()};
+            #[cfg(target_os="android")] crate::android::report_diagnostic(&mut env,&message);
+            #[cfg(not(target_os="android"))] {let _=env.throw_new("java/io/IOException",message);}
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_expand0(
     mut env:JNIEnv,_:JClass,proposal:JByteArray,plan:JByteArray)->jbyteArray{
     let result=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{

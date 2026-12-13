@@ -430,6 +430,57 @@ impl Storage{
             return Err("E_INTEGRITY: portable acquisition return differs from the actually executed numerical acquisition".into());
         }Ok(())
     }
+    /// Persist an authenticated inherited/initialized seed without producing
+    /// an acquisition-result attestation or inventing a completed optimizer run.
+    pub(super) fn persist_seed(&self,checkpoint:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        let rows=checkpoint["parameters"].as_object().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: seed parameter bank")?;
+        for row in rows.values(){
+            b.charge(1,c)?;
+            if row["step"].as_u64().is_none()||row["acquisition"]["updates"]!=row["step"]{
+                return Err("E_INTEGRITY: explicit seed learning clock".into())
+            }
+            for (key,dtype) in [("tensor","f32le"),("first","f64le"),("second","f64le")]{
+                if row[key]["dtype"]!=dtype||row[key]["shape"]!=row["tensor"]["shape"]{
+                    return Err("E_INTEGRITY: seed master and optimizer representations differ".into())
+                }
+                self.validate_record(&row[key],key=="second",b,c)?;
+            }
+        }
+        self.publish_parameters(checkpoint,b,c)
+    }
+    fn publish_parameters(&self,checkpoint:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        b.with_live_scope(|b|{
+            // Only the exact returned checkpoint can make numerical spans
+            // durable. Scratch-only activations and intermediate gradients
+            // cannot be referenced by a published state or by another call.
+            let mut records=Vec::new();
+            if let Some(rows)=checkpoint["parameters"].as_object(){
+                let pointers=(rows.len()as u64).checked_mul((3*std::mem::size_of::<&Value>())as u64).and_then(|n|n.checked_add(512))
+                    .ok_or("E_LIMIT: checkpoint publication record index")?;
+                b.reserve(pointers)?;
+                records.try_reserve_exact(rows.len().checked_mul(3).ok_or("E_LIMIT: checkpoint publication record count")?)?;
+                for row in rows.values(){b.charge(1,c)?;for name in ["tensor","first","second"]{records.push(&row[name]);}}
+            }
+            self.retain_live(&records,b,c)?;
+            for record in records{
+                for span in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: result checkpoint spans")?{
+                    b.charge(1,c)?;self.authorize(span)?;
+                    let key=operative::field(span,"sha256")?;
+                    let present=self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains(key);
+                    if !present{continue;}
+                    self.read_span(span,b,c,|_|Ok(()))?;
+                    let canonical=span_path(&self.root,span)?;let scratch=scratch_path(&self.root,span)?;
+                    if canonical.exists(){return Err("E_CONFLICT: canonical span appeared inside exclusive work transaction".into());}
+                    operative::durable::replace(&scratch,&canonical)?;
+                    self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.remove(key);
+                }
+            }
+            if !self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.is_empty(){
+                return Err("E_INVARIANT: unpublished scratch retained by acquisition".into());
+            }
+            Ok(())
+        })
+    }
     pub(super) fn descriptor(&self,record:&Value,shape:&Value,dtype:&str,width:u64,b:&mut Budget<'_>)->Result<(Value,Vec<Value>)>{
         if record["dtype"]!=dtype||&record["shape"]!=shape{return Err("E_INTEGRITY: acquired parameter/optimizer representation differs from its owned graph".into());}
         let expected=u64::try_from(extent(&integers(shape)?)?)?.checked_mul(width).ok_or("E_LIMIT: actual acquired parameter extent")?;
@@ -766,37 +817,9 @@ impl CheckpointStorage for Storage{
             b.reserve(scratch)?;
             operative::digest_metered("native-acquisition-result",result,&mut |n|b.charge(n,c))
         })?;
-        b.with_live_scope(|b|{
-            // Only the exact returned checkpoint can make numerical spans
-            // durable. Scratch-only activations and intermediate gradients
-            // cannot be referenced by a published state or by another call.
-            let mut records=Vec::new();
-            if let Some(rows)=result["checkpoint"]["parameters"].as_object(){
-                let pointers=(rows.len()as u64).checked_mul((3*std::mem::size_of::<&Value>())as u64).and_then(|n|n.checked_add(512))
-                    .ok_or("E_LIMIT: checkpoint publication record index")?;
-                b.reserve(pointers)?;
-                records.try_reserve_exact(rows.len().checked_mul(3).ok_or("E_LIMIT: checkpoint publication record count")?)?;
-                for row in rows.values(){b.charge(1,c)?;for name in ["tensor","first","second"]{records.push(&row[name]);}}
-            }
-            self.retain_live(&records,b,c)?;
-            for record in records{
-                for span in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: result checkpoint spans")?{
-                    b.charge(1,c)?;self.authorize(span)?;
-                    let key=operative::field(span,"sha256")?;
-                    let present=self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains(key);
-                    if !present{continue;}
-                    self.read_span(span,b,c,|_|Ok(()))?;
-                    let canonical=span_path(&self.root,span)?;let scratch=scratch_path(&self.root,span)?;
-                    if canonical.exists(){return Err("E_CONFLICT: canonical span appeared inside exclusive work transaction".into());}
-                    operative::durable::replace(&scratch,&canonical)?;
-                    self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.remove(key);
-                }
-            }
-            if !self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.is_empty(){
-                return Err("E_INVARIANT: unpublished scratch retained by acquisition".into());
-            }
-            *self.result.lock().map_err(|_|"E_INTERNAL: observed acquisition result")?=Some(digest);Ok(())
-        })
+        self.publish_parameters(&result["checkpoint"],b,c)?;
+        *self.result.lock().map_err(|_|"E_INTERNAL: observed acquisition result")?=Some(digest);
+        Ok(())
     }
 }
 

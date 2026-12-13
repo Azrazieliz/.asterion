@@ -83,11 +83,18 @@ fn sequence(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Op
     let distance=previous[t.len()];measured(distance as f64/t.len().max(1)as f64,a.len().max(t.len()).max(1),
         json!({"edits":distance,"actualTokens":a.len(),"truthTokens":t.len(),"tokenization":mode,"alignment":"independent-dynamic-programming"}))
 }
-fn voice_recognition(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+fn voice_recognition(side:&Value,actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let owner=operative::field(spec,"recognizerNamespace")?;
     let revision=operative::field(spec,"recognizerRevision")?;
     let producer=operative::field(truth,"producerNamespace")?;
-    let sha=operative::field(truth,"audioSha256")?;
+    let sha=if spec.get("artifactSha256Pointer").is_some(){
+        component_actual_path(&spec["artifactSha256Pointer"])?;
+        if !operative::field(spec,"artifactSha256Pointer")?.ends_with("/sha256"){
+            return Err("E_EVIDENCE: actual synthesized audio artifact binding".into())
+        }
+        pointer(side,&spec["artifactSha256Pointer"])?.and_then(Value::as_str)
+            .ok_or("E_EVIDENCE: independently decoded generated audio digest")?
+    }else{operative::field(truth,"audioSha256")?};
     if owner==producer||actual["recognizer"]["namespace"]!=owner||actual["recognizer"]["revision"]!=revision||
         sha.len()!=64||!sha.bytes().all(|byte|byte.is_ascii_hexdigit())||actual["source"]["sha256"]!=sha{
         return Err("E_EVIDENCE: exact original audio and a distinct pinned independent recognizer".into());
@@ -575,10 +582,11 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         "point-samples"=>points(actual,truth,spec,b),"protected-rgba"=>protected(actual,truth,spec,b),"waveform"=>waveform(actual,truth,spec,b),
         "spectral-window"=>spectrum(actual,truth,spec,b),"acoustic-decay"=>audio::decay(actual,truth,spec,b),
         "acoustic-arrivals"=>audio::arrivals(actual,truth,spec,b),
-        "voice-periodicity"=>audio::pitch(actual,truth,spec,b),"voice-recognition-edits"=>voice_recognition(actual,truth,spec,b),
+        "voice-periodicity"=>audio::pitch(actual,truth,spec,b),"voice-recognition-edits"=>voice_recognition(side,actual,truth,spec,b),
         "stem-additivity"=>audio::stem_sum(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
         "selective-text-edits"=>writing::selected_text(actual,truth,spec,b),
         "writing-commitments"=>writing::commitments(actual,truth,spec,b),
+        "writing-global-consistency"=>writing::global_consistency(actual,truth,spec,b),
         "kinematic-constraints"=>structure::kinematics(side,actual,truth,spec,b),
         "musical-motif-structure"=>structure::motifs(side,actual,truth,spec,b),
         "owner-review"=>owner_review::measure(actual,truth,spec,b),
@@ -599,7 +607,7 @@ pub fn measure(spec:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
         "measurement":spec["measure"],"releaseAcceptance":false,"continuousOrUnobservedClaims":false});
     if spec["kind"]=="exact"{
         result["kind"]=json!("exact");let tolerance=number(&spec["maximumLoss"])?;if tolerance<0.{return Err("E_RANGE: independent exact tolerance".into());}
-        if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"|"owner-review"|"selective-text-edits"|"writing-commitments"|"process-observation"))&&tolerance!=0.{
+        if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"|"owner-review"|"selective-text-edits"|"writing-commitments"|"writing-global-consistency"|"process-observation"))&&tolerance!=0.{
             return Err("E_RANGE: required exact observations cannot admit a failed invariant".into());
         }
         if let Some(value)=candidate{
