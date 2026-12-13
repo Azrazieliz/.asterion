@@ -229,7 +229,7 @@ fn budget(memory: u64, c: &AtomicBool) -> Result<Budget<'_>> {
             work: 16_000_000_000,
             depth: 64,
             output_bytes: PLAN as u64,
-            ..Limits::default()
+            branches: JournalBudget::from_memory(learning_memory(memory)).branches(),
         },
         c,
     ))

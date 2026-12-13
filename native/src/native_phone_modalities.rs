@@ -1,0 +1,270 @@
+//! Frozen, separately routable phone observations. The producer receives only
+//! the original question/input and a fixed seed, never the evaluator's target.
+//! Error axes are measured by the existing independent production observers.
+use super::*;
+
+pub(super) struct Scope {
+    pub role:&'static str, pub metric:&'static str, pub check:&'static str,
+    pub instrument:&'static str, pub profile:&'static str,
+}
+pub(super) fn scope(profile:&str)->Result<Scope>{
+    let (profile,role,metric,check,instrument)=match profile{
+        "E01"=>("E01","illustration-fidelity","palette-and-contour-loss","preserve-contours-and-channels","opaque-illustration-reference"),
+        "E02"=>("E02","render-fidelity","linear-light-render-loss","preserve-light-and-chroma","opaque-digital-render-reference"),
+        "E03"=>("E03","geometry-proportions","normalized-extent-error","protect-topology-and-skin","mesh-dimension-reference"),
+        "E04"=>("E04","screen-displacement","screen-travel-error","preserve-motion-support","tracked-frame-displacement"),
+        "E05"=>("E05","acoustic-reference","music-path-error","preserve-stereo-structure","stereo-pcm16-reference"),
+        "E06"=>("E06","vocal-reference","voicing-path-error","preserve-vocal-structure","stereo-voice-pcm16-reference"),
+        "E07"=>("E07","semantic-entailment","half-squared-probability-error","preserve-correct-decisions","human-labelled-relation"),
+        "E08"=>("E08","foreground-localization","rectangle-mask-loss","preserve-interior-and-exterior","opaque-image-and-box"),
+        "E09"=>("E09","proposal-facts","assertion-failure-rate","preserve-facts-and-tree","independent-tree-assertions"),
+        _=>return Err("E_TYPE: no local observation instrument for this profile".into())
+    };
+    Ok(Scope{profile,role,metric,check,instrument})
+}
+impl Scope{
+    pub fn conditions(&self,rows:&[Value])->Result<BTreeSet<String>>{
+        if self.profile=="E06"{return Ok(BTreeSet::from(["speech".into(),"singing".into()]))}
+        rows.iter().map(|row|Ok(self.condition(row)?.to_owned())).collect()
+    }
+    pub fn condition(&self,row:&Value)->Result<&'static str>{
+        Ok(if self.profile=="E09"{
+            match row["case"]["argument"].as_str(){
+                Some("K01")=>"K01",Some("K02")=>"K02",Some("K03")=>"K03",Some("K04")=>"K04",
+                Some("K05")=>"K05",Some("K06")=>"K06",Some("K07")=>"K07",
+                _=>return Err("E_TYPE: expected Knowledge family".into())
+            }
+        }else if self.profile=="E06"{
+            if row["case"]["notes"].as_array().ok_or("E_TYPE: vocal schedule")?.is_empty(){"speech"}else{"singing"}
+        }else{CONDITION})
+    }
+}
+pub(super) fn revision()->String{
+    hash(&[include_bytes!("native_phone_review.rs").as_slice(),include_bytes!("native_production_probe.rs").as_slice(),
+        include_bytes!("native_phone_modalities.rs").as_slice(),include_bytes!("native_phone_output.rs").as_slice(),
+        include_bytes!("native_probe_motion.rs").as_slice(),include_bytes!("native_probe_topology.rs").as_slice(),
+        include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
+        include_bytes!("native_competence.rs").as_slice()].concat())
+}
+fn physical(s:&str)->Result<()>{
+    if s.len()!=64||s.bytes().any(|c|!c.is_ascii_digit()&&!(b'a'..=b'f').contains(&c)){
+        return Err("E_TYPE: lower-case SHA-256 reference required".into())
+    }
+    decode_hex::<32>(s)?;Ok(())
+}
+// SAF references are projected in private evaluator storage, never in the
+// training/draft or ordinary probe store. Consume one immutable page at a time.
+// The writer uses Android JSON spelling: authenticate the exact bytes *before*
+// parsing, not a second serialization of the decoded numbers.
+fn media(a:&Authority,row:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let pin=operative::field(row,"media")?;physical(pin)?;
+    let dir=a.root.join("media");
+    let path=dir.join(format!("{pin}.json"));
+    if dir.symlink_metadata()?.file_type().is_symlink()||!path.symlink_metadata()?.is_file(){
+        return Err("E_PERMISSION: evaluator-owned media page required".into())
+    }
+    let mut f=File::open(&path)?;
+    let size=f.metadata()?.len();
+    if size==0||size>2<<20||size.saturating_mul(4)>b.limits.memory_bytes{
+        return Err("E_RESOURCE_EXHAUSTED: sealed media projection extent".into())
+    }
+    let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(size)?)?;
+    let mut block=[0u8;16384];
+    while (raw.len()as u64)<size{
+        let n=block.len().min(usize::try_from(size)?-raw.len());
+        b.charge(n as u64*4,n as u64)?;
+        f.read_exact(&mut block[..n])?;raw.extend_from_slice(&block[..n]);
+    }
+    if f.metadata()?.len()!=size||hash(&raw)!=pin{return Err("E_INTEGRITY: sealed media digest changed".into())}
+    let extent=operative::transactions::json_extent(&raw,b)?;
+    if extent>b.limits.memory_bytes/5{return Err("E_RESOURCE_EXHAUSTED: sealed media representation".into())}
+    Ok(serde_json::from_slice(&raw)?)
+}
+fn numeric(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()&&n.abs()<=1_000_000.).ok_or_else(||"E_NUMERIC: prospective reference".into())}
+fn coords(row:&Value,n:usize)->Result<Vec<f64>>{
+    row.as_array().filter(|arr|arr.len()==n).ok_or("E_SHAPE: reference coordinates")?.iter().map(numeric).collect()
+}
+fn valid_tensor(value:&Value,shape:&[usize],samples:usize,b:&mut Budget<'_>)->Result<()>{
+    if value["shape"]!=json!(shape){return Err("E_SHAPE: independent projection".into())}
+    let values=value["values"].as_array().filter(|v|v.len()==samples).ok_or("E_SHAPE: independent reference samples")?;
+    for chunk in values.chunks(1024){
+        b.charge(chunk.len()as u64*16,0)?;
+        if chunk.iter().any(|v|!v.as_f64().is_some_and(|x|(-1.0..=1.0).contains(&x))){return Err("E_NUMERIC: normalized samples".into())}
+    }
+    Ok(())
+}
+pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
+    if s.profile=="E07"{
+        let fields=["brief","argument","statement"].iter().map(|name|Ok(normalized(operative::field(&row["case"],name)?))).collect::<Result<Vec<_>>>()?;
+        let input=operative::digest("phone-observed-input",&json!(fields))?;
+        return Ok((operative::digest("phone-independent-source",&json!([input,row["target"]]))?,input))
+    }
+    // A reference WAV, expected tree or image must not change the input,
+    // pairing, or seed. Only the E08 image is a producer input.
+    let image=if s.profile=="E08"{row.get("media")}else{None};
+    let input=operative::digest("phone-observed-input/2",&json!([s.profile,row["case"],image]))?;
+    Ok((operative::digest("phone-independent-source/2",&json!([input,row["target"],row["media"],row["source"],row["lineage"]]))?,input))
+}
+pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,b:&mut Budget<'_>)->Result<(BTreeSet<String>,bool)>{
+    let case=&row["case"];
+    let mut keys=BTreeSet::new();
+    let mut relation=false;
+    let limit=match s.profile{"E01"|"E02"|"E03"|"E04"=>46,"E05"=>94,"E06"=>456,"E08"=>32,_=>90};
+    for (name,n) in [("brief",limit),("argument",match s.profile{"E03"=>126,"E05"=>254,_=>0})]{
+        if n==0{continue}
+        let field=operative::field(case,name)?;let clean=normalized(field);
+        if field.len()>n||clean.is_empty(){return Err("E_TYPE: invalid independent instruction".into())}
+        // A shared E08 object class is not the independent work; the
+        // actual image is. No other instruction is exempt from exclusion.
+        if s.profile!="E08"{
+            let tag=hash(clean.as_bytes());
+            if excluded.contains(&tag)||excluded.contains(&hash(field.as_bytes())){return Err("E_EVIDENCE: exposed text".into())}
+            keys.insert(format!("text:{tag}"));
+        }
+    }
+    if matches!(s.profile,"E01"|"E02"|"E05"|"E06"|"E08"){
+        let page=media(a,row,b)?;
+        for tag in ["source","media"]{
+            let digest=operative::field(row,tag)?;physical(digest)?;
+            if excluded.contains(digest){return Err("E_EVIDENCE: exposed original or projection".into())}
+            keys.insert(format!("source:{digest}"));
+        }
+        let semantic=operative::digest_metered("independent-projection/1",&page,&mut |n|b.charge(n,0))?;
+        keys.insert(format!("subject:{semantic}"));
+        match s.profile{
+            "E01"|"E02"=>{
+                let rgba=operative::field(&page["target"],"rgba")?;
+                if rgba.len()!=8192||!rgba.bytes().all(|v|v.is_ascii_hexdigit()&&!v.is_ascii_uppercase())||
+                    rgba.as_bytes().chunks_exact(8).any(|p|&p[6..]!=b"ff"){
+                    return Err("E_TYPE: opaque visual reference required".into())
+                }
+                let digest=hash(rgba.as_bytes());
+                if excluded.contains(&digest){return Err("E_EVIDENCE: exposed visual observation".into())}
+                keys.insert(format!("source:{digest}"));
+                let ancestry=row["lineage"].as_array().filter(|v|(3..=35).contains(&v.len())).ok_or("E_EVIDENCE: visual holdout lineage")?;
+                for v in ancestry{
+                    let identity=v.as_str().ok_or("E_TYPE: visual origin")?;physical(identity)?;
+                    if excluded.contains(identity){return Err("E_EVIDENCE: exposed family or ancestry".into())}
+                    keys.insert(format!("source:{identity}"));
+                }
+            },
+            "E08"=>{
+                valid_tensor(&page["image"],&[1,3,16,16],768,b)?;
+                let a=coords(&row["target"],4)?;
+                if page["image"]["dtype"]!="f32le"||!(0.<=a[0]&&a[0]<a[2]&&a[2]<=1.&&0.<=a[1]&&a[1]<a[3]&&a[3]<=1.){
+                    return Err("E_FRAME: normalized foreground rectangle".into())
+                }
+            },
+            _=>{
+                let wave=&page["target"];
+                let rate=if s.profile=="E06"{8000}else{16000};
+                if wave["sampleRate"]!=rate{return Err("E_SHAPE: independent audio clock".into())}
+                let n=usize::try_from(wave["shape"][2].as_u64().filter(|n|(128..=32768).contains(n)).ok_or("E_SHAPE: PCM frames")?)?;
+                valid_tensor(wave,&[1,2,n],2*n,b)?;
+                if s.profile=="E06"{
+                    let phones=case["argument"].as_array().filter(|v|v.len()<=4&&v.iter().all(|x|x.as_u64().is_some()))
+                        .ok_or("E_SHAPE: voice phones")?;
+                    let notes=case["notes"].as_array().filter(|v|v.is_empty()||v.len()==phones.len()).ok_or("E_SHAPE: voice notes")?;
+                    for note in notes{
+                        if !(1.0..=4000.0).contains(&numeric(&note["frequency_hz"])?)||
+                            !note["samples"].as_u64().is_some_and(|n|(1..=1536).contains(&n)){
+                            return Err("E_TYPE: note clock or pitch".into())
+                        }
+                    }
+                }
+            }
+        }
+    }else if s.profile=="E03"{
+        let a=coords(&row["target"],3)?;
+        if a.iter().any(|v|*v<0.)||a.iter().all(|v|*v==0.){return Err("E_SHAPE: mesh dimensions".into())}
+    }else if s.profile=="E04"{
+        coords(&row["target"],2)?;
+        if !case["argument"].as_u64().is_some_and(|n|(1..=65535).contains(&n)){return Err("E_TYPE: frame rate".into())}
+    }else if s.profile=="E09"{
+        if !matches!(case["argument"].as_str(),Some("K01"|"K02"|"K03"|"K04"|"K05"|"K06"|"K07")){
+            return Err("E_SCOPE: exact Knowledge type".into())
+        }
+        let claims=row["target"].as_array().filter(|v|(1..=32).contains(&v.len())).ok_or("E_SHAPE: proposal assertions")?;
+        let mut assertions=BTreeSet::new();
+        for v in claims{
+            let check=|field:&str|->Result<()>{
+                if !v[field].as_array().is_some_and(|path|(1..=32).contains(&path.len())&&path.iter().all(|p|p.as_str().is_some_and(|x|!x.trim().is_empty()))){
+                    return Err("E_SHAPE: nonempty proposal path".into())
+                }Ok(())
+            };
+            check("path")?;
+            if !assertions.insert(operative::digest("proposal-assertion",v)?){return Err("E_EVIDENCE: repeated assertion".into())}
+            if v.get("related").is_some(){
+                check("related")?;relation=true;
+                if v["path"]==v["related"]{return Err("E_TYPE: reflexive proposal assertion".into())}
+                match v["operator"].as_str(){
+                    Some("sum"|"ratio"|"product")=>{check("operand")?;if v["operand"]==v["path"]{return Err("E_TYPE: reflexive operand".into())}},
+                    Some("same"|"different"|"less")=>{},
+                    _=>return Err("E_TYPE: independent assertion relation".into())
+                }
+            }else if !v["literal"].is_string(){return Err("E_TYPE: independent proposal literal".into())}
+        }
+    }
+    Ok((keys,relation))
+}
+pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b:&mut Budget<'_>)->Result<Value>{
+    let p=operative::field(q,"profile")?;
+    let mut probe=json!({"expected":q["target"][side],"namespace":q["target"]["namespace"],
+        "case":row["case"],"profile":p,"seed":vec![0u8;32]});
+    if !historical{probe["target"]=row["target"].clone();}
+    if p=="E08"||(!historical&&matches!(p,"E01"|"E02"|"E05"|"E06")){
+        let mut page=media(a,row,b)?;
+        let field=if p=="E08"{"image"}else{"target"};
+        probe[field]=page[field].take();
+    }
+    if matches!(p,"E03"|"E05"|"E06"){probe["observationPolicy"]=json!("nexus.production-structure/1");}
+    if historical{probe["historicalDigestOnly"]=json!(true);}
+    Ok(probe)
+}
+
+// The statistical gain axis is fixed before exposure. Non-compensating
+// per-case guards below protect secondary dimensions and critical defects.
+// An observation failure, incomplete output or omitted guard never passes.
+pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
+    let x=|k:&str|->Result<f64>{e[k].as_f64().filter(|n|n.is_finite()&&*n>=0.).ok_or_else(||"E_NUMERIC: missing or invalid observation".into())};
+    let bounded=|v:f64|v/(1.+v);
+    let loss=match s.profile{
+        "E01"=>(x("rgbError")?+x("edgeError")?)*0.5,
+        "E02"=>(x("luminanceError")?+x("chromaError")?)*0.5,
+        "E03"=>(x("width")?+x("height")?+x("depth")?)/3.,
+        "E04"=>bounded((x("horizontalTravel")?+x("verticalTravel")?)*0.5),
+        "E05"=>(bounded(x("energyContour")?)+bounded(x("scaleBands")?)+bounded(x("periodicity")?)+bounded(x("recurrence")?))*0.25,
+        "E06"=>(bounded(x("pitchContour")?)+bounded(x("articulationEnvelope")?)+bounded(x("periodicity")?)+bounded(x("energyContour")?))*0.25,
+        "E07"=>x("squaredProbabilityError")?*0.5,
+        "E08"=>(x("boxBrier")?+x("softOverlapLoss")?)*0.5,
+        "E09"=>(x("missingPaths")?+x("contradictedValues")?+x("failedRelations")?)/
+            row["target"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: missing claim set")?.len()as f64,
+        _=>return Err("E_TYPE: unsupported observation".into())
+    };
+    if !loss.is_finite()||!(0.0..=1.0).contains(&loss){return Err("E_NUMERIC: independent loss outside frozen range".into())}
+    Ok(loss)
+}
+pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
+    let read=|e:&Value,k:&str|->Result<f64>{e[k].as_f64().filter(|n|n.is_finite()&&*n>=0.).ok_or_else(||"E_NUMERIC: missing comparison axis".into())};
+    let clean=|keys:&[&str]|->Result<bool>{
+        for key in keys{if read(right,key)?!=0.{return Ok(false)}}Ok(true)
+    };
+    let guard=|keys:&[&str]|->Result<bool>{
+        for key in keys{if read(right,key)?>read(left,key)?{return Ok(false)}}Ok(true)
+    };
+    Ok(match s.profile{
+        "E01"|"E02"=>clean(&["translucent"])?&&guard(&["red","green","blue","edgeError","worstPixel","luminanceError","chromaError"])?,
+        "E03"=>clean(&["duplicateFaces","degenerateFaces","unusedVertices","unboundVertices","nonManifoldEdges","windingConflicts",
+            "disconnectedVertexLinks","branchedVertexLinks"])?&&read(right,"weightDefect")?<=0.001&&
+            guard(&["width","height","depth","weightDefect","jointDiscontinuity","worstTriangleDistortion"])?,
+        "E04"=>clean(&["untrackedRegions"])?&&guard(&["horizontalTravel","verticalTravel","velocityVariation","relativeMotionJitter",
+            "motionResidual","ambiguousBlocks"])?,
+        "E05"|"E06"=>read(right,"dcOffset")?<=0.05&&guard(&["durationSamples","energyContour","scaleBands","periodicity","dcOffset",
+            "pitchContour","articulationEnvelope","jumpExcess","recurrence","relativeTimingDrift","spectralRecurrence",
+            if s.profile=="E06"{"vocalBandPath"}else{"octavePooledPath"}])?,
+        "E07"=>read(left,"competingLabelsAtOrAboveTruth")?>0.||read(right,"competingLabelsAtOrAboveTruth")?==0.,
+        "E08"=>guard(&["boxBrier","softOverlapLoss","interiorMiss","exteriorLeakage"])?,
+        "E09"=>clean(&["unreachableNodes","duplicateKeys","missingPaths","contradictedValues","failedRelations"])?,
+        _=>return Err("E_TYPE: unsupported comparison".into())
+    })
+}

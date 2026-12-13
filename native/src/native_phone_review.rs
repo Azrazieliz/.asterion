@@ -8,9 +8,7 @@ use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
 
 pub(super) enum Next { Progress(Value), Evaluate(Value) }
-const ROLE:&str="semantic-entailment";
-const METRIC:&str="half-squared-probability-error";
-const CHECK:&str="preserve-correct-decisions";
+#[path="native_phone_modalities.rs"]mod modalities;
 const CONDITION:&str="independent-family";
 const MAX_ROWS:usize=512;
 fn one(s:&str)->BTreeSet<String>{BTreeSet::from([s.to_owned()])}
@@ -22,7 +20,7 @@ fn progress(id:&str,phase:&str,done:usize,total:usize)->Next{
 }
 fn role_signature(q:&Value,side:&str,b:&mut Budget<'_>)->Result<String>{
     let session=open(q,side,b)?;
-    session.phone_structure(b)
+    session.phone_structure(operative::field(q,"profile")?,b)
 }
 fn open(q:&Value,side:&str,b:&mut Budget<'_>)->Result<crate::native_session::NativeSession>{
     let target=&q["target"];
@@ -46,12 +44,12 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     }
     let before=role_signature(q,"baseline",b)?;
     let after=role_signature(q,"candidate",b)?;
-    let evaluator=hash(&[include_bytes!("native_phone_review.rs").as_slice(),include_bytes!("native_production_probe.rs").as_slice(),
-        include_bytes!("operative/evolution.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat());
+    let sensor=modalities::scope(operative::field(q,"profile")?)?;
+    let evaluator=modalities::revision();
     let truth=operative::digest("phone-independent-originals",&q["cases"])?;
-    let policy=ReleasePolicy{id:format!("phone/{namespace}/{ROLE}/1"),evaluator_revision:evaluator.clone(),truth_revision:truth,
-        alpha:0.05,authorized_scope:one(ROLE),exact_checks:one(CHECK),minimum_coverage:1.0,
-        metrics:vec![MetricPolicy{id:METRIC.into(),strata:one(CONDITION),minimum_groups:12,loss_min:0.0,loss_max:1.0,
+    let policy=ReleasePolicy{id:format!("phone/{namespace}/{}/1",sensor.role),evaluator_revision:evaluator.clone(),truth_revision:truth,
+        alpha:0.05,authorized_scope:one(sensor.role),exact_checks:one(sensor.check),minimum_coverage:1.0,
+        metrics:vec![MetricPolicy{id:sensor.metric.into(),strata:sensor.conditions(rows)?,minimum_groups:12,loss_min:0.0,loss_max:1.0,
             allowed_degradation:0.0,required_gain:Some(0.01),alpha_share:1.0}]};
     validate_release(&policy)?;
     let policy_digest=operative::digest("release-policy",&serde_json::to_value(&policy)?)?;
@@ -60,34 +58,44 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     let excluded:BTreeSet<String>=serde_json::from_value(q["excluded"].clone())?;
     if excluded.is_empty(){return Err("E_EVIDENCE: complete construction history required".into())}
     let mut subjects=BTreeMap::new();let mut groups=BTreeMap::new();let mut keys=BTreeSet::new();
-    let mut labels=BTreeSet::new();let mut distinct=BTreeSet::new();
+    let mut labels=BTreeSet::new();let mut distinct=BTreeSet::new();let mut related=BTreeSet::new();
+    let mut population=BTreeMap::<&str,BTreeSet<String>>::new();
     for row in rows{
         b.charge(2048,0)?;
         let family=normalized(operative::field(row,"family")?);
         if family.is_empty()||family.len()>256{return Err("E_EVIDENCE: independent source family required".into())}
         let group=hash(family.as_bytes());
-        let label=row["target"].as_u64().filter(|v|*v<=2).ok_or("E_TYPE: independent relation label")?;
-        labels.insert(label);
-        let mut fields=Vec::new();
-        for field in ["brief","argument","statement"]{
-            let original=operative::field(&row["case"],field)?;
-            let value=normalized(original);
-            if value.is_empty()||original.len()>254||excluded.contains(&hash(value.as_bytes()))||excluded.contains(&hash(original.as_bytes())){
-                return Err("E_EVIDENCE: repeated development text or invalid independent case".into())
+        population.entry(sensor.condition(row)?).or_default().insert(group.clone());
+        if sensor.profile=="E07"{
+            let label=row["target"].as_u64().filter(|v|*v<=2).ok_or("E_TYPE: independent relation label")?;
+            labels.insert(label);
+            for field in ["brief","argument","statement"]{
+                let original=operative::field(&row["case"],field)?;
+                let value=normalized(original);
+                if value.is_empty()||original.len()>254||excluded.contains(&hash(value.as_bytes()))||excluded.contains(&hash(original.as_bytes())){
+                    return Err("E_EVIDENCE: repeated development text or invalid independent case".into())
+                }
+                // Rephrasing another field cannot turn a previously exposed
+                // premise or statement into a fresh qualification family.
+                if field!="argument"{
+                    let token=format!("text:{}",hash(value.as_bytes()));
+                    if subjects.insert(token.clone(),group.clone()).is_some_and(|prior|prior!=group){
+                        return Err("E_EVIDENCE: related material must stay in the same family".into())
+                    }
+                    keys.insert(token);
+                }
             }
-            // Rephrasing another field cannot turn a previously exposed
-            // premise or statement into a fresh qualification family.
-            if field!="argument"{
-                let token=format!("text:{}",hash(value.as_bytes()));
+        }else{
+            let (markers,relation)=modalities::admit(&sensor,row,a,&excluded,b)?;
+            if relation{related.insert(sensor.condition(row)?);}
+            for token in markers{
                 if subjects.insert(token.clone(),group.clone()).is_some_and(|prior|prior!=group){
-                    return Err("E_EVIDENCE: related material must stay in the same family".into())
+                    return Err("E_EVIDENCE: shared media, instruction or lineage must stay in the same family".into())
                 }
                 keys.insert(token);
             }
-            fields.push(value);
         }
-        let input=operative::digest("phone-observed-input",&json!(fields))?;
-        let source=operative::digest("phone-independent-source",&json!([input,label]))?;
+        let (source,input)=modalities::evidence(&sensor,row)?;
         if !distinct.insert(input.clone())||excluded.contains(&source)||excluded.contains(&group){
             return Err("E_EVIDENCE: duplicate or exposed independent case".into())
         }
@@ -96,21 +104,25 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         partition.sealed.insert(source.clone());
         partition.evidence.insert(source.clone(),Evidence{id:source.clone(),kind:EvidenceKind::IndependentWitness,
             source_digest:source,provenance_group:group,derived_from:BTreeSet::new(),subject_groups:one(&input),
-            rights:json!({"evaluate":true,"learn":false}),instrument:json!("human-labelled-relation"),
-            coordinate_or_time:Value::Null,uncertainty:json!("evaluator-declared"),scope:ROLE.into()});
+            rights:json!({"evaluate":true,"learn":false}),instrument:json!(sensor.instrument),
+            coordinate_or_time:Value::Null,uncertainty:json!("evaluator-declared"),scope:sensor.role.into()});
     }
-    if groups.values().collect::<BTreeSet<_>>().len()<12||labels.len()!=3{return Err("E_INCOMPLETE: all three relation labels required".into())}
+    if sensor.conditions(rows)?.iter().any(|k|population.get(k.as_str()).is_none_or(|groups|groups.len()<12)){
+        return Err("E_INCOMPLETE: 12 independent families per observation condition required".into())
+    }
+    if sensor.profile=="E07"&&labels.len()!=3{return Err("E_INCOMPLETE: all three relation labels required".into())}
+    if sensor.profile=="E09"&&population.keys().any(|k|!related.contains(k)){return Err("E_INCOMPLETE: relational proposal assertion required".into())}
     partition.validate_bounded(b)?;
     let partition_digest=operative::digest("evidence-partition",&serde_json::to_value(&partition)?)?;
     let limits:Limits=serde_json::from_value(q["budget"].clone())?;
-    let scope=one(ROLE);
-    let contract=Contract{schema:"asterion.competence-contract/1".into(),profile:"E07".into(),activation:"scoped_components".into(),
+    let scope=one(sensor.role);
+    let contract=Contract{schema:"asterion.competence-contract/1".into(),profile:sensor.profile.into(),activation:"scoped_components".into(),
         baseline:baseline.clone(),candidate:candidate.clone(),baseline_sha256:operative::field(&q["target"],"baselineSha256")?.into(),
         candidate_sha256:operative::field(&q["target"],"candidateSha256")?.into(),baseline_architecture:before,candidate_architecture:after,
-        components:BTreeMap::from([(ROLE.into(),crate::native_competence::Component{before:Some(baseline.clone()),after:Some(candidate.clone()),
+        components:BTreeMap::from([(sensor.role.into(),crate::native_competence::Component{before:Some(baseline.clone()),after:Some(candidate.clone()),
             uses:BTreeSet::new(),independently_routable:true,parameters:BTreeSet::new()})]),
-        capabilities:BTreeMap::from([(ROLE.into(),crate::native_competence::Capability{components:one(ROLE),conditions:one(CONDITION),
-            metrics:one(METRIC),exact_checks:one(CHECK),requirement:"improve".into(),critical:true})]),
+        capabilities:BTreeMap::from([(sensor.role.into(),crate::native_competence::Capability{components:one(sensor.role),conditions:sensor.conditions(rows)?,
+            metrics:one(sensor.metric),exact_checks:one(sensor.check),requirement:"improve".into(),critical:true})]),
         dependencies_before:BTreeMap::new(),dependencies_after:BTreeMap::new(),
         resource_ceilings:BTreeMap::from([("work".into(),limits.work),("readBytes".into(),limits.read_bytes),
             ("outputBytes".into(),limits.output_bytes),("branches".into(),limits.branches)]),
@@ -138,11 +150,6 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     a.new_file(&format!("frozen-{id}.json"),&frozen,b)?;
     state.allocations.insert(id.into(),allocation);a.store(state,parent,b)?;Ok(())
 }
-fn evidence(row:&Value)->Result<(String,String)>{
-    let fields=["brief","argument","statement"].iter().map(|name|Ok(normalized(operative::field(&row["case"],name)?))).collect::<Result<Vec<_>>>()?;
-    let input=operative::digest("phone-observed-input",&json!(fields))?;
-    Ok((operative::digest("phone-independent-source",&json!([input,row["target"]]))?,input))
-}
 fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<()>{
     let name=format!("arm-{id}-{index}.json");
     let started=format!("intent-{id}-{index}.json");
@@ -163,10 +170,20 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
         sub.memory_bytes=old.memory_bytes*3/4;
         b.limits=sub;
         let observed=(||->Result<Value>{
-            let session=open(q,side,b)?;
-            let probe=json!({"expected":q["target"][side],"namespace":q["target"]["namespace"],
-                "case":row["case"],"target":row["target"],"seed":vec![0u8;32]});
-            session.phone_observe(&probe,b,flag)
+            if q["profile"]=="E07"{
+                // Preserve both the original arm workspace and its exact observed
+                // output for an interrupted, already-frozen Writing comparison.
+                let session=open(q,side,b)?;
+                let probe=modalities::probe(q,row,a,side,false,b)?;
+                return session.phone_observe(&probe,b,flag)
+            }
+            let probe=modalities::probe(q,row,a,side,false,b)?;
+            let held=crate::native_program::value_bytes(&probe,b.limits.memory_bytes,0)?;
+            let cap=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: sealed observation input")?;
+            b.with_memory_cap(cap,|b|{
+                let session=open(q,side,b)?;
+                session.phone_observe(&probe,b,flag)
+            })
         })();
         b.limits=old;
         b.check()?;
@@ -183,7 +200,8 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
     let envelope=a.envelope("phone-observed-arm",&result)?;
     a.new_file(&name,&envelope,b)
 }
-fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index:usize,side:&str,b:&mut Budget<'_>)->Result<(Trial,bool)>{
+fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index:usize,side:&str,b:&mut Budget<'_>)->Result<(Trial,Value)>{
+    let sensor=modalities::scope(&contract.profile)?;
     let path=a.root.join(format!("arm-{}-{index}.json",allocation.id));
     let envelope=operative::transactions::read_json_bounded(&path,65536,b)?;
     b.charge(6_400_000,0)?;
@@ -192,34 +210,37 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
     if record["allocation"]!=allocation.id||record["index"]!=index||record["side"]!=side||record["revision"]!=expected.as_str(){
         return Err("E_INTEGRITY: mismatched signed observation".into())
     }
-    let (source,input)=evidence(row)?;
+    let (source,input)=modalities::evidence(&sensor,row)?;
     let group=allocation.evidence_groups.get(&source).ok_or("E_EVIDENCE: original not allocated")?;
-    let mut value=Trial{evidence:source,independent_group:group.clone(),stratum:CONDITION.into(),input_digest:input,
+    let mut value=Trial{evidence:source,independent_group:group.clone(),stratum:sensor.condition(row)?.into(),input_digest:input,
         seed:"00".repeat(32),budget:contract.resource_ceilings.clone(),output_digests:BTreeMap::new(),losses:BTreeMap::new(),
         exact_results:BTreeMap::new(),resources:if record["resources"].is_object(){serde_json::from_value(record["resources"].clone())?}else{BTreeMap::new()},
         completed:false};
-    if record.get("failure").is_some(){return Ok((value,false))}
+    if record.get("failure").is_some(){return Ok((value,Value::Null))}
     let observation=&record["observation"];
     if observation["revision"]!=expected.as_str(){return Err("E_INTEGRITY: observed wrong producer".into())}
-    let loss=observation["errors"]["squaredProbabilityError"].as_f64().filter(|v|(0.0..=2.0).contains(v)).ok_or("E_NUMERIC: independent squared probability error")?;
-    let correct=observation["errors"]["competingLabelsAtOrAboveTruth"].as_u64().ok_or("E_TYPE: independent classification")?==0;
-    value.losses.insert(METRIC.into(),loss*0.5);
-    value.output_digests.insert(ROLE.into(),operative::field(observation,"outputDigest")?.into());
-    value.completed=true;Ok((value,correct))
+    if observation["canonicalWrite"]!=false||observation["qualityAccepted"]!=false{
+        return Err("E_SCOPE: observation carried product authority".into())
+    }
+    let errors=&observation["errors"];
+    value.losses.insert(sensor.metric.into(),modalities::loss(&sensor,errors,row)?);
+    value.output_digests.insert(sensor.role.into(),operative::field(observation,"outputDigest")?.into());
+    value.completed=true;Ok((value,errors.clone()))
 }
 fn signed_batch(q:&Value,a:&Authority,allocation:&Allocation,rows:&[Value],b:&mut Budget<'_>)->Result<Next>{
     let contract=allocation.competence.as_ref().ok_or("E_INTEGRITY: missing contract")?;
+    let sensor=modalities::scope(&contract.profile)?;
     let mut old=Cell{producer:contract.baseline.clone(),producer_sha256:contract.baseline_sha256.clone(),dependencies:BTreeMap::new(),trials:BTreeMap::new()};
     let mut new=Cell{producer:contract.candidate.clone(),producer_sha256:contract.candidate_sha256.clone(),dependencies:BTreeMap::new(),trials:BTreeMap::new()};
     let mut pairs=Vec::new();let mut exact=true;
     for (i,row) in rows.iter().enumerate(){
         let (left,prior)=trial(a,allocation,contract,row,2*i,"baseline",b)?;
         let (mut right,next)=trial(a,allocation,contract,row,2*i+1,"candidate",b)?;
-        let protected=left.completed&&right.completed&&(!prior||next);
-        right.exact_results.insert(CHECK.into(),protected);exact&=protected;
+        let protected=left.completed&&right.completed&&modalities::preserve(&sensor,&prior,&next)?;
+        right.exact_results.insert(sensor.check.into(),protected);exact&=protected;
         if left.completed&&right.completed{
-            pairs.push(PairedObservation{metric:METRIC.into(),stratum:CONDITION.into(),independent_group:left.independent_group.clone(),
-                baseline_loss:left.losses[METRIC],candidate_loss:right.losses[METRIC]});
+            pairs.push(PairedObservation{metric:sensor.metric.into(),stratum:left.stratum.clone(),independent_group:left.independent_group.clone(),
+                baseline_loss:left.losses[sensor.metric],candidate_loss:right.losses[sensor.metric]});
         }
         old.trials.insert(i.to_string(),left);new.trials.insert(i.to_string(),right);
     }
@@ -230,7 +251,7 @@ fn signed_batch(q:&Value,a:&Authority,allocation:&Allocation,rows:&[Value],b:&mu
     a.new_file(&format!("observed-{}.json",allocation.id),&proof,b)?;
     let batch=EvaluationBatch{allocation:allocation.id.clone(),baseline:contract.baseline.clone(),candidate:contract.candidate.clone(),
         evaluator_revision:allocation.policy.evaluator_revision.clone(),truth_revision:allocation.policy.truth_revision.clone(),
-        attempted:rows.len()as u64,completed:pairs.len()as u64,observations:pairs,exact_results:BTreeMap::from([(CHECK.into(),exact)]),
+        attempted:rows.len()as u64,completed:pairs.len()as u64,observations:pairs,exact_results:BTreeMap::from([(sensor.check.into(),exact)]),
         signed_by:a.namespace.clone(),signature:Value::Null};
     let mut body=serde_json::to_value(&batch)?;
     body.as_object_mut().ok_or("E_TYPE: batch")?.remove("signature");
@@ -239,9 +260,42 @@ fn signed_batch(q:&Value,a:&Authority,allocation:&Allocation,rows:&[Value],b:&mu
     Ok(Next::Evaluate(json!({"target":q["target"],"batch":body,"deliverIndependentOutcome":true,
         "competenceObservation":value,"competenceObservationProof":proof["proof"]})))
 }
+// Byte-exact SHA-256 of native_phone_review.rs + native_production_probe.rs
+// + operative/evolution.rs + native_competence.rs, in the original order at
+// 3554a2d3 and efb182a6. No legacy digest can mint a new allocation. Only
+// authenticated state for the original unchanged entailment rule can resume;
+// a different profile, policy or observation instrument remains stale.
+fn writing_compatibility(allocation:&Allocation,q:&Value,b:&mut Budget<'_>)->Result<bool>{
+    let policy=&allocation.policy;
+    if q["profile"]!="E07"||!matches!(policy.evaluator_revision.as_str(),
+        "8759809b6ba0e07cf5da5cbb3c48a6fc1763b492d99a9896391e76c52226a219"|
+        "b39689148269ed92992b3484d163ee6c6e0c89968a2f7574711f2ddef59831b8"){
+        return Ok(false)
+    }
+    let Some(c)=&allocation.competence else{return Ok(false)};
+    let limits:Limits=serde_json::from_value(q["budget"].clone())?;
+    let role="semantic-entailment";
+    let p=ReleasePolicy{id:format!("phone/{}/{role}/1",allocation.namespace),evaluator_revision:policy.evaluator_revision.clone(),
+        truth_revision:policy.truth_revision.clone(),alpha:0.05,authorized_scope:one(role),
+        exact_checks:one("preserve-correct-decisions"),minimum_coverage:1.0,
+        metrics:vec![MetricPolicy{id:"half-squared-probability-error".into(),strata:one(CONDITION),minimum_groups:12,
+            loss_min:0.,loss_max:1.,allowed_degradation:0.,required_gain:Some(0.01),alpha_share:1.}]};
+    let exact=serde_json::to_value(&p)?;
+    if serde_json::to_value(policy)?!=exact||allocation.policy_digest!=operative::digest("release-policy",&exact)?||
+        allocation.scope!=one(role)||allocation.release!=p.id||c.profile!="E07"||c.activation!="scoped_components"||
+        !c.dependencies_before.is_empty()||!c.dependencies_after.is_empty()||c.components.len()!=1||c.capabilities.len()!=1||
+        !c.components.contains_key(role)||!c.capabilities.contains_key(role)||c.candidate!=allocation.candidate||c.baseline!=allocation.baseline||
+        c.resource_ceilings!=BTreeMap::from([("work".into(),limits.work),("readBytes".into(),limits.read_bytes),
+            ("outputBytes".into(),limits.output_bytes),("branches".into(),limits.branches)]){
+        return Ok(false)
+    }
+    c.validate(policy,&allocation.scope,b)?;
+    Ok(true)
+}
 pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<String>,b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<Next>{
-    if q["profile"]!="E07"||q["independentCustody"]!=true||q["target"].get("initialRequestDigest").is_some(){
-        return Err("E_PERMISSION: separately controlled sealed Writing references required".into())
+    let sensor=modalities::scope(operative::field(q,"profile")?)?;
+    if q["independentCustody"]!=true||InitialComparison::target(&q["target"])?.is_some(){
+        return Err("E_PERMISSION: separately controlled sealed references required".into())
     }
     let rows=q["cases"].as_array().filter(|rows|(3..=MAX_ROWS).contains(&rows.len())).ok_or("E_LIMIT: sealed observation extent")?;
     if (rows.len()as u64)*131072>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: observation replay workspace".into())}
@@ -258,8 +312,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         return Ok(progress(&id,"reserved",0,total))
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
-        allocation.policy.evaluator_revision!=hash(&[include_bytes!("native_phone_review.rs").as_slice(),include_bytes!("native_production_probe.rs").as_slice(),
-            include_bytes!("operative/evolution.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat()){
+        (allocation.policy.evaluator_revision!=modalities::revision()&&!writing_compatibility(allocation,q,b)?){
         return Err("E_STALE: sealed evidence or native evaluator revision changed".into())
     }
     if let Some(check)=q.get("historicalReplay"){
@@ -272,14 +325,19 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         let row=rows.get(index).ok_or("E_SCOPE: historical case")?;
         let contract=allocation.competence.as_ref().ok_or("E_INTEGRITY: retained contract")?;
         let (old,_)=trial(a,allocation,contract,row,index*2+1,"candidate",b)?;
-        let expected=old.output_digests.get(ROLE).ok_or("E_INCOMPLETE: historical output")?;
+        let expected=old.output_digests.get(sensor.role).ok_or("E_INCOMPLETE: historical output")?;
         let session=open(q,"candidate",b)?;
-        let observed=session.routed_entailment(&json!({"expected":contract.candidate,"case":row["case"]}),b,flag)?;
+        let observed=if sensor.profile=="E07"{
+            session.routed_entailment(&json!({"expected":contract.candidate,"case":row["case"]}),b,flag)?
+        }else{
+            let probe=modalities::probe(q,row,a,"candidate",true,b)?;
+            session.phone_observe(&probe,b,flag)?
+        };
         let digest=operative::field(&observed,"outputDigest")?;
         let body=json!({"schema":"asterion.retired-replay/1","allocation":id,"certificate":certificate,
             "candidateSha256":contract.candidate_sha256,"index":index,"historical":true,
             "expected":expected,"actual":digest,"matched":digest==expected.as_str(),"resources":b.receipt()});
-        let (receipt,_)=a.record("retired-entailment-replay",&body,b)?;
+        let (receipt,_)=a.record(if sensor.profile=="E07"{"retired-entailment-replay"}else{"retired-scoped-replay"},&body,b)?;
         return Ok(Next::Progress(json!({"schema":"asterion.retired-replay/1","allocation":id,
             "index":index,"receipt":receipt,"matched":digest==expected.as_str(),"published":false})))
     }

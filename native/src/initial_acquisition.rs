@@ -81,7 +81,14 @@ pub(super) fn portable_metadata(memory:u64)->(u64,u64){
 /// the independent native anchor; an imported public key is never authority.
 pub(super) fn verify_portable_journal(request:&[u8],progress:&[u8],origin:&Value,
     blueprint:Option<&Value>,profile:&str,historical_signer:&str,b:&mut Budget<'_>)->Result<Value>{
-    portable_recovery::authenticate(request,progress,origin,blueprint,profile,historical_signer,b)
+    // Fix the window *before* reserving the input buffers, just like JNI.
+    // Recomputing it afterwards spuriously rejects valid near-limit records.
+    let journal=JournalBudget::from_memory(b.limits.memory_bytes);
+    let wire=(request.len()as u64).checked_add(progress.len()as u64).ok_or("E_LIMIT: portable wire size")?;
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(wire).ok_or("E_RESOURCE_EXHAUSTED: portable journal buffers")?;
+    let result=portable_recovery::authenticate(request,progress,origin,blueprint,profile,historical_signer,journal,b);
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_add(wire).ok_or("E_LIMIT: release portable wire")?;
+    result
 }
 
 struct NoParents;
@@ -542,7 +549,7 @@ fn advance_with_recovery(
             memory_bytes: available,
             depth: 64,
             output_bytes: journal.progress as u64,
-            ..Limits::default()
+            branches: journal.branches(),
         },
         cancel,
     );

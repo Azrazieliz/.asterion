@@ -48,10 +48,24 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_expand0(
         let mut limits=Limits::default();
         limits.memory_bytes=journal.available(learning_memory(admission.memory_limit()),
             &[proposal.len(),plan.len()], 0)?;
+        // This pure constructor has no signed learning-work grant. Budget
+        // both wire passes, strict shape inspection, the existing graph
+        // digest and output, plus the resident topology's measured charge.
+        // Never reuse this allowance for a learning or qualification step.
+        let input=u64::try_from(proposal.len())?.checked_add(u64::try_from(plan.len())?)
+            .ok_or("E_LIMIT: architecture input size")?;
+        limits.read_bytes=input;
+        limits.output_bytes=journal.request as u64;
+        limits.branches=journal.branches();
+        let construction=input.checked_add(limits.output_bytes).and_then(|n|n.checked_mul(4))
+            .and_then(|n|n.checked_add(limits.memory_bytes/32))
+            .ok_or("E_LIMIT: architecture metadata work")?;
+        limits.work=limits.work.max(construction);
         let mut budget=Budget::new(limits,&cancel);
         let proposal=parse(&proposal,&mut budget)?;let plan=parse(&plan,&mut budget)?;
         let built=construct_architecture(&proposal,&plan,&mut budget)?;
         let size=host::count_json(&built,journal.request as u64,&cancel)?;
+        budget.charge(size as u64,0)?;
         let bytes=host::encode_json(&built,size,&cancel)?;
         Ok(env.byte_array_from_slice(&bytes)?.into_raw())
     }));

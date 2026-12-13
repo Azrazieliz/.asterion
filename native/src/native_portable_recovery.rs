@@ -119,12 +119,9 @@ pub(super) fn restore(session:&NativeSession,grant:&RecoveryGrant,portable:&Gran
     let (request_limit,progress_limit)=super::super::initial_acquisition::portable_metadata(b.limits.memory_bytes);
     let request=read(&portable.root,"request.json",request_limit,false,b)?.ok_or("E_INTEGRITY: portable request")?;
     let progress=read(&portable.root,"progress.json",progress_limit,false,b)?.ok_or("E_INTEGRITY: portable progress")?;
-    let wire=(request.len()as u64).checked_add(progress.len()as u64).ok_or("E_LIMIT: portable wire size")?;
-    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(wire).ok_or("E_RESOURCE_EXHAUSTED: portable journal buffers")?;
     let historical=super::super::initial_acquisition::verify_portable_journal(&request,&progress,origin,blueprint,
         &grant.profile,&portable.historical_signer,b)?;
     drop(request);drop(progress);
-    b.limits.memory_bytes=b.limits.memory_bytes.checked_add(wire).ok_or("E_LIMIT: release portable wire")?;
     if historical["historicalJob"]==grant.job{return Err("E_PERMISSION: portable recovery requires a fresh acquisition job".into())}
     let approval=read(&portable.root,"approval.json",1<<20,true,b)?;
     let approval=if let Some(raw)=approval{

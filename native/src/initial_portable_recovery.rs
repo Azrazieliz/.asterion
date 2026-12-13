@@ -24,8 +24,7 @@ fn proposal(request:&Value)->Value{
 /// former authority. A package's materialized weights provide a second exact
 /// check of every master tensor and its acquired identity.
 pub(super) fn authenticate(raw_request:&[u8],raw_progress:&[u8],origin:&Value,
-    blueprint:Option<&Value>,profile:&str,historical_signer:&str,b:&mut Budget<'_>)->Result<Value>{
-    let journal=JournalBudget::from_memory(b.limits.memory_bytes);
+    blueprint:Option<&Value>,profile:&str,historical_signer:&str,journal:JournalBudget,b:&mut Budget<'_>)->Result<Value>{
     if raw_request.is_empty()||raw_request.len()>journal.request||raw_progress.is_empty()||raw_progress.len()>journal.progress||
         origin["lineage"].as_array().is_none_or(|rows|rows.len()!=1){
         return Err("E_LIMIT: exact edition-anchored portable journal".into())

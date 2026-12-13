@@ -18,6 +18,14 @@ impl JournalBudget {
         let progress = (bytes / 32).clamp(PROGRESS as u64, 64 << 20) as usize;
         Self { request: progress / 2, progress }
     }
+    /// One digest slot costs at least 64 UTF-8 bytes. Permit the index and
+    /// verification passes over an admitted receipt; tiny graphs retain the
+    /// standard branch ceiling. Every branch still spends independent work.
+    /// This is used only when creating a standalone acquisition budget, never
+    /// to widen an existing task, signed opening or child session.
+    pub fn branches(self) -> u64 {
+        super::Limits::default().branches.max(2 * (self.progress as u64 / 64))
+    }
     pub fn jni(env: &mut JNIEnv, lease: u64) -> Result<Self> {
         let vm = env.call_static_method("java/lang/Runtime", "getRuntime",
             "()Ljava/lang/Runtime;", &[])?.l()?;

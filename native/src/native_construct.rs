@@ -830,7 +830,13 @@ fn stage_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operati
     let staging=Path::new(operative::field(q,"stagingPath")?);let target=Path::new(operative::field(q,"path")?);
     if staging==target||staging.exists(){return Err("E_CONFLICT: candidate staging must be a separate unused destination".into());}
     let trust=trust(q)?;let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(ReadLimits::default().closure_bytes);
-    let (mut result,hash,bytes)=retain_verified_candidate(staging,cancel,|scratch|{
+    // The outer grant also funds the completion receipt. Do not spend its
+    // allowance on speculative record writes that will only be rejected at
+    // commit. The scratch file starts empty, including for a materialized
+    // baseline; every submitted byte is charged to the same parent meter.
+    let outer_output=budget.limits.output_bytes;
+    budget.limits.output_bytes=outer_output.min(budget.output_bytes.saturating_add(maximum));
+    let outcome=retain_verified_candidate(staging,cancel,|scratch|{
         if let Some(expected)=q["expectedRevision"].as_str(){
             let base=Path::new(operative::field(q,"baseFile")?);
             let reader=crate::native_open::reader(base,crate::native_storage::limits(budget.limits.memory_bytes)?,Some(expected.parse()?),Some(&trust),budget)?;
@@ -840,7 +846,9 @@ fn stage_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operati
         let result=construct_variant(q,scratch,cancel,key,budget,clinical)?;
         let (hash,bytes)=file_hash(scratch,maximum,budget)?;
         Ok((result,hash,bytes))
-    })?;
+    });
+    budget.limits.output_bytes=outer_output;
+    let (mut result,hash,bytes)=outcome?;
     result["path"]=json!(staging);
     result["candidateFile"]=json!(staging);result["candidateSha256"]=json!(hash);result["candidateBytes"]=json!(bytes);
     result["targetPath"]=json!(target);result["state"]=json!("private_unpublished_candidate");result["published"]=json!(false);

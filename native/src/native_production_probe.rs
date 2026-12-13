@@ -2,6 +2,7 @@
 //! never enters the producer. No file write, identity decision or authority
 //! to promote an edition is available here.
 use super::*;
+#[path="native_phone_output.rs"]mod phone_output;
 #[path="native_probe_motion.rs"]mod motion_evidence;
 
 #[path="native_probe_topology.rs"]mod link_evidence;
@@ -308,12 +309,14 @@ fn localization(v:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
         "boxBrier":calibration/union.len()as f64,"softOverlapLoss":1.-intersection/area}))
 }
 impl NativeSession{
-    pub(crate) fn phone_structure(&self,b:&mut Budget<'_>)->Result<String>{
+    pub(crate) fn phone_structure(&self,profile:&str,b:&mut Budget<'_>)->Result<String>{
         let m=&self.source.reader.manifest().manifest;
+        let Some(Profile::Executable(n @ 1..=9))=m.profile else{return Err("E_SCOPE: signed phone executable".into())};
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
-            !m.dependencies.is_empty()||!matches!(m.profile,Some(Profile::Executable(7))){
-            return Err("E_PERMISSION: isolated signed Writing operation required".into())
+            !m.dependencies.is_empty()||profile!=format!("E{n:02}"){
+            return Err("E_PERMISSION: isolated signed operation for the exact profile required".into())
         }
+        if n!=7{return phone_output::structure(self,n,b)}
         let mut parts=Vec::new();
         for op in ["asterion.request.decode","writing/semantic-entailment"]{
             let id=m.exports.get(op).ok_or("E_INCOMPLETE: signed operation")?.object.to_string();
@@ -401,8 +404,9 @@ impl NativeSession{
     }
     pub(crate) fn phone_observe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
-        if !matches!(m.profile,Some(Profile::Executable(7)))||q["namespace"]!=self.source.namespace(){
-            return Err("E_SCOPE: sealed Writing observer".into())
+        let Some(Profile::Executable(n @ 1..=9))=m.profile else{return Err("E_SCOPE: signed phone executable".into())};
+        if q["profile"]!=format!("E{n:02}")||q["namespace"]!=self.source.namespace(){
+            return Err("E_SCOPE: sealed operation observer".into())
         }
         self.production_probe(q,b,cancel)
     }
@@ -412,7 +416,7 @@ impl NativeSession{
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty(){
             return Err("E_PERMISSION: current signed self-contained trial required".into())
         }
-        let profile=match m.profile{Some(Profile::Executable(n @ 3..=9))=>n,_=>return Err("E_TYPE: probe profile".into())};
+        let profile=match m.profile{Some(Profile::Executable(n @ 1..=9))=>n,_=>return Err("E_TYPE: probe profile".into())};
         let available=self.available_memory()?.min(b.limits.memory_bytes);
         let scratch=q.get("maximumObservationBytes").map(|v|v.as_u64().ok_or("E_TYPE: observation resource grant")).transpose()?
             .unwrap_or(available/3);
@@ -435,6 +439,35 @@ impl NativeSession{
             None=>false,Some(v) if v=="nexus.production-structure/1"&&matches!(profile,3|5|6)=>true,
             _=>return Err("E_SCOPE: unsupported prospective observation policy".into())
         };
+        let replay=q["historicalDigestOnly"]==true;
+        let preview=q["routedPreview"]==true;
+        if (replay||preview)&&(profile==7||q["profile"]!=format!("E{profile:02}")||q.get("target").is_some()||
+            (replay&&preview)||seed.iter().any(|v|v.as_u64()!=Some(0))){
+            return Err("E_SCOPE: isolated operation accepts only a fixed seed and no target".into())
+        }
+        // Only a local development comparison may supply projected Knowledge.
+        // Sealed observations, history and scoped operations have no such input.
+        // The app reopens the signed rule closure. This endpoint neither issues
+        // a qualification nor treats the projected records as evidence.
+        let knowledge=q.get("visualKnowledge");
+        if let Some(rules)=knowledge{
+            if replay||preview||!matches!(profile,3..=6)||q.get("profile").is_some()||
+                q["method"]!="nativeProductionProbe"||q["producerNamespace"]!=self.source.namespace()||
+                !self.source.reader.preserved_sha256().is_some_and(|sha|q["producerSha256"]==sha.to_string()){
+                return Err("E_PERMISSION: projected rules require the exact development producer".into())
+            }
+            for rule in array(rules,if profile==6{1}else{6})?{
+                decode_hex::<32>(operative::field(rule,"sha256")?)?;
+                operative::field(rule,"namespace")?;
+                operative::field(rule,"revision")?;
+            }
+        }
+        let visible=|r:&Value,b:&mut Budget<'_>|->Result<Value>{
+            let digest=operative::digest_metered("production-probe",r,&mut |n|b.charge(n,0))?;
+            let mut answer=json!({"revision":self.source.revision(),"outputDigest":digest,"canonicalWrite":false,"qualityAccepted":false});
+            if preview{answer["preview"]=phone_output::preview(profile,r,b,&cancel)?;}
+            b.output(&answer)?;Ok(answer)
+        };
         let mut details=Value::Null;
         let (output,errors,scope)=if profile==7{
             let r=self.entailment_output(case,&q["seed"],b,cancel.clone())?;
@@ -446,11 +479,13 @@ impl NativeSession{
             if labels.next().is_some(){return Err("E_AMBIGUOUS: perception".into())}
             let ctx=call(&format!("owned/{label}/context"),json!({"tokens":self.probe_text(&format!("owned/{label}/lexical"),brief,self.probe_input_slots(&format!("owned/{label}/context"),"tokens",b)?,false,b)?}),b)?;
             let r=call(&format!("owned/{label}/perception"),json!({"image":q["image"],"native":ctx["outputs"]["context"]}),b)?;
+            if replay||preview{return visible(&r,b)}
             let errors=localization(&r["outputs"]["mask_logits"],target,b)?;
             (r,errors,"mask support for an annotated rectangle, no identity decision")
         }else{
             let mut input=json!({"instruction":brief,"revision":self.source.revision(),"seed":seed});
             let op=match profile{
+                1|2=>"image",
                 3=>{input["construction"]=case["argument"].clone();"geometry"},
                 4=>{input["frameRate"]=case["argument"].clone();"animation"},
                 5=>{input["score"]=case["argument"].clone();"sound"},
@@ -458,10 +493,22 @@ impl NativeSession{
                 9=>{input["derivative"]=case["argument"].clone();"knowledge-proposal"},
                 _=>return Err("E_TYPE: unsupported profile".into())
             };
-            let r=call(&format!("produce/{op}"),input,b)?;
+            let r=if let Some(rules)=knowledge{
+                let bytes=crate::native_program::value_bytes(rules,b.limits.memory_bytes,0)?;
+                // Account for the request, its input clone and invoke envelope.
+                let free=b.limits.memory_bytes.checked_sub(bytes.saturating_mul(3)).filter(|n|*n>0)
+                    .ok_or("E_RESOURCE_EXHAUSTED: comparison rule projection")?;
+                b.charge(bytes.div_ceil(64),0)?;
+                b.with_memory_cap(free,|b|{
+                    input["visualKnowledge"]=rules.clone();
+                    call(&format!("produce/{op}"),input,b)
+                })?
+            }else{call(&format!("produce/{op}"),input,b)?};
+            if replay||preview{return visible(&r,b)}
             let p=&r["objects"][1]["payload"];
             if !p.is_object(){return Err("E_INCOMPLETE: missing operational observation".into())}
             let (errors,scope)=match profile{
+                1|2=>(phone_output::visual(&r,target,b,&cancel)?,"32 × 32 completed PNG reference; excludes camera calibration and full-resolution quality"),
                 3=>{
                     let mut errors=geometry(p,target,b)?;
                     if extended{
@@ -478,8 +525,9 @@ impl NativeSession{
             (r,errors,scope)
         };
         let digest=operative::digest_metered("production-probe", &output,&mut |n|b.charge(n,0))?;
-        let r=json!({"revision":self.source.revision(),"outputDigest":digest,"errors":errors,"scope":scope,
+        let mut r=json!({"revision":self.source.revision(),"outputDigest":digest,"errors":errors,"scope":scope,
             "details":details,"qualityAccepted":false,"canonicalWrite":false});
+        if knowledge.is_some(){r["jointProducerSha256"]=q["producerSha256"].clone();}
         b.output(&r)?;Ok(r)
         })
     }

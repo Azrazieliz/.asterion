@@ -198,6 +198,41 @@ pub(super) fn compile_operational_creator(
 }
 
 const MAX_PLAN: usize = 6 << 20;
+const TENSOR_PAGE: usize = 1 << 20;
+
+/// Checkpoint pages are intentionally small for optimizer updates. Repeating
+/// their full descriptors in the pack, graphs, heads and parent catalog can
+/// exhaust the signed plan before even opening a multi-GiB candidate. Derive
+/// a bounded pack run from the authenticated topology, never free RAM, so a
+/// later verifier deterministically regenerates the same plan.
+fn tensor_run(proof: &Value, b: &mut Budget<'_>) -> Result<usize> {
+    let mut pages = 0u64;
+    let mut weights = 0u64;
+    for row in object(&proof["checkpoint"], "parameters")?.values() {
+        b.charge(4, 0)?;
+        for name in ["tensor", "first", "second"] {
+            let spans = row[name]["nativeSpans"].as_array()
+                .ok_or("E_INTEGRITY: missing signed optimizer pages")?;
+            pages = pages.checked_add(u64::try_from(spans.len())?)
+                .ok_or("E_LIMIT: checkpoint page count")?;
+        }
+        weights = weights.checked_add(row["tensor"]["bytes"].as_u64()
+            .ok_or("E_INTEGRITY: missing signed tensor extent")?)
+            .ok_or("E_LIMIT: edition weight extents")?;
+    }
+    // Each verified descriptor contains two 64-character hashes. No legacy
+    // signed progress document (at most 2 MiB) can cross this lower bound.
+    // Thus all previously issuable plans keep the original chunk boundaries.
+    if pages <= (2u64 << 20) / 128 {
+        return Ok(TENSOR_PAGE);
+    }
+    // Target 4 KiB of plan space per run across its repeated projections.
+    // Leave room for raw + checked copies within the neutral record policy.
+    // This is a layout heuristic; the exact plan, read and memory checks stay.
+    let runs = (MAX_PLAN / 4096) as u64;
+    let pages_per_run = weights.div_ceil(runs).div_ceil(TENSOR_PAGE as u64).clamp(1, 8);
+    Ok(usize::try_from(pages_per_run)? * TENSOR_PAGE)
+}
 const STUDIES: [(&str, &str); 4] = [
     ("language", "language-realization"),
     ("narrative", "discourse-plan"),
@@ -542,7 +577,12 @@ impl Emitter<'_> {
         }
         b.charge(n * 4, 0)?;
         let digest = Digest::chunk(ChunkKind::NATIVE, raw).to_string();
-        (self.pack)(raw)?;
+        // A coalesced neutral record is still delivered to the host in
+        // cancellable one-page writes. Offsets and digests cover the record.
+        for page in raw.chunks(TENSOR_PAGE) {
+            b.check()?;
+            (self.pack)(page)?;
+        }
         self.roots.insert(digest.clone());
         self.chunks
             .push(json!({"kind":6,"offset":self.bytes,"length":n,
@@ -601,6 +641,62 @@ impl Emitter<'_> {
         }
         Ok(bytes)
     }
+    fn tensor_chunks(
+        &mut self,
+        work: &Work,
+        saved: &Value,
+        run: usize,
+        b: &mut Budget<'_>,
+    ) -> Result<Vec<Value>> {
+        let pages = saved["nativeSpans"].as_array().filter(|v| !v.is_empty())
+            .ok_or("E_INTEGRITY: missing parameter spans")?;
+        let mut chunks = Vec::new();
+        if run == TENSOR_PAGE || pages.len() == 1 {
+            for page in pages {
+                let raw = span(work, page, b)?;
+                chunks.push(self.chunk(&raw, b)?);
+            }
+            return Ok(chunks);
+        }
+        let expected = saved["bytes"].as_u64().filter(|n| *n > 0 && *n % 4 == 0)
+            .ok_or("E_INTEGRITY: aligned parameter extent")?;
+        let window = usize::try_from(expected.min(run as u64))?;
+        // One aggregation window, one checked source page and one JNI page.
+        // A smaller grant must refuse, never silently change signed layout.
+        let live = (window as u64).checked_add((2 * TENSOR_PAGE + 65536) as u64)
+            .ok_or("E_LIMIT: parameter run workspace")?;
+        if live > b.limits.memory_bytes / 4 {
+            return Err("E_RESOURCE_EXHAUSTED: bounded parameter run workspace".into());
+        }
+        let mut block = Vec::new();
+        block.try_reserve_exact(window)?;
+        let mut total = 0u64;
+        let mut full = Sha256::new();
+        for page in pages {
+            let raw = span(work, page, b)?;
+            total = total.checked_add(raw.len() as u64).filter(|n| *n <= expected)
+                .ok_or("E_INTEGRITY: excess parameter data")?;
+            b.charge(raw.len() as u64 * 2 + 1, 0)?;
+            full.update(&raw);
+            let mut input = raw.as_slice();
+            while !input.is_empty() {
+                let take = input.len().min(window - block.len());
+                block.extend_from_slice(&input[..take]);
+                input = &input[take..];
+                if block.len() == window {
+                    chunks.push(self.chunk(&block, b)?);
+                    block.clear();
+                }
+            }
+        }
+        if total != expected || saved["sha256"] != format!("{:x}", full.finalize()) {
+            return Err("E_INTEGRITY: coalesced parameter differs from signed checkpoint".into());
+        }
+        if !block.is_empty() {
+            chunks.push(self.chunk(&block, b)?);
+        }
+        Ok(chunks)
+    }
     fn acquired(
         &mut self,
         request: &Value,
@@ -626,6 +722,7 @@ impl Emitter<'_> {
                     "signerSha256":self.registry["signerSha256"],"optimizerHistoryEmbedded":false}),b)?;
             Some(id)
         }else{None};
+        let run = tensor_run(proof, b)?;
         for (wire, owned) in object(
             &request["proposal"]["architecture"]["source"],
             "parameterNames",
@@ -635,14 +732,7 @@ impl Emitter<'_> {
             }
             let key = owned.as_str().ok_or("E_MODEL: acquired slot name")?;
             let saved = &proof["checkpoint"]["parameters"][wire]["tensor"];
-            let mut chunks = Vec::new();
-            for s in saved["nativeSpans"]
-                .as_array()
-                .ok_or("E_INTEGRITY: missing parameter spans")?
-            {
-                let raw = span(work, s, b)?;
-                chunks.push(self.chunk(&raw, b)?);
-            }
+            let chunks = self.tensor_chunks(work, saved, run, b)?;
             let mut d = self.registry["manifest"]["parameters"][key].clone();
             d["dtype"] = json!("<f4");
             d["chunks"] = Value::Array(chunks);
