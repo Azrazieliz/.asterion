@@ -1,6 +1,6 @@
-//! Construct and independently reconstruct neutral native graph extensions.
+//! Construct and independently reconstruct native graph successors.
 //! This is an algebraic topology proof, never a claim of learned improvement.
-//! Existing weights, port contracts and optimizer identities are unchanged.
+//! Surviving tensors retain their port contracts and optimizer identities.
 use super::*;
 
 pub(super) const PLAN: &str = "asterion.native-component-expansion-plan/1";
@@ -90,8 +90,21 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     let mut replaced=false;let mut result=proposal.clone();let mut identities=BTreeSet::new();let mut added=BTreeSet::new();let mut count=0u64;let mut spatial=false;
     for spec in components{
         b.branch()?;let mut fields=vec!["id","graph","edge","width","depth","attentionHeads","causal"];
+        let factor=spec["representation"]=="factor-linear/1";
+        let gated=if let Some(gate)=spec.get("gate"){
+            fields.push("gate");
+            if gate!="sigmoid-projection/1"||factor{return Err("E_TYPE: hidden projection gate".into())}
+            true
+        }else{false};
+        if factor{
+            fields.push("retire");
+            if components.len()!=1||spec.get("mirrors").is_some()||spec.get("matchResponse").is_some()||
+                spec["depth"]!=1||spec["attentionHeads"]!=0{
+                return Err("E_INCOMPATIBLE: one private projection per rank reduction".into())
+            }
+        }
         let replace=if let Some(mode)=spec.get("representation"){
-            if mode!="replace-activation/1"{return Err("E_TYPE: unsupported representation correspondence".into())}
+            if !factor&&mode!="replace-activation/1"{return Err("E_TYPE: unsupported representation correspondence".into())}
             fields.push("representation");replaced=true;true
         }else{false};
         if let Some(op)=spec.get("matchResponse"){
@@ -150,15 +163,55 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
         };
         let channel_axis=if is_spatial{1}else{dimensions.len()-1};let channels=dimensions[channel_axis];
         let fan=channels.checked_mul(kernel).and_then(|n|n.checked_mul(kernel)).ok_or("E_LIMIT: spatial parameter fan-in")?;
-        let node_bound=depth.checked_mul(if is_spatial{4}else if heads==0{5}else{6}).ok_or("E_LIMIT: expansion depth")?;
-        let predicted=value_bytes(&result,b.limits.memory_bytes,0)?.checked_add(node_bound as u64*2048)
+        let node_bound=depth.checked_mul((if is_spatial{4}else if heads==0{5}else{6})+if gated{3}else{0}).ok_or("E_LIMIT: expansion depth")?;
+        let predicted=value_bytes(&result,b.limits.memory_bytes,0)?.checked_add((node_bound as u64).checked_mul(2048).ok_or("E_LIMIT: topology bytes")?)
             .ok_or("E_LIMIT: expanded topology metadata")?;
         if predicted>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: expanded topology metadata".into())}
         let mut hidden=dimensions.clone();hidden[channel_axis]=width;
         // A replacement consumes the PRE-activation feature and
         // rewires every user of the old unary output. Preserve its typed
         // external port, never the numerical identity of the old function.
-        let mut last=if replace{
+        // Factor a private dense projection into two trainable matrices.
+        // The authenticated predecessor keeps its own original matrix. Its
+        // bias, if present, still belongs to the final projection.
+        let mut input_channels=channels;
+        let mut bias=None;
+        let mut last=if factor{
+            let old=&nodes[position.ok_or("E_MODEL: dense reduction edge")?];
+            let matrix=operative::field(spec,"retire")?;
+            let args=old["inputs"].as_array().ok_or("E_MODEL: dense projection")?;
+            let descriptor=&result["architecture"]["parameters"][matrix];
+            if is_spatial||old["op"]!="linear"||!(2..=3).contains(&args.len())||args[1]!=matrix||
+                descriptor["dtype"]!="f32le"||descriptor["trainable"]!=true||
+                original["parameters"][matrix]["shape"]!=descriptor["shape"]||
+                !proposal["acquisition"]["stages"].as_array().is_some_and(|rows|rows.iter().any(|r|r["entry"]==graph)){
+                return Err("E_INCOMPATIBLE: factor a trained matrix on an acquisition graph".into())
+            }
+            let [rows,cols]:[usize;2]=serde_json::from_value(descriptor["shape"].clone())?;
+            if rows!=channels||cols==0||width as u128*(rows as u128+cols as u128)>=rows as u128*cols as u128{
+                return Err("E_SHAPE: factor rank must strictly reduce learned storage".into())
+            }
+            let mut uses=0usize;
+            for (name,g) in result["architecture"]["programs"].as_object().ok_or("E_MODEL: program catalog")?{
+                if name!=&graph&&g["parameters"].get(matrix).is_some()||
+                    g["outputs"].as_object().is_none_or(|o|o.values().any(|v|v==matrix)){
+                    return Err("E_INCOMPATIBLE: shared or public matrices cannot be retired".into())
+                }
+                for n in g["nodes"].as_array().ok_or("E_MODEL: reduction nodes")?{
+                    b.charge(1,0)?;
+                    uses+=n["inputs"].as_array().ok_or("E_MODEL: reduction inputs")?.iter().filter(|v|v.as_str()==Some(matrix)).count();
+                }
+            }
+            if uses!=1{return Err("E_INCOMPATIBLE: factorization requires a private linear map".into())}
+            for map in ["parameters","source"]{
+                let catalog=if map=="source"{&mut result["architecture"]["source"]["parameterNames"]}else{&mut result["architecture"]["parameters"]};
+                catalog.as_object_mut().and_then(|o|o.remove(matrix)).ok_or("E_MODEL: retired parameter registration")?;
+            }
+            result["architecture"]["programs"][&graph]["parameters"].as_object_mut().and_then(|o|o.remove(matrix)).ok_or("E_MODEL: retired graph matrix")?;
+            bias=args.get(2).cloned();
+            input_channels=cols;
+            args[0].as_str().ok_or("E_MODEL: dense input")?.to_owned()
+        }else if replace{
             let i=position.ok_or("E_INCOMPATIBLE: replacement needs an existing nonlinear edge")?;
             let old=&nodes[i];
             if target_index==0&&spec.get("matchResponse").is_some_and(|op|op!=&old["op"]){
@@ -182,16 +235,21 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             b.branch()?;let prefix=format!("evolution.{id}.{layer}");
             let norm=format!("parameter/{prefix}.norm");let up=format!("parameter/{prefix}.up");let down=format!("parameter/{prefix}.down");
             let mut parameters=vec![
-                (up.clone(),if is_spatial{json!([width,channels,kernel,kernel])}else{json!([width,channels])},json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(fan as f64)})),
+                (up.clone(),if is_spatial{json!([width,channels,kernel,kernel])}else{json!([width,input_channels])},json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(if factor{input_channels as f64}else{fan as f64})})),
                 (down.clone(),if is_spatial{json!([channels,width,1,1])}else{json!([channels,width])},
                     if replace{json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(width as f64)})}
                     else{json!({"kind":"constant","value":0.0})}),
             ];
-            if !is_spatial{parameters.push((norm.clone(),json!([channels]),json!({"kind":"constant","value":1.0})));}
+            let gate=format!("parameter/{prefix}.gate");
+            if gated{
+                let (_,gate_shape,gate_init)=parameters[0].clone();
+                parameters.push((gate.clone(),gate_shape,gate_init));
+            }
+            if !is_spatial&&!factor{parameters.push((norm.clone(),json!([channels]),json!({"kind":"constant","value":1.0})));}
             for (key,s,init) in parameters{
                 let descriptor=json!({"shape":s,"dtype":"f32le","trainable":true,"initializer":init});
                 if target_index==0{
-                    if result["architecture"]["parameters"].get(&key).is_some()||!added.insert(key.clone()){
+                    if proposal["architecture"]["parameters"].get(&key).is_some()||result["architecture"]["parameters"].get(&key).is_some()||!added.insert(key.clone()){
                         return Err("E_CONFLICT: existing parameter identity cannot be replaced by expansion".into())
                     }
                     count=count.checked_add(elements(&s)?).ok_or("E_LIMIT: expanded parameter count")?;
@@ -202,6 +260,14 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             }
             let normalized=format!("{prefix}.normalized");let lifted=format!("{prefix}.lifted");let nonlinear=format!("{prefix}.nonlinear");
             let projected=format!("{prefix}.projected");let residual=format!("{prefix}.residual");
+            if factor{
+                new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[last,up],"shape":hidden,"attrs":{}}));
+                let mut args=vec![json!(lifted),json!(down)];
+                if let Some(b)=&bias{args.push(b.clone())}
+                new_nodes.push(json!({"id":projected,"op":"linear","inputs":args,"shape":shape,"attrs":{}}));
+                last=projected;
+                continue;
+            }
             if is_spatial{
                 new_nodes.push(json!({"id":lifted,"op":"conv","inputs":[last,up],"shape":hidden,"attrs":{"stride":[1,1],"padding":[kernel/2,kernel/2]}}));
             }else{
@@ -209,6 +275,18 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
                 new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[normalized,up],"shape":hidden,"attrs":{}}));
             }
             new_nodes.push(json!({"id":nonlinear,"op":"silu","inputs":[lifted],"shape":hidden,"attrs":{}}));
+            let nonlinear=if gated{
+                let logits=format!("{prefix}.gate-logits");let mask=format!("{prefix}.gate-mask");
+                let product=format!("{prefix}.gated");
+                if is_spatial{
+                    new_nodes.push(json!({"id":logits,"op":"conv","inputs":[last,gate],"shape":hidden,"attrs":{"stride":[1,1],"padding":[kernel/2,kernel/2]}}));
+                }else{
+                    new_nodes.push(json!({"id":logits,"op":"linear","inputs":[normalized,gate],"shape":hidden,"attrs":{}}));
+                }
+                new_nodes.push(json!({"id":mask,"op":"sigmoid","inputs":[logits],"shape":hidden,"attrs":{}}));
+                new_nodes.push(json!({"id":product,"op":"mul","inputs":[nonlinear,mask],"shape":hidden,"attrs":{}}));
+                product
+            }else{nonlinear};
             let transformed=if heads>0{
                 let attended=format!("{prefix}.attended");
                 new_nodes.push(json!({"id":attended,"op":"attention","inputs":[nonlinear,nonlinear,nonlinear],"shape":hidden,"attrs":{"heads":heads,"causal":causal}}));
@@ -328,7 +406,7 @@ pub(super) fn transition(source:&Value,request:&Value,b:&mut Budget<'_>)->Result
 pub(super) fn check_record(growth:&Value,request:&Value)->Result<BTreeSet<String>>{
     exact(growth,&["schema","parentArchitectureSha256","plan","newParameters","newLearnedParameters","behaviorAtInitialization","empiricallyQualified","qualityEvaluated"])?;
     let mut record=growth.clone();record.as_object_mut().ok_or("E_TYPE: growth record")?.remove("qualityEvaluated");
-    let replacement=growth["plan"]["components"].as_array().is_some_and(|rows|rows.iter().any(|r|r["representation"]=="replace-activation/1"));
+    let replacement=growth["plan"]["components"].as_array().is_some_and(|rows|rows.iter().any(|r|matches!(r["representation"].as_str(),Some("replace-activation/1"|"factor-linear/1"))));
     let expected=if replacement{"changed-requires-independent-preservation"}else{"residual-identity-over-finite-operands"};
     if growth["schema"]!=RECORD||growth["qualityEvaluated"]!=false||growth["empiricallyQualified"]!=false||
         growth["behaviorAtInitialization"]!=expected||

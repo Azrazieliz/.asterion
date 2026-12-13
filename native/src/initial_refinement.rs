@@ -255,8 +255,17 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }else{BTreeSet::new()};
     let old_catalog=prior.parameters.as_object().ok_or("E_MODEL: inherited parameter catalog")?;
     let new_catalog=checked.parameters.as_object().ok_or("E_MODEL: successor parameter catalog")?;
-    if old_catalog.len().checked_add(fresh.len())!=Some(new_catalog.len())||
-        old_catalog.iter().any(|(name,desc)|new_catalog.get(name)!=Some(desc)||fresh.contains(name))||
+    // Only the independently reconstructed factorization may remove a
+    // parameter. Preserve lineage for all evidence that trained the old map.
+    let retired=if migration["schema"]==architecture_growth::RECORD&&migration["plan"]["components"][0]["representation"]=="factor-linear/1"{
+        let key=operative::field(&migration["plan"]["components"][0],"retire")?;
+        if !old_catalog.contains_key(key)||new_catalog.contains_key(key)||checked.recipe.get("exclusiveParameters").is_some(){
+            return Err("E_INCOMPATIBLE: private projection retirement needs full acquisition".into())
+        }
+        Some(key.to_owned())
+    }else{None};
+    if old_catalog.len().checked_sub(usize::from(retired.is_some())).and_then(|n|n.checked_add(fresh.len()))!=Some(new_catalog.len())||
+        old_catalog.iter().any(|(name,desc)|retired.as_ref()!=Some(name)&&(new_catalog.get(name)!=Some(desc)||fresh.contains(name)))||
         fresh.iter().any(|name|!new_catalog.contains_key(name))||
         !same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"]){
         return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
@@ -283,6 +292,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     let mut lineage=serde_json::Map::new();
     for(name,row)in rows{
+        if retired.as_ref()==Some(name){continue}
         b.branch()?;
         let mut old=json!({"step":row["step"],"acquisition":row["acquisition"],"tensorSha256":row["tensor"]["sha256"]});
         if restart.contains(name){
@@ -306,7 +316,10 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     let mut base=json!({"schema":"asterion.native-refinement-base/1","requestSha256":format!("{:x}",Sha256::digest(parent.request)),
         "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress)),"signerSha256":key.to_string(),"parameters":lineage});
-    let prior_evidence=if proof.get("recoveryBase").is_some()||proof["refinementBase"].get("priorEvidence").is_some(){inherited_roots(&proof)?}else{BTreeSet::new()};
+    let mut prior_evidence=if retired.is_some()||proof.get("recoveryBase").is_some()||proof["refinementBase"].get("priorEvidence").is_some(){inherited_roots(&proof)?}else{BTreeSet::new()};
+    if let Some(name)=&retired{
+        prior_evidence.extend(lineage_roots(&proof["checkpoint"]["parameters"][name]["acquisition"]["evidence"])?);
+    }
     if !prior_evidence.is_empty(){base["priorEvidence"]=json!(prior_evidence.into_iter().map(|d|d.to_string()).collect::<Vec<_>>());}
     if !migration.is_null(){base["capacityMigration"]=migration;}
     if absent{
@@ -316,6 +329,11 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     if absent{
         crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;
     }else{storage::verify(&work,&source,&proof["checkpoint"],b)?;}
+    if let Some(name)=&retired{
+        proof["checkpoint"]["parameters"].as_object_mut().and_then(|p|p.remove(name))
+            .ok_or("E_INTEGRITY: retired projection missing from checkpoint")?;
+    }
+    let rows=proof["checkpoint"]["parameters"].as_object().ok_or("E_TYPE: successor parameter bank")?;
     let mut references=BTreeMap::new();
     for (name,row) in rows{for slot in ["tensor","first","second"]{
         if restart.contains(name)&&slot!="tensor"{continue}
