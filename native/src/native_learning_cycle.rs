@@ -116,7 +116,7 @@ pub(super) struct WorkGrowth<'a>{work:&'a Work,footprint:WorkFootprint}
 impl WorkGrowth<'_>{
     pub(super) fn admit_stage(&self,bytes:u64,entries:u64)->Result<()>{
         if self.footprint.bytes.checked_add(bytes).is_none_or(|n|n>self.work.storage)||
-            self.footprint.files.checked_add(entries).is_none_or(|n|n>100_000){
+            self.footprint.files.checked_add(entries).is_none_or(|n|n>Work::entry_limit(self.work.storage)){
             return Err("E_RESOURCE_EXHAUSTED: exact learning work staging footprint".into());
         }
         Ok(())
@@ -152,6 +152,10 @@ fn acquisition_state_pins(value:&Value,b:&mut Budget<'_>)->Result<BTreeSet<Strin
     Ok(pins)
 }
 impl Work{
+    // One streaming directory visit per 64 KiB of authorized journal
+    // storage, preserving the legacy census for small grants. This does
+    // not allocate an entry array or relax per-entry work and RAM charges.
+    pub(super) fn entry_limit(bytes:u64)->u64{100_000u64.max(bytes>>16)}
     pub(super) fn open(configuration:&Value,id:&str,write:bool)->Result<Self>{
         identifier(id)?;let root=PathBuf::from(operative::field(configuration,"journal")?).join(id);
         if write{std::fs::create_dir_all(&root)?;}
@@ -164,7 +168,7 @@ impl Work{
     pub(super) fn storage_footprint(&self,b:&mut Budget<'_>)->Result<WorkFootprint> {
         let mut size=0u64;let mut files=0u64;
         for entry in std::fs::read_dir(&self.root)?{
-            b.charge(1,0)?;files+=1;if files>100_000{return Err("E_RESOURCE_EXHAUSTED: learning work directory entries".into());}
+            b.charge(1,0)?;files+=1;if files>Self::entry_limit(self.storage){return Err("E_RESOURCE_EXHAUSTED: learning work directory entries".into());}
             let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work subdirectory, symlink or special file".into());}
             size=size.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: learning work storage")?;
         }
@@ -333,7 +337,7 @@ impl Work{
         // Keep CURRENT regardless of any duplicate or interrupted publication.
         collect(&self.root,current,&mut protected,&mut index_bytes,index_limit,b,0)?;
         for entry in std::fs::read_dir(&self.root)?{
-            b.branch()?;scanned+=1;if scanned>100_000{return Err("E_RESOURCE_EXHAUSTED: historical learning-work entries".into());}
+            b.branch()?;scanned+=1;if scanned>Self::entry_limit(self.storage){return Err("E_RESOURCE_EXHAUSTED: historical learning-work entries".into());}
             let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work entry".into());}
             let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning history file name")?;
             let Some(pin)=name.strip_prefix("state-").and_then(|n|n.strip_suffix(".json"))else{continue};

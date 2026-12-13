@@ -174,7 +174,7 @@ impl Drop for SpanReservation<'_>{
 }
 pub(crate) struct Storage{
     root:PathBuf,maximum:u64,used:AtomicU64,written:AtomicU64,
-    metadata:AtomicU64,metadata_limit:AtomicU64,
+    metadata:AtomicU64,metadata_limit:AtomicU64,entries:AtomicU64,entry_limit:u64,
     references:Mutex<BTreeMap<String,Value>>,pinned:BTreeSet<String>,created:Mutex<BTreeSet<String>>,grants:Mutex<Option<Grants>>,result:Mutex<Option<String>>,
 }
 impl Storage{
@@ -189,10 +189,13 @@ impl Storage{
         if history.as_ref().is_some_and(|verified|verified.root()!=root){
             return Err("E_PERMISSION: verified numerical retention belongs to another journal".into());
         }
-        let scanned=(||->Result<u64>{
+        let invocation=root.file_name().and_then(|v|v.to_str()).is_some_and(|s|s.starts_with("invocation-"));
+        // Scratch recovery also visits the root lock and invocation directory.
+        let entry_limit=if invocation{99_998}else{super::learning_cycle::Work::entry_limit(maximum)};
+        let scanned=(||->Result<(u64,u64)>{
             let mut used=0u64;let mut files=0u64;
             for entry in std::fs::read_dir(root)?{
-                if history.is_some(){b.branch()?;}else{b.charge(1,0)?;}files+=1;if files>100_000{return Err("E_RESOURCE_EXHAUSTED: bounded learning-work file index".into());}
+                if history.is_some(){b.branch()?;}else{b.charge(1,0)?;}files+=1;if files>entry_limit{return Err("E_RESOURCE_EXHAUSTED: bounded learning-work file index".into());}
                 let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected acquisition work entry".into());}
                 // The caller holds Work's exclusive lock. This namespace is
                 // never published in a signed state. A killed process may leave
@@ -216,13 +219,13 @@ impl Storage{
                 }
                 used=used.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: retained acquisition storage")?;
             }
-            Ok(used)
+            Ok((used,files))
         })();
         // Keep the durability barrier of explicit numerical retirement,
         // even on a partial cleanup error. Unprotected spans have no
         // authority; all verified live roots remain untouched.
         let synced=if history.is_some(){File::open(root).and_then(|directory|directory.sync_all())}else{Ok(())};
-        let used=scanned?;synced?;
+        let (used,files)=scanned?;synced?;
         drop(history);
         if used>maximum{return Err("E_RESOURCE_EXHAUSTED: actual learning work exceeds retained storage grant".into());}
         let mut references=BTreeMap::new();
@@ -236,7 +239,7 @@ impl Storage{
         }
         let mut metadata=8192u64;for(key,value)in &references{metadata=metadata.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?+key.len()as u64+768).ok_or("E_LIMIT: actual acquisition span index")?;}
         let pinned=references.keys().cloned().collect();
-        Ok(Self{root:root.into(),maximum,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeSet::new()),grants:Mutex::new(None),result:Mutex::new(None)})
+        Ok(Self{root:root.into(),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeSet::new()),grants:Mutex::new(None),result:Mutex::new(None)})
     }
     pub(super) fn admit_metadata(&self,maximum:u64)->Result<()> {
         if self.metadata.load(Ordering::Acquire)>maximum||self.metadata_limit.compare_exchange(0,maximum,Ordering::AcqRel,Ordering::Acquire).is_err(){
@@ -281,6 +284,18 @@ impl Storage{
             }Ok(())
         })();b.release(buffer.len()as u64);result
     }
+    // A competing application can consume free space after Android
+    // preflight. Recheck for every new payload and dirty gradient page.
+    fn admit_device_write(&self,_bytes:u64)->Result<()>{
+        #[cfg(target_os="android")]
+        {
+            let free=fs2::available_space(&self.root)?;
+            if _bytes>free.saturating_sub((64u64<<20).max(free/20)){
+                return Err("E_RESOURCE_EXHAUSTED: phone recovery reserve reached during native spill".into());
+            }
+        }
+        Ok(())
+    }
     fn save_span(&self,raw:&[u8],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
         b.charge((raw.len()as u64).checked_mul(4).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: actual acquisition output work")?,c)?;
         let sha=format!("{:x}",Sha256::digest(raw));let native=Digest::chunk(ChunkKind::NATIVE,raw).to_string();
@@ -302,6 +317,8 @@ impl Storage{
             self.read_span_at(&reference,if created.contains(&sha){&scratch}else{&path},b,c,|_|Ok(()))?;
         }else{
             let bytes=raw.len()as u64;
+            self.admit_device_write(bytes)?;
+            let entry=SpanReservation::take(&self.entries,1,self.entry_limit,"E_RESOURCE_EXHAUSTED: learning span directory grant")?;
             let peak=bytes.checked_mul(2).ok_or("E_LIMIT: immutable acquisition span and staging extent")?;
             let space=SpanReservation::take(&self.used,peak,self.maximum,
                 "E_RESOURCE_EXHAUSTED: immutable acquisition spans and staging storage")?;
@@ -338,10 +355,10 @@ impl Storage{
                 };
                 let stage_retired=retired(&staging);
                 let scratch_retired=retired(&scratch);
-                if !stage_retired||!scratch_retired{space.keep(peak);}
+                if !stage_retired||!scratch_retired{entry.keep(1);space.keep(peak);}
                 return Err(error);
             }
-            space.keep(bytes);created.insert(sha.clone());
+            entry.keep(1);space.keep(bytes);created.insert(sha.clone());
         }
         allowed.insert(sha,reference.clone());index.keep(extra);Ok(reference)
     }
@@ -381,6 +398,7 @@ impl Storage{
     }
     fn charge_scratch_write(&self,n:u64,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         b.charge(n.checked_mul(2).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: private adjoint write work")?,c)?;
+        self.admit_device_write(n)?;
         let maximum=self.grants.lock().map_err(|_|"E_INTERNAL: acquisition scratch grant")?.as_ref().ok_or("E_PERMISSION: private adjoint I/O capability")?.output;
         self.written.fetch_update(Ordering::AcqRel,Ordering::Acquire,|v|v.checked_add(n).filter(|z|*z<=maximum)).map_err(|_|"E_RESOURCE_EXHAUSTED: bounded acquisition scratch writes")?;
         Ok(())
@@ -580,18 +598,21 @@ struct PrivateGradient<'a>{
     pages:Vec<GradientPage>,clock:u64,
 }
 impl Drop for PrivateGradient<'_>{
-    fn drop(&mut self){self.storage.used.fetch_sub(self.bytes,Ordering::AcqRel);}
+    fn drop(&mut self){self.storage.entries.fetch_sub(1,Ordering::AcqRel);self.storage.used.fetch_sub(self.bytes,Ordering::AcqRel);}
 }
 impl<'a> PrivateGradient<'a>{
     fn new(storage:&'a Storage,shape:&[usize],prior:Option<&Value>,b:&mut NumericBudget,c:&AtomicBool)->Result<Self>{
         let count=extent(shape)?;let bytes=(count as u64).checked_mul(8).ok_or("E_LIMIT: private adjoint extent")?;
         if bytes==0{return Err("E_MODEL: empty adjoint workspace".into());}
         b.reserve((ADJOINT_CACHE*ADJOINT_PAGE*8+ADJOINT_PAGE*8+65536)as u64)?;
+        storage.admit_device_write(bytes)?;
+        let entry=SpanReservation::take(&storage.entries,1,storage.entry_limit,"E_RESOURCE_EXHAUSTED: adjoint directory grant")?;
         storage.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|*n<=storage.maximum))
             .map_err(|_|"E_RESOURCE_EXHAUSTED: private adjoint disk residency")?;
         let file=match tempfile::Builder::new().prefix("acquisition-adjoint-").rand_bytes(24).tempfile_in(&storage.root){
             Ok(f)=>f,Err(e)=>{storage.used.fetch_sub(bytes,Ordering::AcqRel);return Err(e.into());}
         };
+        entry.keep(1);
         let mut state=Self{storage,file,shape:shape.to_vec(),count,bytes,pages:Vec::new(),clock:0};
         state.file.as_file().set_len(bytes)?;
         if let Some(record)=prior{
@@ -818,7 +839,7 @@ impl CheckpointStorage for Storage{
                 b.charge(1,c)?;let reference=refs.get(&key).ok_or("E_INVARIANT: scratch span")?;
                 if created.contains(&key){
                     let path=scratch_path(&self.root,reference)?;
-                    std::fs::remove_file(path)?;self.used.fetch_sub(size(reference)?,Ordering::AcqRel);created.remove(&key);
+                    std::fs::remove_file(path)?;self.entries.fetch_sub(1,Ordering::AcqRel);self.used.fetch_sub(size(reference)?,Ordering::AcqRel);created.remove(&key);
                 }
                 let extra=crate::native_program::value_bytes(reference,b.max_bytes,0)?.checked_add(key.len()as u64+768).ok_or("E_LIMIT: span index reclamation")?;
                 refs.remove(&key);self.metadata.fetch_sub(extra,Ordering::AcqRel);

@@ -549,7 +549,7 @@ fn original_capture_inventory(work:&Work,b:&mut Budget<'_>)->Result<(u64,u64)>{
         let(mut files,mut source,mut journal)=(0u64,0u64,0u64);
         for entry in std::fs::read_dir(&work.root)?{
             b.charge(1,0)?;
-            files=files.checked_add(1).filter(|n|*n<=100_000).ok_or("E_RESOURCE_EXHAUSTED: learning work directory entries")?;
+            files=files.checked_add(1).filter(|n|*n<=Work::entry_limit(work.storage)).ok_or("E_RESOURCE_EXHAUSTED: learning work directory entries")?;
             let entry=entry?;
             if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work subdirectory, symlink or special file".into());}
             let name=entry.file_name();let name=name.to_string_lossy();
