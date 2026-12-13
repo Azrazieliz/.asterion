@@ -19,13 +19,29 @@ import java.security.interfaces.ECPublicKey;
 public final class InitialAcquisition {
     private InitialAcquisition() {}
 
+    // Stored V2 journal only. The 64 MiB ABI limit belongs to the existing
+    // Work state representation. Numeric/sample spans retain their own caps.
+    // JNI independently takes the lower of this and its live native lease.
+    static int progressLimit() {
+        return (int)Math.min(64L << 20, Math.max(2L << 20, Runtime.getRuntime().maxMemory() / 32));
+    }
+    static int requestLimit() { return progressLimit() / 2; }
+
+    static void admitCopy(int count) throws IOException {
+        Runtime runtime = Runtime.getRuntime();
+        long free = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory());
+        if (count < 0 || count > free / 4)
+            throw new IOException("E_RESOURCE_EXHAUSTED: signed journal copy; retry after freeing memory");
+    }
+
     /** Construct an inspectable successor proposal without numerical work,
      * file publication or acceptance. Normal enrollment authenticates it. */
     public static byte[] expandArchitecture(byte[] proposal, byte[] plan) throws IOException {
         if (proposal == null || plan == null || proposal.length == 0 || plan.length == 0 ||
-                proposal.length > (1 << 20) || plan.length > (1 << 20))
+                proposal.length > requestLimit() || plan.length > requestLimit())
             throw new IOException("E_LIMIT: bounded architecture construction inputs required");
         System.loadLibrary("asterion_store");
+        admitCopy(proposal.length + plan.length);
         return expand0(proposal.clone(), plan.clone());
     }
 
@@ -43,6 +59,7 @@ public final class InitialAcquisition {
         }
         // Verify a private copy. No writable reference crosses the
         // verification-to-JNI boundary, including the previous checkpoint.
+        admitCopy(input.length);
         byte[] copy = input.clone();
         Signature verifier = Signature.getInstance("SHA256withECDSA");
         verifier.initVerify(key);
@@ -68,8 +85,8 @@ public final class InitialAcquisition {
             if (!MessageDigest.isEqual(expected, fingerprint(historicalKey)))
                 throw new IOException("E_PERMISSION: portable signer differs from authenticated edition");
             return new byte[][] {
-                checked(requestUtf8, requestSignature, 1 << 20, historicalKey),
-                checked(progressUtf8, progressSignature, 2 << 20, historicalKey)
+                checked(requestUtf8, requestSignature, requestLimit(), historicalKey),
+                checked(progressUtf8, progressSignature, progressLimit(), historicalKey)
             };
         } catch (GeneralSecurityException ex) {
             throw new IOException("E_PERMISSION: portable historical journal authentication", ex);
@@ -111,11 +128,11 @@ public final class InitialAcquisition {
             throw new IOException("E_PERMISSION: isolated refinement journals required");
         try {
             byte[] key = fingerprint(pinnedLocalKey);
-            byte[] request = checked(requestUtf8, requestSignature, 1 << 20, pinnedLocalKey);
+            byte[] request = checked(requestUtf8, requestSignature, requestLimit(), pinnedLocalKey);
             byte[] previous = previousUtf8 == null ? new byte[0] :
-                    checked(previousUtf8, previousSignature, 2 << 20, pinnedLocalKey);
-            byte[] parentRequest = checked(parentRequestUtf8, parentRequestSignature, 1 << 20, pinnedLocalKey);
-            byte[] parentProgress = checked(parentProgressUtf8, parentProgressSignature, 2 << 20, pinnedLocalKey);
+                    checked(previousUtf8, previousSignature, progressLimit(), pinnedLocalKey);
+            byte[] parentRequest = checked(parentRequestUtf8, parentRequestSignature, requestLimit(), pinnedLocalKey);
+            byte[] parentProgress = checked(parentProgressUtf8, parentProgressSignature, progressLimit(), pinnedLocalKey);
             System.loadLibrary("asterion_store");
             return refined0(request, previous, key,
                     privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes,
@@ -139,10 +156,10 @@ public final class InitialAcquisition {
             throw new IOException("E_PERMISSION: isolated recovery learning journal required");
         try {
             byte[] key = fingerprint(pinnedLocalKey);
-            byte[] request = checked(requestUtf8, requestSignature, 1 << 20, pinnedLocalKey);
+            byte[] request = checked(requestUtf8, requestSignature, requestLimit(), pinnedLocalKey);
             byte[] previous = previousUtf8 == null ? new byte[0] :
-                    checked(previousUtf8, previousSignature, 2 << 20, pinnedLocalKey);
-            byte[] recovery = checked(recoveryUtf8, recoverySignature, 2 << 20, pinnedLocalKey);
+                    checked(previousUtf8, previousSignature, progressLimit(), pinnedLocalKey);
+            byte[] recovery = checked(recoveryUtf8, recoverySignature, progressLimit(), pinnedLocalKey);
             System.loadLibrary("asterion_store");
             return recovered0(request, previous, key,
                     privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes, recovery);
@@ -192,9 +209,9 @@ public final class InitialAcquisition {
             if (key == null || key.length == 0 || key.length > 512) {
                 throw new IOException("E_PERMISSION: invalid local acquisition key");
             }
-            byte[] request = checked(requestUtf8, requestSignature, 1 << 20, pinnedLocalKey);
+            byte[] request = checked(requestUtf8, requestSignature, privateRoot == null ? 1 << 20 : requestLimit(), pinnedLocalKey);
             byte[] previous = previousUtf8 == null ? new byte[0] :
-                    checked(previousUtf8, previousSignature, 2 << 20, pinnedLocalKey);
+                    checked(previousUtf8, previousSignature, privateRoot == null ? 2 << 20 : progressLimit(), pinnedLocalKey);
             System.loadLibrary("asterion_store");
             byte[] fingerprint = MessageDigest.getInstance("SHA-256").digest(key);
             if (privateRoot == null) return advance0(request, previous, fingerprint);
@@ -309,8 +326,8 @@ public final class InitialAcquisition {
             throw new IOException("E_PERMISSION: private acquisition storage grant required");
         try {
             byte[] key = fingerprint(pinnedLocalKey);
-            byte[] request = checked(requestUtf8, requestSignature, 1 << 20, pinnedLocalKey);
-            byte[] progress = checked(previousUtf8, previousSignature, 2 << 20, pinnedLocalKey);
+            byte[] request = checked(requestUtf8, requestSignature, requestLimit(), pinnedLocalKey);
+            byte[] progress = checked(previousUtf8, previousSignature, progressLimit(), pinnedLocalKey);
             System.loadLibrary("asterion_store");
             return genesis0(request, progress, key,
                     privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes,

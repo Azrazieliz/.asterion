@@ -116,11 +116,15 @@ fn copy_spans(source:&std::path::Path,target:&learning_cycle::Work,spans:&BTreeM
 
 pub(super) fn restore(session:&NativeSession,grant:&RecoveryGrant,portable:&Grant,work:&learning_cycle::Work,
     origin:&Value,blueprint:Option<&Value>,b:&mut Budget<'_>)->Result<Value>{
-    let request=read(&portable.root,"request.json",1<<20,false,b)?.ok_or("E_INTEGRITY: portable request")?;
-    let progress=read(&portable.root,"progress.json",2<<20,false,b)?.ok_or("E_INTEGRITY: portable progress")?;
+    let (request_limit,progress_limit)=super::super::initial_acquisition::portable_metadata(b.limits.memory_bytes);
+    let request=read(&portable.root,"request.json",request_limit,false,b)?.ok_or("E_INTEGRITY: portable request")?;
+    let progress=read(&portable.root,"progress.json",progress_limit,false,b)?.ok_or("E_INTEGRITY: portable progress")?;
+    let wire=(request.len()as u64).checked_add(progress.len()as u64).ok_or("E_LIMIT: portable wire size")?;
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(wire).ok_or("E_RESOURCE_EXHAUSTED: portable journal buffers")?;
     let historical=super::super::initial_acquisition::verify_portable_journal(&request,&progress,origin,blueprint,
         &grant.profile,&portable.historical_signer,b)?;
     drop(request);drop(progress);
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_add(wire).ok_or("E_LIMIT: release portable wire")?;
     if historical["historicalJob"]==grant.job{return Err("E_PERMISSION: portable recovery requires a fresh acquisition job".into())}
     let approval=read(&portable.root,"approval.json",1<<20,true,b)?;
     let approval=if let Some(raw)=approval{
@@ -146,7 +150,7 @@ pub(super) fn restore(session:&NativeSession,grant:&RecoveryGrant,portable:&Gran
         "historicalParameterValuesPreserved":true,"empiricallyQualified":false,"accepted":false,"complete":false,
         "reenrollment":enrollment,"optimizer":historical["optimizer"],"historicalApprovalUtf8":approval});
     crate::native_program::value_bytes(&receipt,b.limits.memory_bytes/2,0)?;
-    let length=crate::host::count_json(&receipt,b.limits.output_bytes.min(2<<20),b.cancellation())?;
+    let length=crate::host::count_json(&receipt,b.limits.output_bytes.min(progress_limit),b.cancellation())?;
     b.charge(length as u64,0)?;
     let checkpoint=json!({"parameters":rows});
     acquisition_storage::verify_retained_checkpoint(&portable.root,&checkpoint,b)?;

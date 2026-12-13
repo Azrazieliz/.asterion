@@ -8,17 +8,18 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_recovered0(
     root:JByteArray,maximum:jni::sys::jlong,recovered:JByteArray)->jbyteArray{
     let result=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
         let admission=host::begin_learning_admission()?;
+        let journal=JournalBudget::jni(&mut env,admission.memory_limit())?;
         if admission.memory_limit()<(16<<20)||
-            !(1..=REQUEST as i32).contains(&env.get_array_length(&request)?)||
-            !(0..=PROGRESS as i32).contains(&env.get_array_length(&previous)?)||
-            !(1..=PROGRESS as i32).contains(&env.get_array_length(&recovered)?)||
+            !(1..=journal.request as i32).contains(&env.get_array_length(&request)?)||
+            !(0..=journal.progress as i32).contains(&env.get_array_length(&previous)?)||
+            !(1..=journal.progress as i32).contains(&env.get_array_length(&recovered)?)||
             !(1..=4096).contains(&env.get_array_length(&root)?)||env.get_array_length(&key)?!=32{
             return Err("E_LIMIT: recovered acquisition wire".into());
         }
         let signer=Digest(env.convert_byte_array(&key)?.try_into().map_err(|_|"E_TYPE: local signing key digest")?);
         let root:std::path::PathBuf=String::from_utf8(env.convert_byte_array(&root)?)?.into();
         let bytes=advance_recovered(&env.convert_byte_array(&request)?,&env.convert_byte_array(&previous)?,
-            signer,admission.memory_limit(),&root,u64::try_from(maximum)?,
+            signer,admission.memory_limit(),journal,&root,u64::try_from(maximum)?,
             &env.convert_byte_array(&recovered)?,&AtomicBool::new(false))?;
         Ok(env.byte_array_from_slice(&bytes)?.into_raw())
     }));
@@ -38,17 +39,19 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_expand0(
     mut env:JNIEnv,_:JClass,proposal:JByteArray,plan:JByteArray)->jbyteArray{
     let result=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
         let admission=host::begin_learning_admission()?;
+        let journal=JournalBudget::jni(&mut env,admission.memory_limit())?;
         for value in [&proposal,&plan]{
-            if !(1..=REQUEST as i32).contains(&env.get_array_length(value)?){return Err("E_LIMIT: architecture construction input".into());}
+            if !(1..=journal.request as i32).contains(&env.get_array_length(value)?){return Err("E_LIMIT: architecture construction input".into());}
         }
         let proposal=env.convert_byte_array(&proposal)?;let plan=env.convert_byte_array(&plan)?;
         let cancel=AtomicBool::new(false);
-        let mut limits=Limits::default();limits.memory_bytes=learning_memory(admission.memory_limit());
+        let mut limits=Limits::default();
+        limits.memory_bytes=journal.available(learning_memory(admission.memory_limit()),
+            &[proposal.len(),plan.len()], 0)?;
         let mut budget=Budget::new(limits,&cancel);
-        budget.charge((proposal.len()+plan.len())as u64,0)?;
-        let proposal:StrictValue=serde_json::from_slice(&proposal)?;let plan:StrictValue=serde_json::from_slice(&plan)?;
-        let built=construct_architecture(&proposal.0,&plan.0,&mut budget)?;
-        let size=host::count_json(&built,REQUEST as u64,&cancel)?;
+        let proposal=parse(&proposal,&mut budget)?;let plan=parse(&plan,&mut budget)?;
+        let built=construct_architecture(&proposal,&plan,&mut budget)?;
+        let size=host::count_json(&built,journal.request as u64,&cancel)?;
         let bytes=host::encode_json(&built,size,&cancel)?;
         Ok(env.byte_array_from_slice(&bytes)?.into_raw())
     }));

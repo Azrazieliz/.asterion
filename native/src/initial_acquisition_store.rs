@@ -79,7 +79,7 @@ impl Grant {
             _ => return Err("E_PERMISSION: missing or invalid private journal lock".into()),
         }
         let work = Work::open(
-            &json!({"journal":directory,"maximumJournalBytes":self.maximum,"maximumStateBytes":super::PROGRESS}),
+            &json!({"journal":directory,"maximumJournalBytes":self.maximum,"maximumStateBytes":self.maximum.min(super::JournalBudget::from_memory(b.limits.memory_bytes).progress as u64)}),
             "spans",
             !self.verify,
         )?;

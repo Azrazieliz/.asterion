@@ -46,6 +46,12 @@ mod portable_recovery;
 mod architecture_bridge;
 use crate::owned_training::CheckpointStorage;
 use storage::Grant;
+#[path = "initial_journal_budget.rs"]
+mod journal_budget;
+use journal_budget::JournalBudget;
+
+// These are the legacy inline wire limits. The sample-page ABI retains
+// its own 1 MiB numerical bound independently of stored journal metadata.
 const REQUEST: usize = 1 << 20;
 const PROGRESS: usize = 2 << 20;
 // Only legacy in-memory requests and unmetered compatibility hosts retain
@@ -61,6 +67,13 @@ const RECEIPT: &str = "asterion.initial-native-progress/1";
 /// the same acquisition authority; this confers no qualification or activation.
 pub(crate) fn construct_architecture(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<Value>{
     architecture_growth::construct(proposal,plan,b)
+}
+
+/// Portable restore runs inside an independently authorized session, not
+/// the standalone JNI acquisition lease. Grant only its remaining headroom.
+pub(super) fn portable_metadata(memory:u64)->(u64,u64){
+    let journal=JournalBudget::from_memory(memory);
+    (journal.request as u64,journal.progress as u64)
 }
 
 /// Historical P-256 signatures have already crossed the same trusted Java
@@ -470,21 +483,21 @@ fn measure(
 }
 
 fn advance(
-    bytes:&[u8],previous:&[u8],signer:Digest,memory:u64,grant:Option<&Grant>,prompt:Option<&[u8]>,
+    bytes:&[u8],previous:&[u8],signer:Digest,memory:u64,journal:JournalBudget,grant:Option<&Grant>,prompt:Option<&[u8]>,
     parent:Option<&refinement::Parent<'_>>,cancel:&AtomicBool,
 )->Result<Vec<u8>>{
-    advance_with_recovery(bytes,previous,signer,memory,grant,prompt,parent,None,cancel)
+    advance_with_recovery(bytes,previous,signer,memory,journal,grant,prompt,parent,None,cancel)
 }
 
 /// Called only after the trusted host verifies and pins its signed recovery
 /// receipt. The native boundary independently verifies every persisted span.
-pub(crate) fn advance_recovered(
-    bytes:&[u8],previous:&[u8],signer:Digest,memory:u64,root:&std::path::Path,maximum:u64,
+fn advance_recovered(
+    bytes:&[u8],previous:&[u8],signer:Digest,memory:u64,journal:JournalBudget,root:&std::path::Path,maximum:u64,
     recovered:&[u8],cancel:&AtomicBool,
 )->Result<Vec<u8>>{
-    if recovered.is_empty()||recovered.len()>PROGRESS{return Err("E_LIMIT: signed embedded recovery receipt".into())}
+    if recovered.is_empty()||recovered.len()>journal.progress{return Err("E_LIMIT: signed embedded recovery receipt".into())}
     let grant=Grant{root:root.to_path_buf(),maximum,verify:false};
-    advance_with_recovery(bytes,previous,signer,memory,Some(&grant),None,None,Some(recovered),cancel)
+    advance_with_recovery(bytes,previous,signer,memory,journal,Some(&grant),None,None,Some(recovered),cancel)
 }
 
 fn advance_with_recovery(
@@ -492,6 +505,7 @@ fn advance_with_recovery(
     previous: &[u8],
     signer: Digest,
     memory: u64,
+    journal: JournalBudget,
     grant: Option<&Grant>,
     prompt: Option<&[u8]>,
     parent: Option<&refinement::Parent<'_>>,
@@ -499,8 +513,8 @@ fn advance_with_recovery(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
     if bytes.is_empty()
-        || bytes.len() > REQUEST
-        || previous.len() > PROGRESS
+        || bytes.len() > journal.request
+        || previous.len() > journal.progress
         || signer == Digest::default()
     {
         return Err("E_LIMIT: signed initial acquisition envelope".into());
@@ -509,9 +523,10 @@ fn advance_with_recovery(
         return Err("E_PERMISSION: private sequence requires read-only signed state".into());
     }
     let resident = if grant.is_some(){learning_memory(memory)}else{memory.min(MEMORY)};
-    let available = resident
-        .checked_sub(16 << 20)
-        .ok_or("E_RESOURCE_EXHAUSTED: acquisition wire workspace")?;
+    let available = journal.available(resident, &[
+        bytes.len(), previous.len(), parent.map_or(0, |p|p.request.len()),
+        parent.map_or(0, |p|p.progress.len()), recovered.map_or(0, |raw|raw.len()),
+    ], 16 << 20)?;
     let mut b = Budget::new(
         Limits {
             work: if grant.is_some() {
@@ -526,7 +541,7 @@ fn advance_with_recovery(
             },
             memory_bytes: available,
             depth: 64,
-            output_bytes: PROGRESS as u64,
+            output_bytes: journal.progress as u64,
             ..Limits::default()
         },
         cancel,
@@ -707,7 +722,7 @@ fn advance_with_recovery(
     b.charge(numeric.work, 0)?;
     output["work"] = json!(b.work);
     output["peakBytes"] = json!(resident - scratch + numeric.peak_bytes);
-    let length = host::count_json(&output, PROGRESS as u64, cancel)?;
+    let length = host::count_json(&output, journal.progress as u64, cancel)?;
     b.charge((length as u64).div_ceil(4), 0)?;
     host::encode_json(&output, length, cancel)
 }
@@ -775,9 +790,11 @@ fn call(
 ) -> jbyteArray {
     let run = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
         let admission = if stored.is_some(){host::begin_learning_admission()?}else{host::begin_abi_admission()?};
+        let journal = if stored.is_some(){ JournalBudget::jni(&mut env, admission.memory_limit())? }
+            else { JournalBudget::LEGACY };
         if admission.memory_limit() < (16 << 20)
-            || !(1..=REQUEST as i32).contains(&env.get_array_length(&request)?)
-            || !(0..=PROGRESS as i32).contains(&env.get_array_length(&previous)?)
+            || !(1..=journal.request as i32).contains(&env.get_array_length(&request)?)
+            || !(0..=journal.progress as i32).contains(&env.get_array_length(&previous)?)
             || env.get_array_length(&key)? != 32
         {
             return Err("E_LIMIT: private acquisition wire".into());
@@ -812,6 +829,7 @@ fn call(
             &env.convert_byte_array(&previous)?,
             signer,
             admission.memory_limit(),
+            journal,
             grant.as_ref(),
             text.as_deref(),
             None,

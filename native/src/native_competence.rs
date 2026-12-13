@@ -280,6 +280,27 @@ pub(crate) fn verify_certificate(envelope:&Value, namespace:&str, revision:&str,
         checked["competence"]["experimentComplete"]!=true {
         return Err("E_EVALUATION: qualification is incomplete, nonpromoting or differs from observed work".into());
     }
+    // A portable receipt must describe the same completed experiment as
+    // the frozen contract, not just carry an eligible decision next to its
+    // digest. No input, target or independent-family identifier is exported.
+    let observed=&checked["competence"];
+    let cells=if contract.dependency_changed(){
+        json!(["previous/previous","previous/candidate","candidate/previous","candidate/candidate"])
+    }else{json!(["previous/previous","candidate/candidate"])};
+    let allocation=operative::field(body,"allocation")?;
+    if allocation.is_empty()||checked["allocation"]!=allocation||checked["retiredToDevelopment"]!=true||
+        checked["published"]!=false||body["published"]!=false||
+        observed["schema"]!="asterion.competence-observation/1"||observed["matchedCombinations"]!=cells||
+        observed["baseline"]!=contract.baseline||observed["candidate"]!=contract.candidate||
+        observed["baselineSha256"]!=contract.baseline_sha256||observed["candidateSha256"]!=contract.candidate_sha256||
+        observed["activation"]!=contract.activation||observed["scope"]!=serde_json::to_value(&contract.capabilities)?||
+        observed["dependenciesBefore"]!=serde_json::to_value(&contract.dependencies_before)?||
+        observed["dependenciesAfter"]!=serde_json::to_value(&contract.dependencies_after)?||
+        observed["attempted"].as_u64().unwrap_or(0)==0||observed["attempted"]!=observed["completed"]||
+        observed["resourceFailures"].as_array().is_none_or(|rows|!rows.is_empty())||
+        observed["experimentFailures"].as_array().is_none_or(|rows|!rows.is_empty()){
+        return Err("E_EVALUATION: qualification does not attest the complete matched producer and dependency experiment".into());
+    }
     // Historical signatures preserve evidence, but cannot bypass current
     // scope/gain admission. Retain the complete frozen policy so offline
     // import can revalidate the criteria instead of trusting a status label.

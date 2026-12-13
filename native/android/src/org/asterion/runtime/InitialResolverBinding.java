@@ -107,9 +107,10 @@ public final class InitialResolverBinding {
             byte[] requestSignature, byte[] checkpoint, byte[] checkpointSignature,
             PublicKey host, File spans, long maximum)
             throws IOException, GeneralSecurityException, JSONException {
-        require(request != null && request.length > 0 && request.length <= 1 << 20 &&
-                checkpoint != null && checkpoint.length > 0 && checkpoint.length <= 2 << 20,
+        require(request != null && request.length > 0 && request.length <= InitialAcquisition.requestLimit() &&
+                checkpoint != null && checkpoint.length > 0 && checkpoint.length <= InitialAcquisition.progressLimit(),
                 "signed input bounds");
+        InitialAcquisition.admitCopy(request.length + checkpoint.length);
         byte[] exactRequest = request.clone();
         byte[] exactCheckpoint = checkpoint.clone();
         require(text(pin, "requestSha256").equals(hash(exactRequest)) &&
@@ -119,7 +120,7 @@ public final class InitialResolverBinding {
         // full role coverage, every retained span and actual AdamW movement.
         byte[] raw = InitialAcquisition.inspectFirstStored(exactRequest, requestSignature,
                 exactCheckpoint, checkpointSignature, host, spans, maximum);
-        require(raw != null && raw.length > 0 && raw.length <= 2 << 20, "registry bounds");
+        require(raw != null && raw.length > 0 && raw.length <= InitialAcquisition.progressLimit(), "registry bounds");
         JSONObject row = new JSONObject(new String(raw, StandardCharsets.UTF_8));
         require("asterion.initial-native-model-registry/1".equals(row.get("schema")) &&
                 fingerprint(host).equals(row.get("signerSha256")), "untrusted registry");
@@ -438,10 +439,10 @@ public final class InitialResolverBinding {
             require(home(targetRoot, job).equals(home(resolverRoot, other)), "one host workspace required");
             require(targetMaximum >= 4L << 20 && targetMaximum <= 9_007_199_254_740_991L &&
                     resolverMaximum >= 4L << 20 && resolverMaximum <= 9_007_199_254_740_991L, "bounded dedicated journal storage");
-            byte[] tr = InitialAcquisition.checked(targetRequest, targetSignature, 1 << 20, targetHost);
-            byte[] tp = InitialAcquisition.checked(targetProgress, targetProgressSignature, 2 << 20, targetHost);
-            byte[] rr = InitialAcquisition.checked(resolverRequest, resolverSignature, 1 << 20, resolverHost);
-            byte[] rp = InitialAcquisition.checked(resolverProgress, resolverProgressSignature, 2 << 20, resolverHost);
+            byte[] tr = InitialAcquisition.checked(targetRequest, targetSignature, InitialAcquisition.requestLimit(), targetHost);
+            byte[] tp = InitialAcquisition.checked(targetProgress, targetProgressSignature, InitialAcquisition.progressLimit(), targetHost);
+            byte[] rr = InitialAcquisition.checked(resolverRequest, resolverSignature, InitialAcquisition.requestLimit(), resolverHost);
+            byte[] rp = InitialAcquisition.checked(resolverProgress, resolverProgressSignature, InitialAcquisition.progressLimit(), resolverHost);
             byte[] hostDigest = MessageDigest.getInstance("SHA-256").digest(targetHost.getEncoded());
             byte[] operatorDigest = MessageDigest.getInstance("SHA-256").digest(pinnedOperator.getEncoded());
             System.loadLibrary("asterion_store");

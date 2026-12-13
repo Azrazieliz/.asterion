@@ -396,8 +396,9 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_refined0(
     maximum:jni::sys::jlong,parent_request:JByteArray,parent_progress:JByteArray,parent_root:JByteArray)->jbyteArray{
     let run=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
         let admission=host::begin_learning_admission()?;
-        for(array,low,high)in [(&request,1,REQUEST),(&previous,0,PROGRESS),(&key,32,32),(&root,1,4096),
-            (&parent_request,1,REQUEST),(&parent_progress,1,PROGRESS),(&parent_root,1,4096)]{
+        let journal=JournalBudget::jni(&mut env,admission.memory_limit())?;
+        for(array,low,high)in [(&request,1,journal.request),(&previous,0,journal.progress),(&key,32,32),(&root,1,4096),
+            (&parent_request,1,journal.request),(&parent_progress,1,journal.progress),(&parent_root,1,4096)]{
             let n=env.get_array_length(array)?;if n<low||n as usize>high{return Err("E_LIMIT: cumulative acquisition wire".into());}
         }
         let signer=Digest(env.convert_byte_array(&key)?.try_into().map_err(|_|"E_TYPE: enrolled key digest")?);
@@ -405,7 +406,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_refined0(
         let inherited=Grant{root:String::from_utf8(env.convert_byte_array(&parent_root)?)?.into(),maximum:target.maximum,verify:true};
         let parent_request=env.convert_byte_array(&parent_request)?;let parent_progress=env.convert_byte_array(&parent_progress)?;
         let parent=Parent{request:&parent_request,progress:&parent_progress,grant:&inherited};
-        let bytes=advance(&env.convert_byte_array(&request)?,&env.convert_byte_array(&previous)?,signer,admission.memory_limit(),
+        let bytes=advance(&env.convert_byte_array(&request)?,&env.convert_byte_array(&previous)?,signer,admission.memory_limit(),journal,
             Some(&target),None,Some(&parent),&AtomicBool::new(false))?;
         Ok(env.byte_array_from_slice(&bytes)?.into_raw())
     }));

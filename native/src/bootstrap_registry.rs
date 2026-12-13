@@ -5,7 +5,7 @@ use super::{
     admit, authorize, bootstrap_authority, bootstrap_component_admission as roles, bootstrap_lower,
     checkpoint, host, json, operative, owned_graph, owned_training, parse, storage, value_bytes,
     AtomicBool, Budget, Digest, Grant, Hash, Limits, Numeric, Result, Sha256, Value, learning_memory,
-    PROGRESS, REQUEST,
+    PROGRESS, JournalBudget,
 };
 use crate::native_session::{acquisition_storage::span_path, learning_cycle::Work};
 use jni::{
@@ -176,7 +176,8 @@ fn registry(
         "parameters":table,"parameter_acquisition":history,
         "lineage":[lineage],"evidence_roots":roots,
         "acquisition_components":components,"acceptance":[]});
-    let revision = sha(&document(&manifest, PROGRESS, b, c)?);
+    let manifest_limit = JournalBudget::from_memory(b.limits.memory_bytes).progress;
+    let revision = sha(&document(&manifest, manifest_limit, b, c)?);
     let selector = json!({"model":request["job"],"revision":revision});
     let selected = sha(&document(&selector, 256, b, c)?);
     Ok(json!({"schema":"asterion.initial-native-model-registry/1",
@@ -310,6 +311,7 @@ fn run(
     key: Digest,
     grant: &Grant,
     memory: u64,
+    journal: JournalBudget,
     action: Action,
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
 ) -> Result<Vec<u8>> {
@@ -339,7 +341,7 @@ fn run(
             )
         };
     match action {
-        Action::Inspect => document(&row, PROGRESS, &mut b, &c),
+        Action::Inspect => document(&row, journal.progress, &mut b, &c),
         Action::Lower {
             namespace,
             epoch,
@@ -447,14 +449,15 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_genesis0(
 ) -> jbyteArray {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
         let admission = host::begin_learning_admission()?;
+        let journal = JournalBudget::jni(&mut env, admission.memory_limit())?;
         let bytes = |a: &JByteArray, lower: usize, upper: usize| -> Result<Vec<u8>> {
             if !(lower..=upper).contains(&(env.get_array_length(a)? as usize)) {
                 return Err("E_LIMIT: first-edition envelope".into());
             }
             Ok(env.convert_byte_array(a)?)
         };
-        let request = bytes(&request, 1, REQUEST)?;
-        let progress = bytes(&progress, 1, PROGRESS)?;
+        let request = bytes(&request, 1, journal.request)?;
+        let progress = bytes(&progress, 1, journal.progress)?;
         let signer = Digest(
             bytes(&key, 32, 32)?
                 .try_into()
@@ -514,7 +517,9 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_genesis0(
             &progress,
             signer,
             &grant,
-            admission.memory_limit(),
+            journal.available(learning_memory(admission.memory_limit()),
+                &[request.len(),progress.len()],0)?,
+            journal,
             action,
             &mut |block| {
                 if !pack.is_null() {
@@ -685,6 +690,7 @@ fn invoke_pair(
     use bootstrap_pair_lowering::Journal;
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
         let admission = host::begin_learning_admission()?;
+        let journal = JournalBudget::jni(&mut env, admission.memory_limit())?;
         if pack.as_ref().is_some_and(|p| p.is_null()) || pack.is_some() == review.is_some() {
             return Err("E_PERMISSION: private paired chunk sink required".into());
         }
@@ -709,13 +715,13 @@ fn invoke_pair(
             ))
         };
         let target = Journal {
-            request: &bytes(&target_request, 1, REQUEST)?,
-            progress: &bytes(&target_progress, 1, PROGRESS)?,
+            request: &bytes(&target_request, 1, journal.request)?,
+            progress: &bytes(&target_progress, 1, journal.progress)?,
             grant: grant(&target_path, target_maximum)?,
         };
         let resolver = Journal {
-            request: &bytes(&resolver_request, 1, REQUEST)?,
-            progress: &bytes(&resolver_progress, 1, PROGRESS)?,
+            request: &bytes(&resolver_request, 1, journal.request)?,
+            progress: &bytes(&resolver_progress, 1, journal.progress)?,
             grant: grant(&resolver_path, resolver_maximum)?,
         };
         let scope = bytes(&scope, 1, 288 << 10)?;
@@ -749,13 +755,16 @@ fn invoke_pair(
                 ))
             })
             .transpose()?;
+        let resident=journal.available(learning_memory(admission.memory_limit()),&[
+            target.request.len(),target.progress.len(),resolver.request.len(),resolver.progress.len()
+        ],0)?;
         let result = bootstrap_pair_lowering::lower(
             target,
             resolver,
             &scope,
             host_pin,
             operator_pin,
-            admission.memory_limit(),
+            resident,
             review
                 .as_ref()
                 .map(|(lineage, plan)| bootstrap_pair_lowering::Review { lineage, plan }),

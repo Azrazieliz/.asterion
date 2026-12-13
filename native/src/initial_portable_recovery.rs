@@ -25,7 +25,8 @@ fn proposal(request:&Value)->Value{
 /// check of every master tensor and its acquired identity.
 pub(super) fn authenticate(raw_request:&[u8],raw_progress:&[u8],origin:&Value,
     blueprint:Option<&Value>,profile:&str,historical_signer:&str,b:&mut Budget<'_>)->Result<Value>{
-    if raw_request.is_empty()||raw_request.len()>REQUEST||raw_progress.is_empty()||raw_progress.len()>PROGRESS||
+    let journal=JournalBudget::from_memory(b.limits.memory_bytes);
+    if raw_request.is_empty()||raw_request.len()>journal.request||raw_progress.is_empty()||raw_progress.len()>journal.progress||
         origin["lineage"].as_array().is_none_or(|rows|rows.len()!=1){
         return Err("E_LIMIT: exact edition-anchored portable journal".into())
     }
@@ -91,7 +92,7 @@ pub(super) fn authenticate(raw_request:&[u8],raw_progress:&[u8],origin:&Value,
         "architecture":source_fields["ownedArchitecture"],"state":"trained_candidate","steps":proof["checkpoint"]["step"],
         "parameters":parameters,"parameter_acquisition":history,"lineage":[lineage],"evidence_roots":evidence,
         "acquisition_components":components,"acceptance":[]});
-    let length=host::count_json(&manifest,PROGRESS as u64,b.cancellation())?;b.charge(length as u64*3,0)?;
+    let length=host::count_json(&manifest,journal.progress as u64,b.cancellation())?;b.charge(length as u64*3,0)?;
     let revision=format!("{:x}",Sha256::digest(host::encode_json(&manifest,length,b.cancellation())?));
     if origin["modelRevision"]!=revision{return Err("E_INTEGRITY: portable model revision differs from the embedded master catalogue".into())}
     let proposal=proposal(&source);
