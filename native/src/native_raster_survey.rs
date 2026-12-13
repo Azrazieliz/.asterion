@@ -10,7 +10,7 @@ fn index(q:&Value,key:&str,max:usize)->Result<usize>{
 }
 impl NativeSession{
     pub(super) fn raster_survey(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
-        if !self.compute||self.output_only||q["expected"]!=self.source.revision()||
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||q["expected"]!=self.source.revision()||
             !matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(8|9))){
             return Err("E_PERMISSION: current signed E08 or E09 required".into())
         }
@@ -89,7 +89,10 @@ impl NativeSession{
             }
         }
         let best=(0..16).max_by(|&a,&z|focus[a].total_cmp(&focus[z])).unwrap_or(0);
-        let result=json!({"sha256":root,"x":x,"y":y,"cw":cw,"ch":ch,"step":step,"schema":1,
+        let landmarks=if step==1&&q["landmarks"]==true{
+            crate::visual_landmarks::detect(&pixels,nx,[left,top],[x,y,cw,ch],[w,h],b)?
+        }else{json!([])};
+        let result=json!({"landmarks":landmarks,"sha256":root,"x":x,"y":y,"cw":cw,"ch":ch,"step":step,"schema":1,
             "lift":lift,"pixelDigest":format!("{:x}",Sha256::digest(s.as_bytes())),"cells":stats,
             "energy":activity/(cw*ch)as f64,"detail":detail/(cw*ch)as f64,
             "focus":[(x+cw*(2*(best%4)+1)/8)*step,(y+ch*(2*(best/4)+1)/8)*step]});

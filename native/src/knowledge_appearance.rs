@@ -294,12 +294,13 @@ pub(crate) fn learn_regions(bank:&Value,b:&mut Budget<'_>)->Result<(Value,Value)
     let rows=bank.as_array().filter(|v|(1..=512).contains(&v.len())).ok_or("E_LIMIT: Character views")?;
     let mut ids=BTreeSet::new();
     let mut views=Vec::<Vec<f64>>::new();
-    for row in rows{
+    let mut distinct=Vec::new();
+    for (index,row) in rows.iter().enumerate(){
         b.charge(8192+views.len()as u64*1024,0)?;
         let digest:crate::neutral::identity::Digest=crate::operative::field(row,"sha256")?.parse()?;
         if !ids.insert(digest.to_string()){return Err("E_CONFLICT: repeated Character view".into())}
         let v=fingerprint(row)?;
-        if !views.iter().any(|a|a.iter().zip(&v).all(|(x,y)|(x-y).abs()<1./255.)){views.push(v)}
+        if !views.iter().any(|a|a.iter().zip(&v).all(|(x,y)|(x-y).abs()<1./255.)){views.push(v);distinct.push(index)}
     }
     let count=views.len();
     let mut intervals=Vec::new();
@@ -309,8 +310,9 @@ pub(crate) fn learn_regions(bank:&Value,b:&mut Budget<'_>)->Result<(Value,Value)
         let trim=count/10;
         intervals.push([v[trim],v[count-1-trim]]);
     }
-    Ok((json!({"schema":"asterion.character-survey/1","distinct":count,"intervals":intervals,"sources":ids}),
-        json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"canonicalWrite":false})))
+    let chart=crate::visual_landmarks::recurring(rows,&distinct,b)?;
+    Ok((json!({"schema":"asterion.character-survey/1","chart":chart,"distinct":count,"intervals":intervals,"sources":ids}),
+        json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"landmarks":chart["landmarks"].as_array().map_or(0,Vec::len),"canonicalWrite":false})))
 }
 
 pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -334,6 +336,7 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     for (i,env) in ranges.iter().enumerate(){
         let out=&mut result["comparisons"][i];
         let Some(a)=env else{out["regionalStatus"]=json!("missing, reused or insufficient independent views");continue};
+        out["alignment"]=crate::visual_landmarks::correspondence(&rows[i]["regional"]["chart"],&q["survey"],b)?;
         let mut tests=Vec::new();
         for (j,other) in ranges.iter().enumerate(){
             if i==j{continue}
