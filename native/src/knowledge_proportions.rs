@@ -49,8 +49,25 @@ fn mesh(row:&Value,b:&mut Budget<'_>)->Result<Mesh>{
     }
     Ok(Mesh{vertices,faces})
 }
-struct Pair{xx:Point,xy:Point,yy:Point}
+// A centered quadratic with linear tails has derivative bounded by
+// four in standard-deviation units. Bound its coefficient against the
+// linear term so coordinates remain strictly ordered on each axis.
+fn basis(u:f64)->f64{
+    if u.abs()<2.{u*u}else{4.*u.abs()-4.}
+}
+struct Pair{xx:Point,xy:Point,yy:Point,xq:Point,qq:Point,qy:Point}
 impl Pair{
+    fn curved(&self,k:usize,g:f64,q:f64)->f64{
+        ((self.xx[k]*g*g+self.qq[k]*q*q+2.*self.xq[k]*g*q-2.*self.xy[k]*g-
+            2.*self.qy[k]*q+self.yy[k])/self.yy[k]).max(0.)
+    }
+    fn fit(&self,k:usize)->Option<(f64,f64)>{
+        let d=self.xx[k]*self.qq[k]-self.xq[k]*self.xq[k];
+        if d<=self.xx[k]*self.xx[k]*1e-5{return None}
+        let g=(self.xy[k]*self.qq[k]-self.qy[k]*self.xq[k])/d;
+        let q=(self.qy[k]*self.xx[k]-self.xy[k]*self.xq[k])/d;
+        ((0.25..=4.).contains(&g)&&q.abs()<=0.12*g).then_some((g,q))
+    }
     fn residual(&self,gain:Point)->Point{
         std::array::from_fn(|c|((self.xx[c]*gain[c]*gain[c]-2.*self.xy[c]*gain[c]+self.yy[c])/self.yy[c]).max(0.))
     }
@@ -63,7 +80,7 @@ pub(crate) fn discover(raw:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
         b.check()?;
         let a=mesh(&pair[0],b)?;let z=mesh(&pair[1],b)?;
         if a.faces!=z.faces||a.vertices.len()!=z.vertices.len(){return Err("E_TOPOLOGY: inconsistent paired vertex incidence".into())}
-        let mut p=Pair{xx:[0.;3],xy:[0.;3],yy:[0.;3]};
+        let mut p=Pair{xx:[0.;3],xy:[0.;3],yy:[0.;3],xq:[0.;3],qq:[0.;3],qy:[0.;3]};
         for (x,y) in a.vertices.iter().zip(&z.vertices){
             for k in 0..3{p.xx[k]+=x[k]*x[k];p.xy[k]+=x[k]*y[k];p.yy[k]+=y[k]*y[k];}
         }
@@ -75,6 +92,16 @@ pub(crate) fn discover(raw:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
             let mut h=Sha256::new();
             for v in vertices.iter().flatten(){h.update(v.to_le_bytes());}
             if !seen.insert(h.finalize()){return Err("E_EVIDENCE: repeated centered geometry".into())}
+        }
+        let n=a.vertices.len()as f64;
+        b.charge(a.vertices.len()as u64*256,0)?;
+        for k in 0..3{
+            let sigma=libm::sqrt(p.xx[k]/n);
+            let mean=a.vertices.iter().map(|x|basis(x[k]/sigma)).sum::<f64>()/n;
+            for (x,y) in a.vertices.iter().zip(&z.vertices){
+                let q=sigma*(basis(x[k]/sigma)-mean);
+                p.xq[k]+=x[k]*q;p.qq[k]+=q*q;p.qy[k]+=q*y[k];
+            }
         }
         pairs.push(p);
     }
@@ -97,9 +124,34 @@ pub(crate) fn discover(raw:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
         if total(errors[i])+1e-10>=total(errors[best])||(0..3).any(|c|errors[i][c]>errors[0][c]+1e-10){continue}
         if pairs.iter().all(|p|total(p.residual(variants[i]))<total(p.residual(variants[0]))){best=i;}
     }
-    if best==0{return Err("E_INCONCLUSIVE: no consistent 3D correction improved the comparison geometry".into())}
-    let law=json!({"schema":"asterion.centered-proportions/1","scale":variants[best],"frame":"aligned-xyz"});
-    Ok((law,json!({"scale":variants[best],"relativeSquaredErrors":errors,"selected":best,
+    let mut gain=variants[best];let mut bend=[0.;3];let mut final_error=errors[best];
+    // Estimate a robust coefficient pair without the comparison mesh.
+    // Require improvement on every training work and the untouched pair,
+    // separately for each axis. A single dissenting pair leaves it linear.
+    for k in 0..3{
+        let Some(fits)=pairs.iter().map(|p|p.fit(k)).collect::<Option<Vec<_>>>()else{continue};
+        let median=|mut v:Vec<f64>|{
+            v.sort_by(f64::total_cmp);(v[v.len()/2]+v[(v.len()-1)/2])*0.5
+        };
+        let g=median(fits.iter().map(|v|v.0).collect());
+        let q=median(fits.iter().map(|v|v.1).collect());
+        if q.abs()>0.12*g||fits.iter().any(|v|v.1*q<=0.){continue}
+        let supported=|p:&Pair|{
+            let old=p.curved(k,gain[k],0.).min(p.curved(k,1.,0.));
+            p.curved(k,g,q)+1e-9<0.92*old
+        };
+        if pairs.iter().all(supported)&&supported(&selection){
+            gain[k]=g;bend[k]=q;final_error[k]=selection.curved(k,g,q);
+        }
+    }
+    let curved=bend.iter().any(|v|*v!=0.);
+    if best==0&&!curved{return Err("E_INCONCLUSIVE: no consistent 3D correction improved the comparison geometry".into())}
+    let mut law=json!({"schema":"asterion.centered-proportions/1","scale":gain,"frame":"aligned-xyz"});
+    if curved{
+        law["schema"]=json!("asterion.centered-proportions/2");law["bend"]=json!(bend);
+    }
+    Ok((law,json!({"scale":gain,"bend":bend,"linearSelection":best,
+        "relativeSquaredErrors":[errors[0],errors[1],errors[2],final_error],"selected":if curved{3}else{best},
         "pairCount":rows.len()/2,"unresolved":["anatomical correspondence","articulation limits","material response"]})))
 }
 
@@ -112,7 +164,12 @@ pub(crate) fn apply(mut proposal:Value,models:&Value,op:&Value,b:&mut Budget<'_>
     let mut applied=false;
     for row in ops{
         let Some(law)=row.get("proportions")else{continue};
-        if applied||row["model"]["kind"]!="Affine"||law["schema"]!="asterion.centered-proportions/1"||law["frame"]!="aligned-xyz"{
+        let bend:Point=match law["schema"].as_str(){
+            Some("asterion.centered-proportions/1") if law.get("bend").is_none()=>[0.;3],
+            Some("asterion.centered-proportions/2")=>serde_json::from_value(law["bend"].clone())?,
+            _=>return Err("E_TYPE: unknown surface deformation".into())
+        };
+        if applied||row["model"]["kind"]!="Affine"||law["frame"]!="aligned-xyz"{
             return Err("E_FRAME: incompatible surface procedure".into())
         }
         applied=true;
@@ -121,24 +178,43 @@ pub(crate) fn apply(mut proposal:Value,models:&Value,op:&Value,b:&mut Budget<'_>
         let mut factors=[1.;3];let mut center=[0.;3];
         for i in 0..3{
             let g=scales[i].as_f64().filter(|v|(0.25..=4.).contains(v)).ok_or("E_RANGE: positive bounded axis factor")?;
+            if !bend[i].is_finite()||bend[i].abs()>0.12*g{return Err("E_RANGE: non-monotone rest deformation".into())}
             factors[i]+=strength*(g-1.);
         }
         // The acquired tensor is token-padded. Padding never contributes to
         // the pivot or deformation and retains its exact original values.
+        let mut sigma=[0f64;3];let mut offset=[0f64;3];
         for (name,width,slot) in [("coordinates",3,"vertices"),("joint",16,"joints")]{
             let count=op[slot].as_u64().filter(|n|(2..=64).contains(n)).ok_or("E_SHAPE: active E03 rows")? as usize;
             let values=proposal[name]["values"].as_array_mut().filter(|a|a.len()%width==0)
                 .and_then(|a|a.get_mut(..count*width)).ok_or("E_SHAPE: E03 rest positions")?;
-            b.charge(values.len() as u64*64,0)?;
+            b.charge(values.len() as u64*192,0)?;
             if name=="coordinates"{
                 for v in values.chunks_exact(width){
                     for i in 0..3{center[i]+=v[i].as_f64().ok_or("E_TYPE: vertex")?/(values.len()/width) as f64;}
+                }
+                for v in values.chunks_exact(width){
+                    for i in 0..3{
+                        sigma[i]+=(v[i].as_f64().ok_or("E_TYPE: vertex")?-center[i]).powi(2)/count as f64;
+                    }
+                }
+                for i in 0..3{sigma[i]=libm::sqrt(sigma[i]);}
+                for v in values.chunks_exact(width){
+                    for i in 0..3{
+                        if sigma[i]>1e-10{
+                            let x=v[i].as_f64().ok_or("E_TYPE: vertex")?;
+                            offset[i]+=basis((x-center[i])/sigma[i])/count as f64;
+                        }
+                    }
                 }
             }
             for v in values.chunks_exact_mut(width){
                 for i in 0..3{
                     let x=v[i].as_f64().ok_or("E_TYPE: rest position")?;
-                    let y=(center[i]+factors[i]*(x-center[i])) as f32;
+                    let q=if sigma[i]>1e-10{
+                        sigma[i]*(basis((x-center[i])/sigma[i])-offset[i])
+                    }else{0.};
+                    let y=(center[i]+factors[i]*(x-center[i])+strength*bend[i]*q) as f32;
                     if !y.is_finite(){return Err("E_NUMERIC: deformed position".into())}
                     v[i]=json!(y);
                 }
