@@ -8,7 +8,10 @@ use serde_json::{json,Value};
 use sha2::{Sha256,Digest};
 use std::{collections::BTreeSet,path::Path,sync::{Arc,atomic::AtomicBool}};
 
-fn limits()->Limits{Limits{work:10_000_000,read_bytes:32<<20,output_bytes:2<<20,memory_bytes:64<<20,depth:128,branches:100_000}}
+// A signed native open meters separate trust/manifest signature checks.
+// Match NativeSession::opening_limits' existing signed-open work allowance;
+// the byte, memory, output, depth and branch grants stay deliberately bounded.
+fn limits()->Limits{Limits{work:100_000_000,read_bytes:32<<20,output_bytes:2<<20,memory_bytes:64<<20,depth:128,branches:100_000}}
 fn fixture(path:&Path,wrong_digest:bool)->Result<(Value,Value)>{
     let key=SigningKey::from_bytes(&[19;32]);let namespace=NamespaceId([1,1,1,1,1,1,0x41,1,0x81,1,1,1,1,1,1,1]);
     let id=SemanticId{namespace,local:[2,2,2,2,2,2,0x42,2,0x82,2,2,2,2,2,2,2]};let genesis=Genesis::bind(namespace,"synthetic-nexus-receipt-fixture",&key)?;
@@ -35,6 +38,13 @@ fn fixture(path:&Path,wrong_digest:bool)->Result<(Value,Value)>{
 #[test]
 fn receipt_hashes_actual_original_and_output_under_one_budget()->Result<()>{
     let directory=tempfile::tempdir()?;let path=directory.path().join("receipt.asterion");let(options,query)=fixture(&path,false)?;
+    // The superseded fixture's work grant must still be refused, rather
+    // than bypassing signed-opening metering to make this regression pass.
+    let mut low=options.clone();let mut bounded=limits();bounded.work=10_000_000;low["budget"]=serde_json::to_value(bounded)?;
+    match NativeSession::open(&path,&low){
+        Ok(_)=>panic!("signed opening unexpectedly exceeded its work grant"),
+        Err(e)=>assert!(e.to_string().contains("E_RESOURCE_EXHAUSTED"),"{e}"),
+    }
     let mut session=NativeSession::open(&path,&options)?;let result=session.request(&query,Arc::new(AtomicBool::new(false)))?;
     let output=std::fs::read(&path)?;assert_eq!(result["sha256"],format!("{:x}",Sha256::digest(&output)));assert_eq!(result["bytes"],output.len());
     assert_eq!(result["sourceSha256"],query["sourceSha256"]);assert_eq!(result["requestId"],query["requestId"]);
