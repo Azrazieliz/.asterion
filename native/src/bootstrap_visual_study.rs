@@ -319,22 +319,49 @@ impl NativeSession{
         let (h,w)=if artist{(0,0)}else{(dim(1)? as usize,dim(2)? as usize)};
         if !artist&&size[0]!=4{return Err("E_TYPE: RGBA E09 required".into())}
         let _held=self.reserve_external(if artist{72<<20}else{24<<20})?;
-        let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":format!("{profile}:{brief}")}}),b,cancel.clone())?;
-        let intent=mean_feature(&goal["result"]["context"],Some(goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: brief tokens")? as usize),b)?;
-        drop(goal);
+        // A byte-complete tokenizer can only shorten the byte sequence
+        // through merges. Reserve both boundary tokens for every window.
+        let limit=form["payload"]["contextCapacity"].as_u64().filter(|n|(7..=65536).contains(n))
+            .ok_or("E_CAPACITY: E09 context window")? as usize-2;
+        if brief.is_empty()||brief.len()>16384{return Err("E_LIMIT: missing or excessive Knowledge purpose".into())}
+        let purpose=format!("{profile}:{brief}");
+        let mut tail=purpose.as_str();
+        let mut intent=Vec::<f64>::new();
+        let mut coverage=Vec::new();
+        while !tail.is_empty(){
+            b.check()?;
+            let mut end=limit.min(tail.len());
+            while !tail.is_char_boundary(end){end-=1;}
+            if end<tail.len(){
+                if let Some((i,ch))=tail[..end].char_indices().rev().find(|&(i,c)|i>=end/2&&c.is_whitespace()){
+                    end=i+ch.len_utf8();
+                }
+            }
+            let (fragment,next)=tail.split_at(end);
+            let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":fragment}}),b,cancel.clone())?;
+            let used=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: brief tokens")? as usize;
+            let v=mean_feature(&goal["result"]["context"],Some(used),b)?;
+            if intent.is_empty(){intent.resize(v.len(),0.);}
+            if intent.len()!=v.len(){return Err("E_SHAPE: inconsistent purpose features".into())}
+            for (sum,value) in intent.iter_mut().zip(v){*sum+=value*end as f64;}
+            coverage.push([end,used]);tail=next;
+        }
+        let norm=libm::sqrt(intent.iter().map(|x|x*x).sum::<f64>());
+        if !norm.is_finite()||norm<=1e-12{return Err("E_INCONCLUSIVE: no coherent instruction direction".into())}
+        for v in &mut intent{*v/=norm;}
         // A paired procedure can learn the residual correction after composing
         // earlier signed studies. Embed the actual operators so exports remain
         // self-contained. The host resolves their source pins independently.
         let parents=q["parents"].as_array().ok_or("E_TYPE: explicit study parents")?;
         if parents.len()>2||(!parents.is_empty()&&!matches!(profile,"K02"|"K04")){return Err("E_TYPE: incompatible study dependency".into())}
-        let mut dependencies=Vec::new();let mut last=0;
+        let mut dependencies=Vec::new();let mut last=0;let mut namespaces=BTreeSet::new();
         for row in parents{
             let ns=nonempty(row,"namespace")?.parse::<NamespaceId>()?;
             for k in ["revision","sha256","manifestChunk"]{let _:Digest=nonempty(row,k)?.parse()?;}
             let model:Transfer=serde_json::from_value(row["model"].clone())?;
             model.validate()?;
             let order=match model.profile(){"K03"=>1,"K04"=>2,_=>0};
-            if ns==target||(profile=="K04"&&order!=1)||order<=last||row["profile"]!=model.profile()||row["strength"].as_f64()!=Some(1.0){
+            if ns==target||!namespaces.insert(ns.to_string())||(profile=="K04"&&order!=1)||order<=last||row["profile"]!=model.profile()||row["strength"].as_f64()!=Some(1.0){
                 return Err("E_CONFLICT: incompatible visual parent or order".into())
             }
             last=order;
@@ -490,6 +517,7 @@ impl NativeSession{
             "strength":{"op":"input","path":"/strength"}}}),report)
         };
 
+        report["contextWindows"]=json!(coverage);
         let relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
         if !relations.is_null(){
             if !matches!(profile,"K02"|"K03"){return Err("E_TYPE: unsupported written study role".into())}

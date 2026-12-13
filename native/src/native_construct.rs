@@ -301,7 +301,17 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                 q.get("nexusOriginals").is_some()||q.get("discovery").is_some(){
                 return Err("E_PERMISSION: isolated Character appearance extension".into())
             }
+            let profile_id=prior.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed Character profile")?.object.to_string();
+            let (_,root,_)=stored_record(&writer,prior,&profile_id,memory)?;
+            let content=&root["payload"]["content"];
+            let canonical=content["character.canonical"][0].as_str().ok_or("E_INCOMPLETE: canonical view")?;
+            let (_,illustration,_)=stored_record(&writer,prior,canonical,memory)?;
+            let resource=operative::field(&illustration["payload"],"resource")?;
+            let (_,descriptor,_)=stored_record(&writer,prior,resource,memory)?;
+            let digest=operative::field(&descriptor["payload"],"sha256")?;
+            let identity=operative::field(&root["payload"]["data"]["character"]["identity"],"canonicalForm")?;
             let mut keys=BTreeSet::new();
+            let mut appearance=None;
             for name in names{
                 let id=operative::field(&q["exports"][name],"object")?;
                 let record=&q["records"]["mechanisms"][id];
@@ -309,6 +319,38 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                 if !keys.insert(id)||!keys.insert(program)||record["type"]!="owned:program-closure"||
                     q["records"]["objects"][program]["type"]!="owned:native-program"{
                     return Err("E_TYPE: separate Character observation programs required".into())
+                }
+                let body=&q["records"]["objects"][program]["payload"]["body"]["fields"];
+                if name=="character.observations"{
+                    let data=&body["observations"]["value"];
+                    let input=data["originals"].as_array().filter(|v|(3..=16).contains(&v.len()))
+                        .ok_or("E_INCOMPLETE: Character evidence")?;
+                    if body["observations"]["op"]!="const"||data["schema"]!="asterion.character-regions/1"||
+                        data["previousRevision"]!=q["expectedRevision"]||input[0]["resource"]!=resource||
+                        input[0]["canonicalResourceSha256"]!=digest||input[0]["sha256"]!=digest||data["accepted"]!=false{
+                        return Err("E_IDENTITY: Character evidence must retain the signed canonical source".into())
+                    }
+                    if prior.exports.contains_key(name){
+                        let (_,old,_)=stored_record(&writer,prior,program,memory)?;
+                        let previous=old["payload"]["body"]["fields"]["observations"]["value"]["originals"]
+                            .as_array().ok_or("E_INTEGRITY: predecessor observations")?;
+                        if !input.starts_with(previous)||input.len()<=previous.len(){
+                            return Err("E_CONFLICT: retain prior observations and add new views".into())
+                        }
+                    }
+                }else if name=="character.appearance"{
+                    let model=&body["condition"]["fields"]["model"];
+                    if model["op"]!="const"||model["value"]["identity"]!=identity||model["value"]["kind"]!="CharacterRegions"{
+                        return Err("E_IDENTITY: appearance must belong to this Character".into())
+                    }
+                    appearance=Some(model);
+                }else{
+                    let op=&body["media"];
+                    let fields=&op["models"]["items"][0]["fields"];
+                    if op["op"]!="appearance.compare"||fields["namespace"]["value"]!=namespace.to_string()||
+                        op["models"]["items"].as_array().is_none_or(|v|v.len()!=1)||appearance!=Some(&fields["model"]){
+                        return Err("E_CONFLICT: comparison must use the exact Character mechanism".into())
+                    }
                 }
                 if let Some(old)=prior.exports.get(name){
                     let (_,row,_)=stored_record(&writer,prior,id,memory)?;
