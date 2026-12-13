@@ -7,6 +7,8 @@ use sha2::{Digest,Sha256};
 use std::sync::atomic::AtomicBool;
 
 #[path="owned_stereo_calibrated_pair.rs"]mod calibrated_pair;
+#[path="owned_stereo_window.rs"]mod window;
+pub(crate) use window::rectified;
 #[path="owned_stereo_regions.rs"]mod regions;
 #[path="owned_stereo_rectification.rs"]mod rectification;
 #[path="owned_stereo_motion_hinge.rs"]pub(crate) mod motion_hinge;
