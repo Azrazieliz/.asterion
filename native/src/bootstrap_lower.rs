@@ -977,7 +977,7 @@ fn request_graph(
     tokenizer: Value,
     tokens: u64,
 ) -> Result<Value> {
-    let mut policy = json!({"beam_width":4,"max_tokens":tokens-1,
+    let mut policy = json!({"beam_width":4,"max_tokens":tokens,
         "max_grammar_states":32768,"plausibility_log_margin":4.0,"max_interpretations":4});
     policy["revision"] = json!(hash(&serde_json::to_vec(&policy)?));
     let mut decode = json!({"version":1,"origin":"asterion-developed",

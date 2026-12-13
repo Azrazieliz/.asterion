@@ -83,7 +83,7 @@ fn frontend(assets: &Value, profile: &Value, tokenizer: &Value, graph: Value) ->
          "stress":{"type":"number","minimum":0,"maximum":1,"maxDigits":12},
          "boundary":{"enum":["none","syllable","word","phrase","sentence"]}}}}},
          "required":["units","language"],"additionalProperties":false});
-    let mut policy = json!({"beam_width":4,"max_tokens":tokens-1,"max_grammar_states":32768,
+    let mut policy = json!({"beam_width":4,"max_tokens":tokens,"max_grammar_states":32768,
         "plausibility_log_margin":4.0,"max_interpretations":4});
     policy["revision"] = json!(hash(&serde_json::to_vec(&policy)?));
     let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",

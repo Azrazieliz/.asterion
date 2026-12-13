@@ -9,7 +9,8 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 struct Cursor { atom:usize, offset:usize }
 #[derive(Clone)]
 enum Atom { Literal(Vec<u8>), Bytes(BTreeSet<u8>), Text{maximum:usize}, Choice(Vec<Vec<Cursor>>), Repeat{value:Vec<Cursor>,minimum:usize,maximum:usize},
-    Fields{values:Vec<Vec<Cursor>>,required:Vec<bool>,comma:Cursor} }
+    Fields{values:Vec<Vec<Cursor>>,required:Vec<bool>,comma:Cursor},
+    UnorderedFields{values:Vec<Vec<Cursor>>,required:Vec<bool>,comma:Cursor} }
 type State=Vec<Cursor>;
 type States=BTreeSet<State>;
 struct Grammar { atoms:Vec<Atom>,root:Vec<Cursor>,max_states:usize }
@@ -81,7 +82,9 @@ impl Grammar {
                 let mut fields=Vec::new();let mut mandatory=Vec::new();let sorted:BTreeMap<_,_>=properties.iter().collect();
                 for(key,value)in sorted{let mut encoded=serde_json::to_vec(key)?;encoded.push(b':');let mut field=vec![self.atom(Atom::Literal(encoded))];
                     field.extend(self.schema(value,depth-1)?);fields.push(field);mandatory.push(required.contains(key.as_str()));}
-                let open=self.literal(b"{");let comma=self.literal(b",");let fields=self.atom(Atom::Fields{values:fields,required:mandatory,comma});let close=self.literal(b"}");Ok(vec![open,fields,close])
+                let open=self.literal(b"{");let comma=self.literal(b",");let fields=if fields.len()<usize::BITS as usize{
+                    self.atom(Atom::UnorderedFields{values:fields,required:mandatory,comma})
+                }else{self.atom(Atom::Fields{values:fields,required:mandatory,comma})};let close=self.literal(b"}");Ok(vec![open,fields,close])
             },
             "array"=>{
                 let minimum=s["minItems"].as_u64().unwrap_or(0)as usize;let maximum=size(s,"maxItems")?;
@@ -119,6 +122,31 @@ impl Grammar {
             _=>Err("E_SCHEMA: unsupported/unbounded native value".into()),
         }
     }
+    /// A lower bound only: longest vocabulary pieces may be unusable for
+    /// this grammar. Never allocate a larger tensor or synthesize a value to
+    /// satisfy a schema the admitted graph cannot possibly finish.
+    fn minimum_bytes(&self,budget:&mut Budget,c:&AtomicBool)->Result<usize>{
+        let mut lengths=Vec::<usize>::new();lengths.try_reserve_exact(self.atoms.len())?;
+        budget.reserve((self.atoms.len()as u64).checked_mul(8).ok_or("E_LIMIT: grammar size index")?)?;
+        let sum=|rows:&[Cursor],known:&[usize]|->Result<usize>{rows.iter().try_fold(0usize,|n,at|
+            n.checked_add(*known.get(at.atom).ok_or("E_INVARIANT: grammar size order")?).ok_or_else(||"E_LIMIT: minimum grammar extent".into()))};
+        for atom in &self.atoms{
+            budget.charge(1,c)?;
+            let count=match atom{
+                Atom::Literal(bytes)=>bytes.len(),Atom::Bytes(_)|Atom::Text{..}=>1,
+                Atom::Choice(rows)=>rows.iter().map(|row|sum(row,&lengths)).collect::<Result<Vec<_>>>()?.into_iter().min()
+                    .ok_or("E_SCHEMA: empty grammar choice")?,
+                Atom::Repeat{value,minimum,..}=>sum(value,&lengths)?.checked_mul(*minimum).ok_or("E_LIMIT: minimum repeated extent")?,
+                Atom::Fields{values,required,..}|Atom::UnorderedFields{values,required,..}=>{
+                    let mut n=0usize;let mut fields=0usize;
+                    for(row,yes)in values.iter().zip(required){if *yes{fields+=1;n=n.checked_add(sum(row,&lengths)?).ok_or("E_LIMIT: minimum object extent")?;}}
+                    n.checked_add(fields.saturating_sub(1)).ok_or("E_LIMIT: minimum object delimiters")?
+                },
+            };lengths.push(count);
+        }
+        let result=sum(&self.root,&lengths);
+        budget.release((self.atoms.len()as u64)*8);result
+    }
     fn closure(&self,states:States,budget:&mut Budget,c:&AtomicBool)->Result<States>{
         budget.with_live_scope(|budget|{
             budget.reserve(states_memory(&states)?)?;
@@ -135,6 +163,20 @@ impl Grammar {
                         if first.offset>=*minimum{push_state(&mut queue,&[rest],budget,c)?;}
                         if first.offset<*maximum{let cursor=[Cursor{atom:first.atom,offset:first.offset+1}];
                             push_state(&mut queue,&[value,&cursor,rest],budget,c)?;}
+                    },
+                    Atom::UnorderedFields{values,required,comma}=>{
+                        // Each beam records fields already emitted. Preserve
+                        // semantic object order flexibility without duplicating
+                        // fields or accepting absent mandatory mechanisms.
+                        let seen=first.offset;
+                        if required.iter().enumerate().all(|(i,yes)|!*yes||seen&(1usize<<i)!=0){
+                            push_state(&mut queue,&[rest],budget,c)?;
+                        }
+                        for(i,value)in values.iter().enumerate(){
+                            if seen&(1usize<<i)!=0{continue;}
+                            let separator=[*comma];let suffix=[Cursor{atom:first.atom,offset:seen|(1usize<<i)}];
+                            push_state(&mut queue,&[&separator[..usize::from(seen!=0)],value,&suffix,rest],budget,c)?;
+                        }
                     },
                     Atom::Fields{values,required,comma}=>{
                         let index=first.offset/2;let nonempty=first.offset%2!=0;
@@ -406,20 +448,30 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     }
     let prefix=inputs.get("prefix_tokens").map(|v|v.as_array().ok_or("E_TYPE: prefix tokens")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: prefix token")?)?)).collect::<Result<Vec<_>>>()).transpose()?.unwrap_or_else(||vec![bos]);
     if prefix.is_empty()||prefix.len()>capacity{return Err("E_BUDGET: initial token capacity".into());}
+    let minimum_bytes=grammar.minimum_bytes(budget,cancel)?;
+    let maximum_piece=pieces.values().map(Vec::len).max().filter(|n|*n>0).ok_or("E_MODEL: empty owned vocabulary")?;
+    let minimum_tokens=minimum_bytes.div_ceil(maximum_piece).checked_add(1).ok_or("E_LIMIT: minimum decode steps")?;
+    let available=max_tokens.min(capacity-prefix.len()+1);
+    if minimum_tokens>available{
+        return Ok(json!({"complete":false,"values":[],"decode_policy":policy["revision"],
+            "bounded_search":{"beam":beam_width,"tokens":max_tokens,"truncated":true,
+                "reason":"schema-exceeds-owned-token-capacity","minimumContentBytes":minimum_bytes,
+                "minimumStepsIncludingStop":minimum_tokens,"availableSteps":available,"graphTokenCapacity":capacity}}));
+    }
     let initial=grammar.closure(BTreeSet::from([grammar.root.clone()]),budget,cancel)?;
     let slots=(beam_width as u64).checked_mul(2*std::mem::size_of::<Beam>()as u64).ok_or("E_LIMIT: simultaneous beam frontiers")?;
     budget.reserve(slots)?;
     let held=beam_memory(prefix.capacity(),0,&initial)?;budget.reserve(held)?;
     let mut beams=Vec::new();beams.try_reserve_exact(beam_width)?;
     beams.push(Beam{score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held,parent:None});
-    let mut finished=Vec::<Finished>::new();let mut discarded=f64::NEG_INFINITY;let mut incomplete=false;
+    let mut finished=Vec::<Finished>::new();let mut discarded=f64::NEG_INFINITY;let mut incomplete=false;let mut capacity_exhausted=false;
     drop(prepared);
     let plan=causal::Plan::prepare(forward,token_input,logits_output,&fixed,capacity,pad,beam_width,source,budget,cancel)?;
     for _ in 0..max_tokens{
         let mut expanded=Vec::new();expanded.try_reserve_exact(beam_width)?;
         for beam in beams.drain(..){
             budget.charge(1,cancel)?;
-            if beam.tokens.len()>capacity{incomplete=true;budget.release(beam.held);continue;}
+            if beam.tokens.len()>capacity{incomplete=true;capacity_exhausted=true;budget.release(beam.held);continue;}
             let (logits,parent)=if let Some(plan)=&plan{
                 let (row,history)=plan.logits(&beam.tokens,beam.parent.as_deref(),budget,cancel)?;
                 (row,Some(history))
@@ -463,7 +515,8 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
                 }
                 budget.release(parsed);
             }
-            for (&token,piece)in &pieces{
+            if beam.tokens.len()>=capacity&&beam.states.iter().any(|state|!state.is_empty()){capacity_exhausted=true;incomplete=true;}
+            for (&token,piece)in pieces.iter().filter(|_|beam.tokens.len()<capacity){
                 if token>=vocabulary{return Err("E_MODEL: owned tokenizer exceeds output vocabulary".into());}
                 let states=grammar.consume(&beam.states,piece,budget,cancel)?;if states.is_empty(){continue;}
                 let count=beam.raw.len().checked_add(piece.len()).ok_or("E_LIMIT: actual decoded byte extent")?;
@@ -488,10 +541,20 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     let best=finished.iter().map(|f|f.score).max_by(f64::total_cmp).unwrap_or(f64::NEG_INFINITY);
     incomplete|=discarded.is_finite()&&discarded>=best-margin;
     finished.sort_by(|a,b|b.score.total_cmp(&a.score).then_with(||a.tokens.cmp(&b.tokens)));
-    let mut unique=BTreeMap::new();for result in finished{if result.score>=best-margin{let key=serde_json::to_vec(&result.value)?;unique.entry(key).or_insert(json!({"value":result.value,"log_probability":result.score,"tokens":result.tokens}));}}
-    if unique.len()>maximum_results{incomplete=true;}
-    Ok(json!({"complete":!incomplete,"values":unique.into_values().take(maximum_results).collect::<Vec<_>>(),
-        "decode_policy":policy["revision"],"bounded_search":{"beam":beam_width,"tokens":max_tokens,"truncated":incomplete}}))
+    let mut seen=BTreeSet::new();let mut unique=Vec::new();let mut distinct=0usize;
+    for result in finished{if result.score>=best-margin{
+        let key=serde_json::to_vec(&result.value)?;if !seen.insert(key){continue;}distinct+=1;
+        // finished is already ordered by measured native log probability.
+        // Deduplication must preserve that order rather than re-sort by JSON.
+        if unique.len()<maximum_results{unique.push(json!({"value":result.value,"log_probability":result.score,"tokens":result.tokens}));}
+    }}
+    if distinct>maximum_results||unique.is_empty(){incomplete=true;}
+    let reason=if unique.is_empty(){if capacity_exhausted{"owned-token-capacity-exhausted"}else{"no-complete-value-in-bounded-search"}}
+        else if incomplete{"alternatives-remain-unevaluated"}else{"completed"};
+    Ok(json!({"complete":!incomplete,"values":unique,
+        "decode_policy":policy["revision"],"bounded_search":{"beam":beam_width,"tokens":max_tokens,"truncated":incomplete,
+            "reason":reason,"graphTokenCapacity":capacity,"minimumContentBytes":minimum_bytes,"capacityExhausted":capacity_exhausted,
+            "distinctCompletedValues":distinct}}))
 }
 
 
