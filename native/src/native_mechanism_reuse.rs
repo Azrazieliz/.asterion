@@ -264,7 +264,41 @@ pub(super) fn deficiency(ins:&[Field<'_>],outs:&[Field<'_>],samples:&[Sample<'_>
             conflicts.push(row);
         }}
     }
+    // Greedy set cover over *witnessed* differences, without inspecting
+    // selection labels or treating an undeclared measurement as a new port.
+    // Recompute marginal coverage after every proposed measurement.
+    let mut unresolved=(0..conflicts.len()).collect::<BTreeSet<_>>();
+    let mut priorities=Vec::new();
+    let mut remaining=b.limits.work.saturating_sub(b.work)/8;
+    let mut truncated=false;
+    while !unresolved.is_empty(){
+        let mut counts=BTreeMap::<&str,usize>::new();
+        for index in &unresolved{
+            let differences=conflicts[*index]["discriminatingObservedVariables"].as_array().ok_or("E_TYPE: contrast roster")?;
+            let cost=1+differences.len()as u64*32;
+            if cost>remaining{truncated=true;break}
+            remaining-=cost;b.charge(cost,0)?;
+            for d in differences{*counts.entry(operative::field(d,"path")?).or_default()+=1;}
+        }
+        if truncated{break}
+        let Some((path,count))=counts.into_iter().max_by_key(|(_,count)|*count)else{break};
+        let cost=unresolved.len()as u64*32;
+        if cost>remaining{truncated=true;break}
+        remaining-=cost;b.charge(cost,0)?;
+        let mut covered=Vec::new();
+        unresolved.retain(|index|{
+            let matched=conflicts[*index]["discriminatingObservedVariables"].as_array()
+                .is_some_and(|rows|rows.iter().any(|d|d["path"]==path));
+            if matched{covered.push(*index)}
+            !matched
+        });
+        let priority=json!({"path":path,"additionalContrasts":count,"witnessIndices":covered,
+            "requiresTypedMeasurement":true,"causalClaim":false});
+        held=held.checked_add(value_bytes(&priority,cap,0)?).filter(|n|*n<=cap).ok_or("E_RESOURCE_EXHAUSTED: diagnostic measurement scope")?;
+        priorities.push(priority);
+    }
     Ok(json!({"schema":"asterion.representation-deficiency/1","conflicts":conflicts,
+        "measurementPriority":priorities,"remainingContrastIndices":unresolved,"prioritySearchInterrupted":truncated,
         "diagnosis":if conflicts.is_empty(){"not-demonstrated"}else{"declared-inputs-do-not-identify-measured-output"},
         "nextEvidence":"independently measured typed distinctions and controlled alternatives",
         "selectionLabelsUsed":false,"causalConclusion":false,"canonicalWrite":false}))

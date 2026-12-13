@@ -426,17 +426,39 @@ pub(super) fn review_summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     if state["qualificationProtocol"]!=PROTOCOL{return Ok(Value::Null);}
     let tasks=super::verify::effective_plan(state)["tasks"].as_array().ok_or("E_EVALUATION: downstream review tasks")?;
     let mut cases=Vec::new();let mut complete=true;
+    let mut comparisons=0u64;let mut changed=0u64;let mut missing=0u64;
+    let mut summary_bytes=0u64;
     for task in tasks.iter().filter(|task|task.get("downstream").is_some()){
         let observation=state["observations"].as_array().into_iter().flatten().find(|row|row["task"]==task["id"]);
         let report=observation.map(|row|&row["downstream"]).unwrap_or(&Value::Null);
         complete&=report["complete"]==true&&report["failure"].is_null()&&
             report["variants"].as_array().is_some_and(|rows|!rows.is_empty()&&rows.iter().all(|row|row["completed"]==true));
         b.charge(crate::native_program::value_bytes(report,b.limits.memory_bytes,0)?.div_ceil(8)+1,0)?;
+        let variants=report["variants"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let candidate=variants.iter().find(|row|row["variant"]=="candidate"&&row["completed"]==true);
+        let mut contrasts=Vec::new();
+        for control in variants.iter().filter(|row|row["variant"]!="candidate"){
+            b.branch()?;
+            let Some(actual)=candidate.filter(|row|control["completed"]==true&&
+                row["operator"]==control["operator"]&&row["outsideInputDigest"]==control["outsideInputDigest"]&&
+                row["completedOutputDigest"].is_string()&&control["completedOutputDigest"].is_string())
+                else{missing+=1;continue};
+            let effect=actual["completedOutputDigest"]!=control["completedOutputDigest"];
+            comparisons+=1;if effect{changed+=1;}
+            let delta=json!({"control":control["variant"],"mechanismValueChanged":actual["mechanismValueDigest"]!=control["mechanismValueDigest"],
+                "completedOutputChanged":effect,"candidateObservation":actual["completedOutputDigest"],
+                "controlObservation":control["completedOutputDigest"]});
+            summary_bytes=summary_bytes.checked_add(crate::native_program::value_bytes(&delta,b.limits.memory_bytes,0)?)
+                .filter(|n|*n<=b.limits.memory_bytes/16).ok_or("E_RESOURCE_EXHAUSTED: downstream contrasts")?;
+            contrasts.push(delta);
+        }
         cases.push(json!({"task":task["id"],"case":task["downstream"]["case"],"complete":report["complete"],
+            "observedContrasts":contrasts,
             "comparisonDigest":operative::digest("native-downstream-comparison/1",report)?,
             "consumer":report["binding"]["caseScope"]["consumer"],"condition":report["binding"]["condition"],
             "sourceRoots":report["binding"]["sourceRoots"],"groups":report["binding"]["groups"]}));
     }
     Ok(json!({"protocol":PROTOCOL,"candidate":candidate_pin(state),"complete":complete&&!cases.is_empty(),
-        "cases":cases,"independentWitness":OBLIGATION,"qualificationScope":"only the frozen actual consumer cases"}))
+        "cases":cases,"matchedComparisons":comparisons,"changedOutputs":changed,"unmatchedAttempts":missing,
+        "outputChangeImpliesGain":false,"independentWitness":OBLIGATION,"qualificationScope":"only the frozen actual consumer cases"}))
 }
