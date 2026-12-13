@@ -109,11 +109,11 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
     let case=&row["case"];
     let mut keys=BTreeSet::new();
     let mut relation=false;
-    let limit=match s.profile{"E01"|"E02"|"E03"|"E04"=>46,"E05"=>94,"E06"=>456,"E08"=>32,_=>90};
-    for (name,n) in [("brief",limit),("argument",match s.profile{"E03"=>126,"E05"=>254,_=>0})]{
-        if n==0{continue}
+    // The acquired graph, not the bootstrap edition, owns token capacities.
+    for name in ["brief","argument"]{
+        if name=="argument"&&!matches!(s.profile,"E03"|"E05"){continue}
         let field=operative::field(case,name)?;let clean=normalized(field);
-        if field.len()>n||clean.is_empty(){return Err("E_TYPE: invalid independent instruction".into())}
+        if clean.is_empty(){return Err("E_TYPE: invalid independent instruction".into())}
         // A shared E08 object class is not the independent work; the
         // actual image is. No other instruction is exempt from exclusion.
         if s.profile!="E08"{

@@ -10,7 +10,9 @@ use unicode_normalization::UnicodeNormalization;
 pub(super) enum Next { Progress(Value), Evaluate(Value) }
 #[path="native_phone_modalities.rs"]mod modalities;
 const CONDITION:&str="independent-family";
-const MAX_ROWS:usize=512;
+// Exact evaluator shipped in the preceding phone release. Only grants without
+// a generation field can use its retained metrics and replay projection.
+const LEGACY:&str="1f5e7c81f9df634d318c7544051127bb770ce34ff253df0383e3b82f67c5499d";
 fn one(s:&str)->BTreeSet<String>{BTreeSet::from([s.to_owned()])}
 fn hash(data:&[u8])->String{format!("{:x}",Sha256::digest(data))}
 fn normalized(text:&str)->String{text.nfc().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()}
@@ -72,7 +74,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
             for field in ["brief","argument","statement"]{
                 let original=operative::field(&row["case"],field)?;
                 let value=normalized(original);
-                if value.is_empty()||original.len()>254||excluded.contains(&hash(value.as_bytes()))||excluded.contains(&hash(original.as_bytes())){
+                if value.is_empty()||excluded.contains(&hash(value.as_bytes()))||excluded.contains(&hash(original.as_bytes())){
                     return Err("E_EVIDENCE: repeated development text or invalid independent case".into())
                 }
                 // Rephrasing another field cannot turn a previously exposed
@@ -297,11 +299,60 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     if q["independentCustody"]!=true||InitialComparison::target(&q["target"])?.is_some(){
         return Err("E_PERMISSION: separately controlled sealed references required".into())
     }
-    let rows=q["cases"].as_array().filter(|rows|(3..=MAX_ROWS).contains(&rows.len())).ok_or("E_LIMIT: sealed observation extent")?;
-    if (rows.len()as u64)*131072>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: observation replay workspace".into())}
-    let total=rows.len()*2;
-    let id=operative::digest("phone-qualification/1",&json!({"target":q["target"],"issuer":a.namespace,
-        "producerTrust":q["producerTrust"],"budget":q["budget"],"cases":rows,"excluded":q["excluded"],"predecessor":q["predecessor"],"profile":q["profile"]}))?;
+    let rows=q["cases"].as_array().ok_or("E_TYPE: independent cases")?;
+    let total=rows.len().checked_mul(2).ok_or("E_LIMIT: review arms")?;
+    let mut identity=json!({"target":q["target"],"issuer":a.namespace,
+        "producerTrust":q["producerTrust"],"budget":q["budget"],"cases":rows,"excluded":q["excluded"],"predecessor":q["predecessor"],"profile":q["profile"]});
+    if let Some(generation)=q.get("generation"){
+        decode_hex::<32>(generation.as_str().ok_or("E_TYPE: review generation")?)?;
+        identity["generation"]=generation.clone();
+    }
+    let id=operative::digest("phone-qualification/1",&identity)?;
+    drop(identity);
+    // Inspect the authoritative ledger under the same exclusive lock as
+    // exposure. A lost JNI response can never establish non-exposure.
+    if let Some(action)=q.get("reviewControl"){
+        if q.get("historicalReplay").is_some()||!matches!(action.as_str(),Some("status"|"withdraw")){
+            return Err("E_PERMISSION: invalid review control".into())
+        }
+        let Some(allocation)=state.allocations.get_mut(&id)else{
+            if state.sealed.allocated.contains_key(&id)||a.root.join(format!("intent-{id}-0.json")).try_exists()?||
+                a.root.join(format!("arm-{id}-0.json")).try_exists()?{
+                return Err("E_INTEGRITY: incomplete allocation history".into())
+            }
+            return Ok(progress(&id,"unallocated",0,total))
+        };
+        if action=="withdraw"&&allocation.state=="allocated"{
+            if allocation.exposure_digest.is_some()||allocation.observation_digest.is_some()||allocation.batch_digest.is_some()||
+                allocation.review_digest.is_some()||allocation.competence_profile.is_some()||
+                a.root.join(format!("intent-{id}-0.json")).try_exists()?||a.root.join(format!("arm-{id}-0.json")).try_exists()?{
+                return Err("E_INTEGRITY: exposure or attempt recorded".into())
+            }
+            let keys=state.sealed.allocated.remove(&id).ok_or("E_INTEGRITY: missing reservation")?;
+            if !keys.is_disjoint(&state.sealed.retired){return Err("E_INTEGRITY: reservation overlaps retired evidence".into())}
+            // Keep the frozen record, signed tombstone and spent alpha. Do
+            // not decrement release_trials or touch the retired set.
+            allocation.state="withdrawn".into();
+            a.store(state,parent,b)?;
+            return Ok(progress(&id,"withdrawn",0,total))
+        }
+        let mut done=0;
+        while done<total{
+            b.charge(100,0)?;
+            if !a.root.join(format!("arm-{id}-{done}.json")).try_exists()?{break}
+            done+=1;
+        }
+        let phase=match allocation.state.as_str(){
+            "allocated"=>"reserved","withdrawn"=>"withdrawn","reviewed"=>"reviewed",
+            "exposed" if done==0&&!a.root.join(format!("intent-{id}-0.json")).try_exists()?=>"retired-before-exposure",
+            "exposed" if done<total=>"observing","exposed"|"consumed"=>"adjudicating",
+            _=>return Err("E_INTEGRITY: unknown review phase".into())
+        };
+        return Ok(progress(&id,phase,done,total))
+    }
+    if rows.len()<3||(rows.len()as u64).saturating_mul(131072)>b.limits.memory_bytes/2{
+        return Err("E_RESOURCE_EXHAUSTED: observation replay workspace".into())
+    }
     if let Some(check)=q.get("historicalReplay"){
         if check["allocation"]!=id||!state.allocations.contains_key(&id){
             return Err("E_STALE: no such retired allocation".into())
@@ -312,7 +363,8 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         return Ok(progress(&id,"reserved",0,total))
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
-        (allocation.policy.evaluator_revision!=modalities::revision()&&!writing_compatibility(allocation,q,b)?){
+        (allocation.policy.evaluator_revision!=modalities::revision()&&
+            !(allocation.policy.evaluator_revision==LEGACY&&q.get("generation").is_none())&&!writing_compatibility(allocation,q,b)?){
         return Err("E_STALE: sealed evidence or native evaluator revision changed".into())
     }
     if let Some(check)=q.get("historicalReplay"){
