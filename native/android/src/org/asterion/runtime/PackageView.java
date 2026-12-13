@@ -353,7 +353,7 @@ public final class PackageView extends View implements AutoCloseable {
             instruction.setHint(descriptor.optString("instructionPlaceholder","Describe the result you want."));form.addView(instruction);
             if(supportsStudies){
                 android.widget.Button knowledge=new android.widget.Button(getContext());
-                knowledge.setText("Select visual Knowledge");
+                knowledge.setText("Select compatible Knowledge");
                 knowledge.setOnClickListener(v->studies.select(knowledge));form.addView(knowledge);
             }
             final JSONObject fixedInputs=descriptor.optJSONObject("fixedInputs");

@@ -198,3 +198,66 @@ fn require_fallback(program:&Value,previous:&str,binding:&str)->Result<()>{
             "inputs":{"op":"record","fields":{"performance":{"op":"input","path":"/performance"}}}}}},"path":"/result"}});
     if body["body"]!=expected{return Err("E_PERMISSION: enriched vocal law must call the unchanged prior operation with the exact original performance".into());}Ok(())
 }
+
+// Resolve the selected K01, not a caller-provided identity or audio address.
+// This is an acoustic constraint only. It never asserts a canonical output.
+impl NativeSession{
+    pub(in crate::native_session) fn character_envelope(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        use sha2::{Digest as _,Sha256};
+        let signed=self.source.reader.manifest();
+        let manifest=&signed.manifest;
+        if manifest.profile!=Some(Profile::Knowledge(1))||!self.compute||self.output_only||
+            q["expected"]!=self.source.revision()||q["manifestChunk"]!=signed.chunk_digest()?.to_string()||
+            !manifest.dependencies.is_empty(){
+            return Err("E_PERMISSION: current self-contained signed Character required".into())
+        }
+        crate::native_construct::deny_clinical_publication(manifest)?;
+        let root=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K01 profile")?.object.to_string();
+        let profile=self.source.record("objects",&root,b)?.ok_or("E_INCOMPLETE: K01 profile object")?;
+        let identity=operative::field(&profile["payload"]["data"]["character"]["identity"],"canonicalForm")?;
+        let memory=(b.limits.memory_bytes/4).min(self.available_memory()?/2);
+        if memory<16<<20{return Err("E_RESOURCE_EXHAUSTED: K01 acoustic evidence".into())}
+        let _held=self.reserve_external(memory)?;
+        let captured={let checked=self.source.reader.checked(|reference|{
+            b.charge(reference.raw_bytes.div_ceil(16)+1,reference.raw_bytes)?;Ok(memory)},&cancel);
+            header(&checked,manifest,identity,memory)?};
+        let ids=selectors(&captured["sampleObjects"])?;
+        if !(2..=32).contains(&ids.len()){return Err("E_INCOMPLETE: require 2–32 retained vocal samples".into())}
+        let mut roots=BTreeSet::new();let mut measurements=Vec::new();
+        for id in ids{
+            let record=self.source.record("objects",&id,b)?.ok_or("E_INCOMPLETE: vocal sample")?;
+            let sample=&record["payload"];
+            let owner=sample["attribution"]["canonicalIdentity"].as_str().or_else(||sample["attribution"]["character"].as_str());
+            if owner!=Some(identity)||sample["evidence"].as_array().is_none_or(Vec::is_empty)||
+                (sample["source"].is_null()&&sample["provenance"].is_null()){
+                return Err("E_IDENTITY: unattributed vocal evidence".into())
+            }
+            let resource=operative::field(sample,"resource")?;
+            let mut query=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),
+                "operation":"resourceInfo","id":resource,"retention":"export"});
+            let info=self.query_metered_retained(&query,b,cancel.clone(),"export")?;
+            let size=info["info"]["size"].as_u64().filter(|n|*n>0&&*n<=memory/12).ok_or("E_LIMIT: vocal sample")?;
+            if !matches!(info["info"]["mime"].as_str(),Some("audio/wav"|"audio/x-wav"|"audio/wave")){
+                return Err("E_TYPE: WAV vocal samples required".into())
+            }
+            let mut bytes=Vec::new();
+            while (bytes.len() as u64)<size{
+                let start=bytes.len()as u64;let end=(start+32768).min(size);
+                query["operation"]=json!("readResource");query["start"]=json!(start);query["end"]=json!(end);
+                let read=self.query_metered_retained(&query,b,cancel.clone(),"export")?;
+                if read["resource"]!=resource||read["revision"]!=self.source.revision()||read["sha256"]!=info["info"]["sha256"]||
+                    read["start"]!=start||read["end"]!=end{return Err("E_STALE: K01 vocal source changed".into())}
+                let part:Vec<u8>=serde_json::from_value(read["bytes"].get("nativeBytes").unwrap_or(&read["bytes"]).clone())?;
+                if part.len()as u64!=end-start{return Err("E_INTEGRITY: incomplete vocal evidence".into())}
+                bytes.extend(part);
+            }
+            let digest=format!("{:x}",Sha256::digest(&bytes));
+            if info["info"]["sha256"]!=digest||!roots.insert(digest){return Err("E_INTEGRITY: duplicate or altered vocal sample".into())}
+            let clip=crate::knowledge_audio::read(&bytes,b)?;
+            measurements.push(crate::knowledge_audio::measure(&clip.samples,clip.rate,b)?);
+        }
+        let result=json!({"model":crate::knowledge_audio::voice(&measurements)?,"strength":1.,
+            "attributedCharacter":identity,"evidence":roots,"canonicalOutput":false});
+        b.output(&result)?;Ok(result)
+    }
+}

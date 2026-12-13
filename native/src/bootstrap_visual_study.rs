@@ -231,6 +231,59 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
     Ok((content,data,roots))
 }
 
+fn audio_original(row:&Value)->Result<Vec<u8>>{
+    let encoded=row["wave"].as_str().filter(|s|s.is_ascii()&&s.len()%2==0&&s.len()<=131072)
+        .ok_or("E_LIMIT: complete WAV up to 64 KiB")?;
+    let bytes=encoded.as_bytes().chunks_exact(2).map(|p|->Result<u8>{
+        Ok(u8::from_str_radix(std::str::from_utf8(p)?,16)?)
+    }).collect::<Result<Vec<_>>>()?;
+    if hash(&bytes)!=nonempty(row,"sha256")?{return Err("E_INTEGRITY: WAV original digest".into())}
+    Ok(bytes)
+}
+fn artist_content(em:&mut Emitter<'_>,input:&[Value],brief:&str,report:&Value,mechanism:&str,
+    b:&mut Budget<'_>)->Result<(Value,Value,BTreeSet<String>)>{
+    let mut examples=Vec::new();let mut controls=Vec::new();let mut roots=BTreeSet::new();
+    for (i,row) in input.iter().enumerate(){
+        let bytes=audio_original(row)?;
+        let chunk=em.chunk(&bytes,b)?;
+        roots.insert(nonempty(&chunk,"chunk")?.to_owned());
+        let res=em.object(&format!("recording/{i}"),"native:resource",json!({
+            "chunks":[chunk],"size":bytes.len(),"mime":"audio/wav","sha256":row["sha256"]}),b)?;
+        let work=em.object(&format!("work/{i}"),"native:representation",json!({
+            "resource":res,"mime":"audio/wav","title":if i%2==0{"Matched comparison"}else{"Attributed original"},
+            "attribution":row["attribution"],"sourceSha256":row["sha256"],"pair":i/2}),b)?;
+        if i%2==0{controls.push(work)}else{examples.push(work)}
+    }
+    let id=em.object("identity","native:representation",json!({"title":brief,"attribution":input[1]["attribution"],
+        "authority":"user supplied","authorshipVerified":false}),b)?;
+    let rule=em.object("contrast","native:representation",json!({"title":"Relative spectral balance","mechanism":mechanism,
+        "observations":report["artist"],"excludes":["intent","independent attribution","voice identity"]}),b)?;
+    let study=em.object("pairs","native:representation",json!({"title":"Matched material","attributed":examples,
+        "comparators":controls,"comparison":report}),b)?;
+    let variation=em.object("variation","native:representation",json!({"title":"Between-work variation","ranges":report["artist"]["trainingRange"],
+        "conflicts":report["artist"]["unsupported"],"periods":"unknown"}),b)?;
+    // Generate an audible application on the comparison work. This derivative
+    // must not label a source recording as an independent demonstration.
+    let original=audio_original(&input[input.len()-2])?;
+    let audio=crate::knowledge_audio::read(&original,b)?;
+    let t=json!({"shape":[1,1,audio.samples.len()],"values":audio.samples});
+    let out=crate::knowledge_audio::apply(t,&json!([{"model":{"kind":"ArtistContrast","offset":report["artist"]["offset"]},
+        "strength":1.}]),audio.rate,false,b)?;
+    let mut cursor=std::io::Cursor::new(Vec::new());
+    let mut wav=hound::WavWriter::new(&mut cursor,hound::WavSpec{channels:1,sample_rate:audio.rate,bits_per_sample:16,sample_format:hound::SampleFormat::Int})?;
+    for v in out["values"].as_array().ok_or("E_SHAPE: demonstration")?{
+        wav.write_sample((v.as_f64().ok_or("E_TYPE: PCM")?.clamp(-1.,1.)*32767.).round() as i16)?;
+    }
+    wav.finalize()?;
+    let bytes=cursor.into_inner();
+    let chunk=em.chunk(&bytes,b)?;
+    let res=em.object("demonstration","native:resource",json!({"chunks":[chunk],"mime":"audio/wav","size":bytes.len(),"sha256":hash(&bytes)}),b)?;
+    let demo=em.object("audition","native:representation",json!({"title":"Applied to selection control","mime":"audio/wav",
+        "resource":res,"mechanism":mechanism,"source":controls.last(),"attributed":false}),b)?;
+    Ok((json!({"artist.identity":[id],"artist.examples":examples,"artist.studies":[study],"artist.variation":[variation],
+        "artist.grammar":[rule],"artist.demonstrations":[demo]}),json!({}),roots))
+}
+
 impl NativeSession{
     pub(in crate::native_session) fn visual_study(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
@@ -238,11 +291,11 @@ impl NativeSession{
             return Err("E_PERMISSION: current signed E09 required".into())
         }
         let profile=nonempty(q,"derivative")?;
-        if !matches!(profile,"K02"|"K03"|"K04"|"K06"){return Err("E_UNSUPPORTED: visual construction scope".into())}
+        if !matches!(profile,"K02"|"K03"|"K04"|"K05"|"K06"){return Err("E_UNSUPPORTED: visual construction scope".into())}
         let brief=nonempty(q,"instruction")?.trim();
         let target=nonempty(q,"target")?.parse::<NamespaceId>()?;
         if target==manifest.namespace{return Err("E_IDENTITY: separate Knowledge authority required".into())}
-        let input=q["originals"].as_array().filter(|v|v.len()<=16&&if profile=="K02"{v.len()>=6&&v.len()%2==0}else if profile=="K06"{v.len()>=4}else{v.len()>=3})
+        let input=q["originals"].as_array().filter(|v|v.len()<=16&&if profile=="K05"{(6..=8).contains(&v.len())&&v.len()%2==0}else if profile=="K02"{v.len()>=6&&v.len()%2==0}else if profile=="K06"{v.len()>=4}else{v.len()>=3})
             .ok_or("E_INCOMPLETE: three distinct examples or three ordered before/after pairs required")?;
         let head=|name:&str|->Result<&str>{
             let mut candidates=manifest.exports.keys().filter(|s|s.starts_with("owned/")&&s.rsplit('/').next()==Some(name));
@@ -250,17 +303,18 @@ impl NativeSession{
             if candidates.next().is_some(){return Err("E_AMBIGUOUS: multiple observation heads".into())}
             Ok(selected.as_str())
         };
-        let feature=head("image-source-features")?;
+        let artist=profile=="K05";
+        let feature=head(if artist{"audio-source-features"}else{"image-source-features"})?;
         let context=head("context")?;
         let profile_id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Creator profile")?.object.to_string();
         let root=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: E09 root")?;
         let production=nonempty(&json!({"id":root["payload"]["content"]["executable.production"][0]}),"id")?.to_owned();
         let form=self.source.record("objects",&production,b)?.ok_or("E_INCOMPLETE: E09 production")?;
-        let size=&form["payload"]["observationWindows"]["image"]["source_extent"];
+        let size=&form["payload"]["observationWindows"][if artist{"audio"}else{"image"}]["source_extent"];
         let dim=|i:usize|size[i].as_u64().filter(|v|*v<=SIDE as u64).ok_or("E_CAPACITY: image observation shape");
-        let (h,w)=(dim(1)? as usize,dim(2)? as usize);
-        if size[0]!=4{return Err("E_TYPE: RGBA E09 required".into())}
-        let _held=self.reserve_external(16<<20)?;
+        let (h,w)=if artist{(0,0)}else{(dim(1)? as usize,dim(2)? as usize)};
+        if !artist&&size[0]!=4{return Err("E_TYPE: RGBA E09 required".into())}
+        let _held=self.reserve_external(if artist{72<<20}else{24<<20})?;
         let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":format!("{profile}:{brief}")}}),b,cancel.clone())?;
         let intent=mean_feature(&goal["result"]["context"],Some(goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: brief tokens")? as usize),b)?;
         drop(goal);
@@ -284,7 +338,25 @@ impl NativeSession{
                 "class":3,"policy":{"embeddedVisualRule":true,"sha256":row["sha256"],"profile":row["profile"]}}));
         }
         let mut rows=Vec::new();let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();
-        for row in input{
+        let mut bands=Vec::new();let mut affinity=Vec::new();
+        for (index,row) in input.iter().enumerate(){
+            if artist{
+                if index%2==0{
+                    if !row["attribution"].is_null(){return Err("E_CONFLICT: controls must not claim artist attribution".into())}
+                }else if nonempty(row,"attribution")?!=nonempty(&input[1],"attribution")?{
+                    return Err("E_CONFLICT: multiple attributions in one study".into())
+                }
+                let bytes=audio_original(row)?;
+                if !originals.insert(hash(&bytes)){return Err("E_CONFLICT: repeated recording".into())}
+                let clip=crate::knowledge_audio::read(&bytes,b)?;
+                let width=size[1].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: audio observation extent")? as usize;
+                let channels=size[0].as_u64().filter(|n|(1..=2).contains(n)).ok_or("E_SHAPE: audio observation channels")? as usize;
+                let projection=(0..width*channels).map(|i|clip.samples[(i%width)*clip.samples.len()/width]).collect::<Vec<_>>();
+                let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":{"shape":[1,channels,width],"values":projection}}}),b,cancel.clone())?;
+                affinity.push(similarity(&intent,&mean_feature(&observed["result"]["outputs"]["context"],None,b)?)?);
+                bands.push(crate::knowledge_audio::measure(&clip.samples,clip.rate,b)?);
+                continue
+            }
             b.charge((N*128) as u64,0)?;
             let root=nonempty(row,"sha256")?.to_string();
             let _:Digest=root.parse()?;
@@ -303,7 +375,13 @@ impl NativeSession{
             }else{raw.chunks_exact(4).map(|rgb|std::array::from_fn(|c|rgb[c] as f64/255.)).collect()};
             rows.push(Study{root,raw,pixels,feature:embedding,alignment});
         }
-        let (rule,report)=if profile=="K06"{
+        let (rule,report)=if artist{
+            let pairs=bands.chunks_exact(2).map(|pair|std::array::from_fn(|c|pair[1][c]-pair[0][c])).collect::<Vec<[f64;4]>>();
+            let (offset,assessment)=crate::knowledge_audio::fit(&pairs)?;
+            (json!({"op":"record","fields":{"model":{"op":"const","value":{"kind":"ArtistContrast","offset":offset}},
+                "strength":{"op":"input","path":"/strength"}}}),
+             json!({"artist":assessment,"comparisons":pairs,"briefAffinity":affinity,"independentQuality":"unevaluated"}))
+        }else if profile=="K06"{
             let fps=q["fps"].as_u64().filter(|n|(1..=240).contains(n)).ok_or("E_RANGE: original frame rate")? as u32;
             let (law,report)=crate::knowledge_media::observe(&rows.iter().map(|r|r.raw.clone()).collect::<Vec<_>>(),fps,b)?;
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
@@ -348,21 +426,27 @@ impl NativeSession{
         let mut em=new_emitter(target,&registry,1<<20,&mut sink,b)?;
         let mut chain=parents.iter().map(|r|json!({"op":"const","value":r})).collect::<Vec<_>>();
         chain.push(rule.clone());
-        let (condition,apply,operator)=if profile=="K06"{("motion.condition","motion.apply","animation.transfer")}
+        let (condition,apply,operator)=if artist{("artist.condition","artist.apply","artist.transfer")}
+            else if profile=="K06"{("motion.condition","motion.apply","animation.transfer")}
             else{("visual.condition","visual.apply","image.transfer")};
-        for (name,inputs,out,expression) in [
+        for (name,mut inputs,out,mut expression) in [
             (condition,vec!["strength"],"condition",rule.clone()),
             (apply,vec!["strength","media"],"media",json!({"op":operator,
                 "models":{"op":"array","items":chain},"tensor":{"op":"input","path":"/media"}}))
         ]{
+            if artist&&name==apply{
+                inputs.push("sampleRate");
+                expression["rate"]=json!({"op":"input","path":"/sampleRate"});
+            }
             let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "body":{"op":"record","fields":{(out):expression}}});
             let contract=finish::contract("visual",name,&inputs,&[out]);
             em.mechanism(name,program,"native.program",contract,true,b)?;
         }
         let mechanism=nonempty(&em.ops,apply)?.to_owned();
-        let (content,mut data,evidence)=image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?;
-        data["visualStudy"]=json!({"schema":"asterion.visual-transfer/1","instruction":brief,"creator":self.source.namespace(),
+        let (content,mut data,evidence)=if artist{artist_content(&mut em,input,brief,&report,&mechanism,b)?}
+            else{image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?};
+        data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
              "parents":parents,"evaluation":report,"accepted":false});
         let profile_object=em.object("asterion.profile","asterion:profile",json!({"data":data,"operations":em.ops,"content":content}),b)?;

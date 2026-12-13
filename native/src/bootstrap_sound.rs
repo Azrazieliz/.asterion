@@ -401,6 +401,12 @@ fn window(
     refs["maskPad"] = json!(nodes);
     let mut win = templates["window"].take();
     symbolically_bind(&mut win, &refs)?;
+    crate::knowledge_media::bind(&mut win,&mut templates["productionContract"],
+        super::finish::contract("e05","produce/sound",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
+        "wave","artist.transfer")?;
+    let bound=win["body"]["value"]["bindings"].as_array_mut().and_then(|a|a.iter_mut().find(|r|r["name"]=="wave"))
+        .ok_or("E_MODEL: acoustic output")?;
+    bound["value"]["rate"]=json!({"op":"const","value":refs["rate"]});
     let id = em.mechanism(
         "produce/sound",
         win,

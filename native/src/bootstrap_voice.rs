@@ -223,6 +223,12 @@ fn window(
     refs["latent"] = arch["programs"]["waveform-flow"]["inputs"]["state"]["shape"].clone();
     let mut program = templates["window"].take();
     symbolically_bind(&mut program, &refs)?;
+    crate::knowledge_media::bind(&mut program,&mut templates["productionContract"],
+        super::finish::contract("e06","produce/voice",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
+        "audio","voice.envelope")?;
+    let bound=program["body"]["value"]["bindings"].as_array_mut().and_then(|a|a.iter_mut().find(|r|r["name"]=="audio"))
+        .ok_or("E_MODEL: acoustic output")?;
+    bound["value"]["rate"]=json!({"op":"const","value":refs["rate"]});
     let mid = em.mechanism(
         "produce/voice",
         program,
