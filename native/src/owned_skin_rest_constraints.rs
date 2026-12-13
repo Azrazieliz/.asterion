@@ -8,6 +8,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 enum Relation{
     Distance([usize;2]),Proportion([usize;4]),Angle([usize;3]),
+    SignedVolume([usize;4]),SegmentClearance([usize;4]),
     WeightedPlane{terms:Vec<(usize,f64)>,normal:Point,offset:f64},
 }
 struct Constraint<'a>{id:&'a str,kind:&'a str,relation:Relation,minimum:f64,maximum:f64,tolerance:f64}
@@ -64,6 +65,14 @@ fn parse<'a>(spec:&'a Value,n:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Resu
                 if ids[0]==ids[1]||ids[1]==ids[2]||ids[0]==ids[2]||minimum<0.||maximum>std::f64::consts::PI{
                     return Err("E_SCOPE: distinct actual rest-angle joints and radian interval".into())}
                 touched.extend(ids);Relation::Angle(ids)},
+            "signed-volume"|"segment-clearance"=>{
+                let ids=indices::<4>(&row["joints"],n)?;
+                if ids.into_iter().collect::<BTreeSet<_>>().len()!=4||kind=="segment-clearance"&&minimum<0.{
+                    return Err("E_SCOPE: metric relationship needs four distinct joints and nonnegative clearance".into())
+                }
+                touched.extend(ids);
+                if kind=="signed-volume"{Relation::SignedVolume(ids)}else{Relation::SegmentClearance(ids)}
+            },
             "weighted-plane"=>{
                 let joints=array(&row["joints"])?;let weights=array(&row["weights"])?;
                 if joints.is_empty()||joints.len()>n||weights.len()!=joints.len(){return Err("E_SHAPE: exact weighted rest support".into())}
@@ -88,6 +97,34 @@ fn parse<'a>(spec:&'a Value,n:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Resu
     if requested.iter().any(|i|!touched.contains(i)){return Err("E_SCOPE: movable rest joints require explicit relationships".into())}
     Ok(Domain{constraints,mobility,travel,sweeps,backtracks,reconstruction:positive(&spec["maximumReconstructionResidualMetres"])?})
 }
+// Minimize squared distance on the compact segment parameter square.
+// Enumerate its four clamped edges and the interior stationary point. A
+// parallel pair is covered by its edges. No guessed separating normal.
+fn closest(x:&[Point],ids:[usize;4],p:&Policy)->Result<(f64,f64,Point,f64)>{
+    let [a,z,u,v]=ids.map(|i|x[i]);
+    let first=sub(z,a);let second=sub(v,u);let origin=sub(a,u);
+    let aa=finite(dot(first,first))?;let zz=finite(dot(second,second))?;
+    if aa.sqrt()<=p.minimum_edge||zz.sqrt()<=p.minimum_edge{return Err("E_UNIDENTIFIED: collapsed segment in rest clearance".into())}
+    let az=finite(dot(first,second))?;let ac=finite(dot(first,origin))?;let zc=finite(dot(second,origin))?;
+    let mut best=(0.,0.,origin,f64::INFINITY);
+    let mut consider=|s:f64,t:f64|->Result<()>{
+        let s=finite(s)?.clamp(0.,1.);let t=finite(t)?.clamp(0.,1.);
+        let delta=checked_point(sub(add(origin,scale(first,s)),scale(second,t)))?;
+        let distance=finite(norm(delta))?;
+        if distance<best.3{best=(s,t,delta,distance);}
+        Ok(())
+    };
+    for edge in [0.,1.]{consider(edge,(zc+az*edge)/zz)?;consider((az*edge-ac)/aa,edge)?;}
+    let plane=cross(first,second);
+    let determinant=finite(dot(plane,plane))?;
+    if determinant>0.{
+        // Cross products preserve precision for nearly parallel axes.
+        let s=finite(dot(cross(second,origin),plane)/determinant)?;
+        let t=finite(dot(cross(first,origin),plane)/determinant)?;
+        if (0.0..=1.).contains(&s)&&(0.0..=1.).contains(&t){consider(s,t)?;}
+    }
+    Ok(best)
+}
 impl Constraint<'_>{
     fn residual(&self,value:f64)->f64{(self.minimum-value).max(value-self.maximum).max(0.)}
     fn observe(&self,x:&[Point],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<f64>{
@@ -104,6 +141,10 @@ impl Constraint<'_>{
                 if lu<=p.minimum_edge||lv<=p.minimum_edge{return Err(format!("E_UNIDENTIFIED: rest angle {} has unresolved arm",self.id).into())}
                 let u=scale(u,lu.recip());let v=scale(v,lv.recip());libm::atan2(norm(cross(u,v)),dot(u,v))
             },
+            Relation::SignedVolume([a,z,u,v])=>{
+                dot(sub(x[*z],x[*a]),cross(sub(x[*u],x[*a]),sub(x[*v],x[*a])))/6.
+            },
+            Relation::SegmentClearance(ids)=>{b.charge(768,c)?;closest(x,*ids,p)?.3},
             Relation::WeightedPlane{terms,normal,offset}=>{
                 let mut center=[0.;3];for(i,w)in terms{b.charge(24,c)?;center=checked_point(add(center,scale(x[*i],*w)))?;}
                 dot(center,*normal)-*offset
@@ -135,6 +176,18 @@ impl Constraint<'_>{
                 let first=scale(sub(scale(u,cosine),v),lu.recip()/sine);
                 let last=scale(sub(scale(v,cosine),u),lv.recip()/sine);
                 insert(*a,first)?;insert(*z,last)?;insert(*pivot,scale(add(first,last),-1.))?;
+            },
+            Relation::SignedVolume([a,z,u,v])=>{
+                let e=sub(x[*z],x[*a]);let f=sub(x[*u],x[*a]);let g=sub(x[*v],x[*a]);
+                let dz=scale(cross(f,g),1./6.);let du=scale(cross(g,e),1./6.);let dv=scale(cross(e,f),1./6.);
+                insert(*z,dz)?;insert(*u,du)?;insert(*v,dv)?;insert(*a,scale(add(add(dz,du),dv),-1.))?;
+            },
+            Relation::SegmentClearance(ids)=>{
+                b.charge(768,c)?;
+                let (s,t,distance,length)=closest(x,*ids,p)?;
+                if length<=p.minimum_edge{return Err("E_UNIDENTIFIED: intersecting rest segments need an observed separating direction".into())}
+                let direction=scale(distance,length.recip());
+                for (i,w) in ids.iter().zip([1.-s,s,t-1.,-t]){insert(*i,scale(direction,w))?;}
             },
             Relation::WeightedPlane{terms,normal,..}=>for(i,w)in terms{b.charge(24,c)?;insert(*i,scale(*normal,*w))?;},
         }

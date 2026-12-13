@@ -4,6 +4,8 @@
 use super::*;
 #[path="native_probe_motion.rs"]mod motion_evidence;
 
+#[path="native_probe_topology.rs"]mod link_evidence;
+#[path="native_probe_acoustic_path.rs"]mod path_evidence;
 fn number(v:&Value)->Result<f64>{
     v.as_f64().filter(|x|x.is_finite()&&x.abs()<1e12).ok_or_else(||"E_NUMERIC: observation".into())
 }
@@ -97,7 +99,7 @@ fn geometry(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
 // Compare energy envelopes, lag structure and band redistribution separately.
 // Reference samples are planar PCM normalized by the host. Channels stay
 // independent, including phase opposition which a mono mix would erase.
-fn acoustic(p:&Value,target:&Value,voice:bool,rate:usize,b:&mut Budget<'_>)->Result<Value>{
+fn acoustic(p:&Value,target:&Value,voice:bool,rate:usize,extended:bool,b:&mut Budget<'_>)->Result<Value>{
     let reference_rate=match target.get("sampleRate"){
         Some(value)=>usize::try_from(value.as_u64().filter(|v|*v>0).ok_or("E_TYPE: independent reference clock")?)?,
         None=>if voice{8000}else{16000},
@@ -155,7 +157,12 @@ fn acoustic(p:&Value,target:&Value,voice:bool,rate:usize,b:&mut Budget<'_>)->Res
         Ok((pitch,attack,peak))
     };
     let mut errors=[0f64;8];
+    let mut aligned=[0f64;3];
     for c in 0..s[1]{
+        if extended{
+            let measures=path_evidence::observe(&out[c*s[2]..c*s[2]+n],&truth[c*r[2]..(c+1)*r[2]],rate,voice,b)?;
+            for i in 0..3{aligned[i]=aligned[i].max(measures[i]);}
+        }
         let a=features(&out[c*s[2]..c*s[2]+n],b)?;
         let z=features(&truth[c*r[2]..(c+1)*r[2]],b)?;
         let distance=|x:&[f64],y:&[f64]|x.iter().zip(y).map(|(u,v)|(u-v).abs()).sum::<f64>()/x.len()as f64;
@@ -169,9 +176,15 @@ fn acoustic(p:&Value,target:&Value,voice:bool,rate:usize,b:&mut Budget<'_>)->Res
         errors[0]+=distance(&a.0,&z.0);errors[1]+=distance(&a.1,&z.1);
         errors[2]+=distance(&a.2,&z.2);errors[3]+=(a.3-z.3).abs();
     }
-    Ok(json!({"durationSamples":n.abs_diff(r[2]),"energyContour":errors[0],"scaleBands":errors[1],
+    let mut result=json!({"durationSamples":n.abs_diff(r[2]),"energyContour":errors[0],"scaleBands":errors[1],
         "periodicity":errors[2],"dcOffset":errors[3],"pitchContour":errors[4],
-        "articulationEnvelope":errors[5],"jumpExcess":errors[6],"recurrence":errors[7]}))
+        "articulationEnvelope":errors[5],"jumpExcess":errors[6],"recurrence":errors[7]});
+    if extended{
+        result[if voice{"vocalBandPath"}else{"octavePooledPath"}]=json!(aligned[0]);
+        result["relativeTimingDrift"]=json!(aligned[1]);
+        result["spectralRecurrence"]=json!(aligned[2]);
+    }
+    Ok(result)
 }
 
 fn tree_errors(tree:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -361,6 +374,10 @@ impl NativeSession{
             self.check_output_retention(&r["dependencies"],"local",&cancel)?;
             Ok(r["result"].take())
         };
+        let extended=match q.get("observationPolicy"){
+            None=>false,Some(v) if v=="nexus.production-structure/1"&&matches!(profile,3|5|6)=>true,
+            _=>return Err("E_SCOPE: unsupported prospective observation policy".into())
+        };
         let mut details=Value::Null;
         let (output,errors,scope)=if profile==7{
             let r=call("writing/semantic-entailment",json!({"brief_tokens":self.probe_text("asterion.request.decode",brief,self.probe_input_slots("writing/semantic-entailment","brief_tokens",b)?,true,b)?,
@@ -390,10 +407,17 @@ impl NativeSession{
             let p=&r["objects"][1]["payload"];
             if !p.is_object(){return Err("E_INCOMPLETE: missing operational observation".into())}
             let (errors,scope)=match profile{
-                3=>(geometry(p,target,b)?,"mesh incidence, proportions and skin binding"),
+                3=>{
+                    let mut errors=geometry(p,target,b)?;
+                    if extended{
+                        let checks=link_evidence::observe(&p["asset"],b)?;
+                        for field in ["disconnectedVertexLinks","branchedVertexLinks"]{errors[field]=checks[field].clone();}
+                    }
+                    (errors,"mesh incidence, proportions and skin binding")
+                },
                 4=>{let mut measured=motion_evidence::measure(p,target,b)?;details=measured["details"].take();
                     (measured["errors"].take(),"multiscale bidirectionally checked screen correspondence; excludes inferred articulated contacts")},
-                5|6=>(acoustic(p,target,profile==6,usize::try_from(r["objects"][0]["payload"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual produced audio clock")?)?,b)?,"acoustic reference only, excludes musical intent, language and speaker identity"),
+                5|6=>(acoustic(p,target,profile==6,usize::try_from(r["objects"][0]["payload"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual produced audio clock")?)?,extended,b)?,"acoustic reference only, excludes musical intent, language and speaker identity"),
                 _=>(tree_errors(&p["typedTree"],target,b)?,"proposal tree and expected facts only, downstream operation untested")
             };
             (r,errors,scope)
