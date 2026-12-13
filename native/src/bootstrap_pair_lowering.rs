@@ -310,6 +310,7 @@ pub(super) fn lower(
         host,
         &target.grant,
         false,
+        true,
         &mut b,
         &c,
     )?;
@@ -319,6 +320,7 @@ pub(super) fn lower(
         resolver.progress,
         host,
         &resolver.grant,
+        false,
         false,
         &mut b,
         &c,

@@ -243,6 +243,7 @@ fn reopen(
     key: Digest,
     grant: &Grant,
     validate_without_held_out: bool,
+    owns_budget: bool,
     b: &mut Budget<'_>,
     c: &AtomicBool,
 ) -> Result<Reopened> {
@@ -251,6 +252,7 @@ fn reopen(
     }
     let request = parse(raw, b)?;
     authorize(&request, Some(grant), b)?;
+    if owns_budget{b.limits.work=super::private_work(&request,grant)?;}
     let mut proof = parse(progress, b)?;
     let saved = checkpoint(
         &mut proof,
@@ -327,6 +329,7 @@ fn run(
         key,
         grant,
         !matches!(&action, Action::Verify { .. }),
+        true,
         &mut b,
         &c,
     )?;

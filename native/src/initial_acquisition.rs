@@ -144,6 +144,19 @@ fn inherited_roots(proof:&Value)->Result<BTreeSet<Digest>>{
     }Ok(out)
 }
 
+// A large byte grant does not itself enlarge computation. Only the exact
+// top-level signed request may opt in. Inherited jobs and paired resolvers
+// are checked for consistency but cannot enlarge their caller's slice.
+fn private_work(request:&Value,grant:&Grant)->Result<u64>{
+    const STANDARD:u64=16_000_000_000;
+    let Some(value)=request["authority"].get("maximumSliceWork")else{return Ok(STANDARD)};
+    // Bound the increment by the cost envelope of eight storage passes
+    // including hashing, conversion, optimizer scans and finite checks.
+    let ceiling=STANDARD.saturating_add(grant.maximum.saturating_mul(64)).min(9_007_199_254_740_991);
+    value.as_u64().filter(|n|(STANDARD..=ceiling).contains(n))
+        .ok_or_else(||"E_PERMISSION: slice work outside storage-derived ceiling".into())
+}
+
 fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Result<()> {
     exact(
         request,
@@ -164,6 +177,10 @@ fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Resu
         if authority.get("refinementFocus").is_some(){
             operative::field(authority,"refinementFocus")?;
             allowed.push("refinementFocus");
+        }
+        if authority.get("maximumSliceWork").is_some(){
+            private_work(request,g)?;
+            allowed.push("maximumSliceWork");
         }
         if let Some(mode)=authority.get("optimizerInvestigation"){
             if mode!="paired-step/1"{return Err("E_PERMISSION: unknown diagnostic intervention".into())}
@@ -511,6 +528,7 @@ fn advance_with_recovery(
     );
     let mut request = parse(bytes, &mut b)?;
     authorize(&request, grant, &mut b)?;
+    if let Some(g)=grant{b.limits.work=private_work(&request,g)?;}
     if request["authority"].get("refinementFocus").is_some()&&parent.is_none(){
         return Err("E_PERMISSION: targeted acquisition requires an authenticated predecessor".into())
     }
@@ -657,6 +675,9 @@ fn advance_with_recovery(
         output["maximumStorageBytes"] = json!(window.maximum());
         output["bytesWritten"] = json!(window.store.written());
         output["bytesRead"] = json!(b.read_bytes);
+        if request["authority"].get("maximumSliceWork").is_some(){
+            output["maximumSliceWork"]=json!(b.limits.work);
+        }
     } else {
         output["schema"] = json!(RECEIPT);
     }
