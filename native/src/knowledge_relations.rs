@@ -108,7 +108,9 @@ impl Guidance{
                 let id=id.as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_EVIDENCE: document digest")?;
                 if !ids.insert(id){return Err("E_EVIDENCE: duplicate document".into())}
             }
-            let rules=graph["rules"].as_array().filter(|a|!a.is_empty()&&a.len()<=32).ok_or("E_INCOMPLETE: no supported associations")?;
+            let semantic=graph["semanticMemory"]["schema"]=="asterion.semantic-memory/1"&&
+                graph["semanticMemory"]["signatures"].as_object().is_some_and(|s|!s.is_empty());
+            let rules=graph["rules"].as_array().filter(|a|a.len()<=32&&(!a.is_empty()||semantic)).ok_or("E_INCOMPLETE: no supported associations or retained semantic vocabulary")?;
             for rule in rules{
                 let cues=rule["when"].as_array().filter(|a|(1..=2).contains(&a.len())).ok_or("E_TYPE: cue arity")?;
                 let term=rule["associate"].as_str().filter(|t|!t.is_empty()&&t.len()<=48).ok_or("E_TYPE: observed term")?;

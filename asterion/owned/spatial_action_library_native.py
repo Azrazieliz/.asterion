@@ -1,6 +1,7 @@
 """Owner-authored spatial actions selected visually and applied to the real solver."""
 from copy import deepcopy
 from fractions import Fraction
+import math
 import re
 
 from .contracts import OwnedFault
@@ -13,6 +14,15 @@ _FIELDS={"nativeSpatialActionPreset":"none","nativeSpatialActionOffsetMillis":0,
 
 def _fail():
     raise OwnedFault("invalid_spatial_action_library","Spatial action presets need signed face roles, exact phase windows and bounded clock controls")
+
+
+def _finite(value):
+    if type(value) not in (int,float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _exact(value):
@@ -53,10 +63,29 @@ def admit_action_library(value,maximum_actions):
                 if (count>maximum_actions or not isinstance(action,dict) or not isinstance(action.get("id"),str)
                         or not action["id"] or action["id"] in names or action.get("kind") not in ("approach","hold","separate","clear")
                         or not isinstance(action.get("actor"),dict) or not isinstance(action.get("target"),dict)
-                        or not isinstance(action.get("solverConstraint"),dict)
+                        or not (isinstance(action.get("solverConstraint"),dict)
+                            or isinstance(action.get("facing"),dict) and isinstance(action["facing"].get("solverAuthority"),dict)
+                            or isinstance(action.get("materialLock"),dict) and isinstance(action["materialLock"].get("solverAuthority"),dict))
                         or not isinstance(action.get("window"),dict) or set(action["window"])!={"start","end"}
                         or not _exact(action["window"]["start"])<_exact(action["window"]["end"])):
                     _fail()
+                lock=action.get("materialLock")
+                if lock is not None:
+                    if (action["kind"]!="hold" or not isinstance(lock,dict)
+                            or set(lock)!={"schema","offsetFrame","offsetMetres","maximumErrorMetres","solverAuthority"}
+                            or lock["schema"]!="asterion.native-relative-material-lock/1" or lock["offsetFrame"]!="world"
+                            or not isinstance(lock["offsetMetres"],list) or len(lock["offsetMetres"])!=3
+                            or any(not _finite(v) for v in lock["offsetMetres"])
+                            or not _finite(lock["maximumErrorMetres"]) or lock["maximumErrorMetres"]<=0):
+                        _fail()
+                    authority=lock["solverAuthority"]
+                    if authority is not None:
+                        if (not isinstance(authority,dict) or set(authority)!={"schema","marginMetres","residualScale"}
+                                or authority["schema"]!="asterion.native-relative-material-lock-solver/1"
+                                or any(not _finite(authority[k]) or authority[k]<=0
+                                    for k in ("marginMetres","residualScale"))
+                                or not 0<lock["maximumErrorMetres"]-authority["marginMetres"]<lock["maximumErrorMetres"]):
+                            _fail()
                 names.add(action["id"])
             if len(program["precedence"])>count*count:
                 _fail()

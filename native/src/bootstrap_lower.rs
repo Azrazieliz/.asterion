@@ -150,6 +150,16 @@ pub(super) fn check_creator_page(
     creator::validate(request, role, page, b)
 }
 
+/// Pure structural proof through the same cuts used by private publication.
+/// No samples, learned values, package authority or numerical execution enter
+/// this check; it only proves that a constructed visual graph can be lowered.
+pub(super) fn validate_visual_architecture(arch:&Value,b:&mut Budget<'_>)->Result<()>{
+    if !matches!(arch["profile"].as_str(),Some("E01"|"E02")){
+        return Err("E_MODEL: visual growth profile".into())
+    }
+    image_genesis::recover(arch,b).map(|_|())
+}
+
 // Called only after independently authenticated Creator gate validation.
 pub(super) fn compile_creator(
     target: Acquired<'_>,
@@ -857,6 +867,32 @@ pub(super) fn compile(
     let mut decode = request_graph(&emitter, arch, tokenizer, tokens)?;
     let mut document=decode.clone();
     document["observedAssociations"]=json!(true);
+    // The acquired parser has its own semantic_parser.* weights and reads
+    // the actual completed literal. Keep that real graph; neither a copy
+    // of the author's desired meanings nor the writing decoder is an
+    // observation of what the resulting text says.
+    let parser_stage=request["proposal"]["acquisition"]["stages"].as_array().ok_or("E_MODEL: acquired Writing stages")?
+        .iter().find(|stage|stage["corpus"]=="duplex-semantic-parser")
+        .ok_or("E_INCOMPLETE: acquired Writing semantic parser is absent")?;
+    let parser_graph=emitter.graph(arch,nonempty(parser_stage,"entry")?)?;
+    exact(&parser_graph["inputs"],&["tokens","source_text"])?;
+    exact(&parser_graph["outputs"],&["logits"])?;
+    let source_shape=parser_graph["inputs"]["source_text"]["shape"].as_array()
+        .filter(|s|s.len()==2&&s[0]==1).ok_or("E_MODEL: actual semantic source token shape")?;
+    let parser_shape=parser_graph["inputs"]["tokens"]["shape"].as_array()
+        .filter(|s|s.len()==2&&s[0]==1).ok_or("E_MODEL: actual semantic output token shape")?;
+    let source_tokens=source_shape[1].as_u64().filter(|n|*n>0).ok_or("E_MODEL: semantic source capacity")?;
+    let parser_tokens=parser_shape[1].as_u64().filter(|n|*n>0).ok_or("E_MODEL: semantic parser capacity")?;
+    let mut parser_policy=decode["policy"].clone();parser_policy["max_tokens"]=json!(parser_tokens);
+    parser_policy.as_object_mut().ok_or("E_MODEL: semantic parser policy")?.remove("revision");
+    parser_policy["revision"]=json!(hash(&serde_json::to_vec(&parser_policy)?));
+    document["semanticProduction"]=json!({"schema":"asterion.writing-semantic-production/1",
+        "acquiredComponent":"duplex-semantic-parser","acquiredEntry":parser_stage["entry"],
+        "sourceTokenCapacity":source_tokens,"sameOwnerIndependentAcceptance":false,
+        "parser":{"version":1,"origin":"asterion-developed","policy":parser_policy,"tokenizer":decode["tokenizer"],
+            "token_input":"tokens","logits_output":"logits","numerical_policy":"strict-reference-v1",
+            "context_inputs":{"source_text":"literal_tokens"},"schema":{"type":"null"},"schema_input":"value_schema",
+            "forward":parser_graph}});
     let mut document_contract=emitter.templates["documentContract"].clone();
     document_contract["inputs"]["visualKnowledge"]=finish::contract("e07","produce/document",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone();
     let document_id = emitter.mechanism(

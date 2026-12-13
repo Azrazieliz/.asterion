@@ -186,6 +186,7 @@ fn regression(x:&[f64],y:&[f64],s:&[Sample<'_>])->Option<(f64,f64)>{
 // multiplied or divided. Pair terms are generated without output labels.
 #[derive(Clone)]
 struct MeasuredNumeric{expr:Value,values:Vec<f64>,unit:Value}
+struct MeasuredStructural{expr:Value,values:Vec<Value>,declaration:Value}
 fn linear_unit(v:&Value)->Result<Option<contracts::Unit>>{
     if v==&json!("1"){
         return Ok(Some(contracts::Unit{dimensions:BTreeMap::new(),
@@ -965,6 +966,9 @@ fn temporal_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&m
 }
 
 fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
+    structural_law_with_substitutions(out,ins,samples,&BTreeMap::new(),budget)
+}
+fn structural_law_with_substitutions(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],substitutions:&BTreeMap<String,Value>,budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
     let target=samples.iter().map(|s|typed(s.output,out)).collect::<Result<Vec<_>>>()?;
     let first=*target.iter().zip(samples).find(|(_,s)|!s.selection).ok_or("E_EVIDENCE: fit partition")?.0;
     let variable=target.iter().zip(samples).any(|(v,s)|!s.selection&&*v!=first);
@@ -1018,8 +1022,12 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
     let witness_cap=budget.limits.memory_bytes/4;let mut witness_extent=0u64;
     for expr in hypotheses{
         budget.branch()?;
-        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":expr});
         let recurrent=temporal_terms.contains(&expr);
+        // Private derived ports are construction scaffolding only. Every
+        // proposed alternative is expanded to real prior native computation
+        // before replay, witness retention and subsequent independent use.
+        let expr=if substitutions.is_empty(){expr}else{reuse::substitute(&expr,substitutions,budget,0)?};
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":expr});
         let mut counterexamples=Vec::new();let mut residuals=Vec::new();
         let cap=budget.limits.memory_bytes/4;
         for (sample,expected) in samples.iter().zip(&target){
@@ -1666,7 +1674,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
             return Err("E_EVIDENCE: measurement ports differ from operative contract".into());
         }
     }
-    let(reusable_basis,cumulative_basis)=reuse::acquire(sources,&ins,&samples,&group_split,budget)?;
+    let(reusable_basis,structural_basis,cumulative_basis)=reuse::acquire(sources,&ins,&samples,&group_split,budget)?;
     let mut scope_value=json!({
         "mechanism":id,"derivative":derivative,"contract":contract,"inputs":input_fields,"outputs":output_fields,
         "roots":roots,"measurementSourceRoots":measurement_sources,"measurementBindings":measurement_bindings,
@@ -1721,7 +1729,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     if action=="advance"{
         if let Some(out)=outs.get(cursor){
             budget.check()?;
-            let found=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,budget)}else{structural_law(out,&ins,&samples,budget)};
+            let found=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,budget)}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)};
             let (body,witness,changes)=match found{
                 Ok(found)=>found,
                 Err(error)if ["E_UNIDENTIFIED","E_FALSIFIED"].iter().any(|prefix|error.to_string().starts_with(*prefix))=>{
@@ -1750,7 +1758,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     if action=="atomic"{
         for out in &outs{
             budget.check()?;
-            let (body,witness,changes)=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,budget)?}else{structural_law(out,&ins,&samples,budget)?};
+            let (body,witness,changes)=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,budget)?}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)?};
             variable|=changes;laws.insert(out.path.to_owned(),body);witnesses.push(witness);
         }
     }

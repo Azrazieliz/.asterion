@@ -49,7 +49,7 @@ fn selected(arch: &Value, b: &mut Budget<'_>) -> Result<(Value, String)> {
     tokenizer(&source["ownedAssets"], vocabulary, b)
 }
 
-fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<BTreeMap<&'static str, Value>> {
+pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<BTreeMap<&'static str, Value>> {
     let mut heads = graphs::recover(arch, b)?;
     if arch["source"]["ownedArchitecture"]["profile"] == "E02" {
         radiometric::extend(arch, &mut heads, b)?;

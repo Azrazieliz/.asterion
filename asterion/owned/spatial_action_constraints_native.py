@@ -1,8 +1,9 @@
-"""Lower enrolled spatial actions into operative native distance constraints.
+"""Lower enrolled spatial actions into operative native material constraints.
 
 Only actions explicitly opting into this solver authority affect motion.
 Geometry/visibility and the original action window remain separately
-observed. These are squared-distance constraints, not contact or grip laws.
+observed. Distance, facing and material-point locks preserve their separate
+meaning; a kinematic point lock is not a contact, friction or grip law.
 """
 from .construction_native import and_, fold
 from .production_native import arithmetic, integer, length
@@ -123,11 +124,41 @@ def constraint_functions():
         "value":record(program=var("programId"),action=get(a,"/id"))}),kind=const("nonnegative"),compliance=const(0.),
         unit=const("1"),residualScale=get(authority,"/residualScale"),continuousTolerance=arithmetic("mul",const(0.125),margin),
         friction=const(None),expression=expr("sub",expr("div",var("signed"),var("norm")),scalar(var("limit"))))))
+    lock=get(a,"/materialLock")
+    authority=get(lock,"/solverAuthority")
+    maximum=get(lock,"/maximumErrorMetres")
+    margin=get(authority,"/marginMetres")
+    define("material-lock",["geometry","programId","action"],bind([
+        ("limit",arithmetic("sub",maximum,margin)),
+        ("scope",require(and_(compare("eq",get(a,"/kind"),const("hold")),
+            compare("eq",get(lock,"/schema"),const("asterion.native-relative-material-lock/1")),
+            compare("eq",get(lock,"/offsetFrame"),const("world")),compare("eq",length(get(lock,"/offsetMetres")),const(3)),
+            compare("eq",get(authority,"/schema"),const("asterion.native-relative-material-lock-solver/1")),
+            compare("gt",maximum,const(0.)),compare("gt",margin,const(0.)),
+            compare("gt",var("limit"),const(0.)),compare("lt",var("limit"),maximum),
+            compare("gt",get(authority,"/residualScale"),const(0.))),const(True),
+            "exact-hold-window-and-explicit-material-point-lock-authority")),
+        ("actor",call("contact.anchor",var("geometry"),call("spatial.action.anchor",get(a,"/actor")))),
+        ("target",call("contact.anchor",var("geometry"),call("spatial.action.anchor",get(a,"/target")))),
+        ("distinct",require(compare("ne",get(var("actor"),"/selected"),get(var("target"),"/selected")),const(True),
+            "actual-distinct-material-points-on-original-posed-faces")),
+        ("relative",call("contact.diff",get(var("actor"),"/point"),get(var("target"),"/point"))),
+        ("error",call("contact.diff",var("relative"),map_(get(lock,"/offsetMetres"),"offset",scalar(var("offset"))))),
+        ("error2",call("contact.dot",var("error"),var("error"))),
+        ("slack",arithmetic("mul",const(0.125),arithmetic("sub",square(maximum),square(var("limit"))))),
+        ("allowance",require(compare("gt",var("slack"),const(0.)),var("slack"),
+            "representable-contained-material-point-lock-observation-margin")),
+    ],record(id=concat(const("spatial-material-lock/"),{"op":"digest","domain":"native-E04-material-point-lock/v1",
+        "value":record(program=var("programId"),action=get(a,"/id"))}),kind=const("nonnegative"),compliance=const(0.),
+        unit=const("m^2"),residualScale=get(authority,"/residualScale"),continuousTolerance=var("allowance"),friction=const(None),
+        expression=expr("sub",scalar(square(var("limit"))),var("error2")))))
     define("equations",["geometry","programId","action"],concat(
         branch(compare("ne",get(a,"/solverConstraint",None),const(None)),
             array(call("spatial.action.one",var("geometry"),var("programId"),a)),const([])),
         branch(compare("ne",get(a,"/facing/solverAuthority",None),const(None)),
-            array(call("spatial.action.facing",var("geometry"),var("programId"),a)),const([]))))
+            array(call("spatial.action.facing",var("geometry"),var("programId"),a)),const([])),
+        branch(compare("ne",get(a,"/materialLock/solverAuthority",None),const(None)),
+            array(call("spatial.action.material-lock",var("geometry"),var("programId"),a)),const([]))))
     native=var("program")
     action=var("scoped")
     active=filter_(get(native,"/actions"),"scoped",and_(

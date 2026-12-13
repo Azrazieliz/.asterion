@@ -2,7 +2,7 @@
 //! program can repeat actions or observe different contacts concurrently;
 //! they are verified on the same actual native mechanical trajectory.
 use super::{anchor,boundary,bytes,clock_projection,controls,distance_json,nonlinear,norm2,observe_transformed_segment,prove,relative,
-    shape,threshold,visibility,facing,Gate,Budget,Range,Result,Value,ZERO};
+    shape,threshold,visibility,facing,material_lock,Gate,Budget,Range,Result,Value,ZERO};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 struct Plan<'a>{actions:&'a[Value],precedence:&'a[Value]}
@@ -21,7 +21,7 @@ fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usi
     let required=["id","kind","actor","target","window","distance"];
     let actual=action.as_object().ok_or("E_TYPE: actual typed spatial action window")?;
     if !required.iter().all(|key|actual.contains_key(*key))||actual.keys().any(|key|
-        !required.contains(&key.as_str())&&!matches!(key.as_str(),"solverConstraint"|"visibility"|"facing"|"mechanicalSupport"))||action["id"].as_str().is_none_or(str::is_empty)
+        !required.contains(&key.as_str())&&!matches!(key.as_str(),"solverConstraint"|"visibility"|"facing"|"mechanicalSupport"|"materialLock"))||action["id"].as_str().is_none_or(str::is_empty)
         ||!shape(&action["window"],&["start","end"])||!shape(&action["distance"],&["nearMetres","farMetres"]){
         return Err("E_TYPE: actual typed spatial action, bound material anchors and exact window".into());
     }
@@ -49,6 +49,10 @@ fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usi
         }
     }
     if let Some(scope)=action.get("facing").filter(|v|!v.is_null()){facing::check(scope)?;}
+    if let Some(scope)=action.get("materialLock").filter(|v|!v.is_null()){
+        if action["kind"]!="hold"{return Err("E_SCOPE: a relative material lock requires an explicit hold phase".into())}
+        material_lock::check(scope)?;
+    }
     if let Some(scope)=action.get("mechanicalSupport").filter(|v|!v.is_null()){
         let single=scope["schema"]=="asterion.native-load-bearing-hold/1";
         let handoff=scope["schema"]=="asterion.native-load-bearing-handoff/1";
@@ -361,14 +365,17 @@ pub(super) fn observe_with_mask(value:&Value,geometry:&Value,times:&[Value],stat
             }).transpose()?;
             let facing=request.get("facing").filter(|v|!v.is_null()).map(|scope|
                 facing::observe(scope,request,geometry,times,states,start,end,cubic,program,depth,min,maximum,b,c)).transpose()?;
+            let material_lock=request.get("materialLock").filter(|v|!v.is_null()).map(|scope|
+                material_lock::observe(scope,request,geometry,times,states,start,end,cubic,program,depth,min,maximum,b,c)).transpose()?;
             let physical=request.get("mechanicalSupport").filter(|v|!v.is_null()).map(|scope|
                 support(scope,request,geometry,certified,start,end,b,c)).transpose()?;
             let proved=endpoints&&covered&&visibility.as_ref().is_none_or(|value|value["complete"]==true)
                 &&facing.as_ref().is_none_or(|value|value["complete"]==true)
+                &&material_lock.as_ref().is_none_or(|value|value["complete"]==true)
                 &&physical.as_ref().is_none_or(|value|value["complete"]==true);
             complete&=proved;
             let proof=json!({"id":request["id"],"kind":kind,"state":if proved{"proved"}else{"unresolved"},
-                "geometricVisibility":visibility,"materialFacing":facing,"mechanicalSupport":physical,
+                "geometricVisibility":visibility,"materialFacing":facing,"relativeMaterialLock":material_lock,"mechanicalSupport":physical,
                 "clock":{"start":&times[start],"end":&times[end],"units":"s"},"solverIntervals":end-start,
                 "visitedSubcells":visited,"endpointsProved":endpoints,"fullIntervalPredicateProved":covered,
                 "startDistanceSquaredMetres":distance_json(first),"endDistanceSquaredMetres":distance_json(last)});

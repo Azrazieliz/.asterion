@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 const PHASES:[&str;5]=["reach","hold","release","recover","rest"];
 #[path="owned_spatial_facing.rs"]mod facing;
+#[path="owned_spatial_material_lock.rs"]mod material_lock;
 #[path="owned_spatial_visibility.rs"]mod visibility;
 #[path="owned_spatial_action_program.rs"]mod action_program;
 type Curve = [[Range;3];4];
@@ -218,16 +219,16 @@ fn on_path(anchor:&Anchor<'_>,path:&Path<'_>,time:f64,u:Range,program:&Value,b:&
     }}
     Ok((position,rate))
 }
-fn actual_enclosure(actor:&Anchor<'_>,other:&Anchor<'_>,path:&Path<'_>,time:f64,u:Range,program:&Value,
+fn actual_enclosure(actor:&Anchor<'_>,other:&Anchor<'_>,path:&Path<'_>,time:f64,u:Range,offset:[Range;3],program:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
     let (a,av)=on_path(actor,path,time,u,program,b,c)?;
     let (z,zv)=on_path(other,path,time,u,program,b,c)?;
-    let delta=std::array::from_fn(|i|a[i].sub(z[i]));
+    let delta=std::array::from_fn(|i|a[i].sub(z[i]).sub(offset[i]));
     let slope=(0..3).fold(ZERO,|sum,i|sum.add(delta[i].mul(av[i].sub(zv[i]))));
     Ok((norm2(delta),slope))
 }
 
-fn prove_actual(actor:&Anchor<'_>,other:&Anchor<'_>,path:&Path<'_>,time:f64,gate:Gate,bounds:&Bounds,program:&Value,
+fn prove_actual(actor:&Anchor<'_>,other:&Anchor<'_>,path:&Path<'_>,time:f64,offset:[Range;3],gate:Gate,bounds:&Bounds,program:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<(bool,usize)>{
     let original=b.live_bytes;
     b.reserve(bytes(bounds.max_depth as usize+2,64)?)?;
@@ -237,7 +238,7 @@ fn prove_actual(actor:&Anchor<'_>,other:&Anchor<'_>,path:&Path<'_>,time:f64,gate
         while let Some((lo,hi,depth))=stack.pop(){
             if used>=bounds.max_nodes{return Ok((false,used));}
             b.charge(256,c)?;used+=1;
-            let (distance,slope)=actual_enclosure(actor,other,path,time,Range::interval(lo,hi),program,b,c)?;
+            let (distance,slope)=actual_enclosure(actor,other,path,time,Range::interval(lo,hi),offset,program,b,c)?;
             let settled=distance.defined&&match gate{
                 Gate::Hold=>distance.high<bounds.near.low,
                 Gate::Clear=>distance.low>bounds.far.high,
@@ -258,6 +259,10 @@ fn prove_actual(actor:&Anchor<'_>,other:&Anchor<'_>,path:&Path<'_>,time:f64,gate
 
 fn observe_transformed_segment(actor:&Anchor<'_>,other:&Anchor<'_>,left:&Value,right:&Value,time:f64,dt:f64,cubic:bool,
     gate:Gate,band:&Bounds,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range,bool,usize)>{
+    observe_offset_segment(actor,other,left,right,time,dt,cubic,[ZERO;3],gate,band,program,b,c)
+}
+fn observe_offset_segment(actor:&Anchor<'_>,other:&Anchor<'_>,left:&Value,right:&Value,time:f64,dt:f64,cubic:bool,
+    offset:[Range;3],gate:Gate,band:&Bounds,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range,bool,usize)>{
     let original=b.live_bytes;
     let result=(||->Result<_>{
         let row=|state:&Value,key:&str,b:&mut Budget|->Result<Vec<f64>>{
@@ -270,9 +275,9 @@ fn observe_transformed_segment(actor:&Anchor<'_>,other:&Anchor<'_>,left:&Value,r
         let(a,z,av,zv)=(row(left,"coordinates",b)?,row(right,"coordinates",b)?,row(left,outgoing_key(left),b)?,row(right,"velocity",b)?);
         if a.len()!=z.len()||a.len()!=av.len()||a.len()!=zv.len(){return Err("E_BINDING: exact transformed anchor phase-space shape".into());}
         let path=Path{previous:&a,current:&z,previous_velocity:&av,current_velocity:&zv,dt,cubic};
-        let(first,_)=actual_enclosure(actor,other,&path,time,Range::exact(0.),program,b,c)?;
-        let(last,_)=actual_enclosure(actor,other,&path,time,Range::exact(1.),program,b,c)?;
-        let (proved,visited)=prove_actual(actor,other,&path,time,gate,band,program,b,c)?;
+        let(first,_)=actual_enclosure(actor,other,&path,time,Range::exact(0.),offset,program,b,c)?;
+        let(last,_)=actual_enclosure(actor,other,&path,time,Range::exact(1.),offset,program,b,c)?;
+        let (proved,visited)=prove_actual(actor,other,&path,time,offset,gate,band,program,b,c)?;
         Ok((first,last,proved,visited))
     })();
     b.live_bytes=original;result

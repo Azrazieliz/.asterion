@@ -36,6 +36,32 @@ fn elements(shape:&Value)->Result<u64>{
         n.checked_mul(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: component axis")?).ok_or_else(||"E_LIMIT: component extent".into()))
 }
 
+/// Rank alone does not distinguish an image feature from an attention mask.
+/// A spatial insertion must follow a real NCHW convolution, possibly through
+/// operations which preserve that layout. Reshaped token/mask grids are not
+/// inferred to be images merely because they happen to have four axes.
+fn spatial_feature(graph:&Value,edge:&str,b:&mut Budget<'_>)->Result<bool>{
+    let mut spatial=std::collections::BTreeMap::<String,Value>::new();
+    for node in graph["nodes"].as_array().ok_or("E_MODEL: spatial graph nodes")?{
+        b.branch()?;let id=operative::field(node,"id")?;
+        let shape=&node["shape"];
+        let rank4=shape.as_array().is_some_and(|axes|axes.len()==4);
+        let inputs=node["inputs"].as_array().ok_or("E_MODEL: spatial graph operands")?;
+        let first=inputs.first().and_then(Value::as_str).and_then(|key|spatial.get(key));
+        let same=first.is_some_and(|before|before==shape);
+        let feature=rank4&&match operative::field(node,"op")?{
+            "conv"|"conv_transpose"=>true,
+            "group_norm"|"silu"|"sigmoid"|"tanh"|"relu"|"softplus"|"clamp"=>same,
+            "add"|"sub"|"mul"|"div"=>inputs.iter().any(|key|key.as_str().and_then(|key|spatial.get(key)).is_some_and(|before|before==shape)),
+            "slice"|"pad"|"bilinear"=>first.is_some_and(|before|before[0]==shape[0]&&before[1]==shape[1]),
+            _=>false,
+        };
+        if id==edge{return Ok(feature)}
+        if feature{spatial.insert(id.to_owned(),shape.clone());}
+    }
+    Ok(false)
+}
+
 /// Resource ceilings derive from the already admitted host memory and private
 /// storage capability. These are admission ceilings, not architecture defaults.
 pub(super) fn limits(request:&Value,b:&Budget<'_>)->Value{
@@ -61,10 +87,11 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     if cost>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: architecture construction metadata".into())}
     b.charge(cost.div_ceil(32),0)?;
     let parent=digest(&proposal["architecture"],b)?;
-    let mut result=proposal.clone();let mut identities=BTreeSet::new();let mut added=BTreeSet::new();let mut count=0u64;
+    let mut result=proposal.clone();let mut identities=BTreeSet::new();let mut added=BTreeSet::new();let mut count=0u64;let mut spatial=false;
     for spec in components{
         b.branch()?;let mut fields=vec!["id","graph","edge","width","depth","attentionHeads","causal"];
-        if spec.get("mirrors").is_some(){fields.push("mirrors");}exact(spec,&fields)?;
+        if spec.get("mirrors").is_some(){fields.push("mirrors");}
+        if spec.get("spatialKernel").is_some(){fields.push("spatialKernel");}exact(spec,&fields)?;
         let id=name(spec,"id")?;
         if !identities.insert(id.clone()){return Err("E_CONFLICT: repeated expansion identity".into())}
         let mut targets=vec![(operative::field(spec,"graph")?.to_owned(),operative::field(spec,"edge")?.to_owned())];
@@ -90,24 +117,43 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             input["shape"].clone()
         };
         let dimensions:Vec<usize>=serde_json::from_value(shape.clone())?;
-        if !(2..=3).contains(&dimensions.len())||dimensions.contains(&0)||heads>0&&(dimensions.len()!=3||width%heads!=0){
+        if !(2..=4).contains(&dimensions.len())||dimensions.contains(&0)||heads>0&&(dimensions.len()!=3||width%heads!=0){
             return Err("E_SHAPE: feature branch rank or attention head partition".into())
         }
-        let channels=*dimensions.last().ok_or("E_SHAPE: feature width")?;
-        let node_bound=depth.checked_mul(if heads==0{5}else{6}).ok_or("E_LIMIT: expansion depth")?;
+        let is_spatial=dimensions.len()==4;
+        let kernel=if is_spatial{
+            if causal||!matches!(result["architecture"]["profile"].as_str(),Some("E01"|"E02"))||
+                !matches!(graph.as_str(),"codec"|"image-flow"|"realistic-image-flow"|"native-conditioning"|"edit-localization"|"radiometric-construction"|"radiometric-inverse")||
+                !spatial_feature(&original,&edge,b)?{
+                return Err("E_INCOMPATIBLE: spatial growth requires an acquired E01/E02 NCHW feature and no spatial attention".into())
+            }
+            let kernel=if spec.get("spatialKernel").is_some(){positive(spec,"spatialKernel")?}else{3};
+            // A larger square kernel would introduce weights whose offsets
+            // never visit the admitted image grid. Every selected coefficient
+            // must have a possible path to a genuine observed pixel.
+            let maximum=dimensions[2].min(dimensions[3]).checked_mul(2).and_then(|n|n.checked_sub(1)).ok_or("E_LIMIT: spatial receptive extent")?;
+            if kernel%2==0||kernel>maximum{return Err("E_SHAPE: odd spatial kernel must have observable support on this feature grid".into())}
+            spatial=true;kernel
+        }else{
+            if spec.get("spatialKernel").is_some(){return Err("E_TYPE: spatial kernel requires a rank-four NCHW feature".into())}1
+        };
+        let channel_axis=if is_spatial{1}else{dimensions.len()-1};let channels=dimensions[channel_axis];
+        let fan=channels.checked_mul(kernel).and_then(|n|n.checked_mul(kernel)).ok_or("E_LIMIT: spatial parameter fan-in")?;
+        let node_bound=depth.checked_mul(if is_spatial{4}else if heads==0{5}else{6}).ok_or("E_LIMIT: expansion depth")?;
         let predicted=value_bytes(&result,b.limits.memory_bytes,0)?.checked_add(node_bound as u64*2048)
             .ok_or("E_LIMIT: expanded topology metadata")?;
         if predicted>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: expanded topology metadata".into())}
-        let mut hidden=dimensions.clone();*hidden.last_mut().ok_or("E_SHAPE: branch width")?=width;
+        let mut hidden=dimensions.clone();hidden[channel_axis]=width;
         let mut new_nodes=Vec::new();let mut last=edge.clone();let mut declarations=serde_json::Map::new();
         for layer in 0..depth{
             b.branch()?;let prefix=format!("evolution.{id}.{layer}");
             let norm=format!("parameter/{prefix}.norm");let up=format!("parameter/{prefix}.up");let down=format!("parameter/{prefix}.down");
-            for (key,s,init) in [
-                (norm.clone(),json!([channels]),json!({"kind":"constant","value":1.0})),
-                (up.clone(),json!([width,channels]),json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(channels as f64)})),
-                (down.clone(),json!([channels,width]),json!({"kind":"constant","value":0.0})),
-            ]{
+            let mut parameters=vec![
+                (up.clone(),if is_spatial{json!([width,channels,kernel,kernel])}else{json!([width,channels])},json!({"kind":"normal","mean":0.0,"standard_deviation":1.0/libm::sqrt(fan as f64)})),
+                (down.clone(),if is_spatial{json!([channels,width,1,1])}else{json!([channels,width])},json!({"kind":"constant","value":0.0})),
+            ];
+            if !is_spatial{parameters.push((norm.clone(),json!([channels]),json!({"kind":"constant","value":1.0})));}
+            for (key,s,init) in parameters{
                 let descriptor=json!({"shape":s,"dtype":"f32le","trainable":true,"initializer":init});
                 if target_index==0{
                     if result["architecture"]["parameters"].get(&key).is_some()||!added.insert(key.clone()){
@@ -121,15 +167,23 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             }
             let normalized=format!("{prefix}.normalized");let lifted=format!("{prefix}.lifted");let nonlinear=format!("{prefix}.nonlinear");
             let projected=format!("{prefix}.projected");let residual=format!("{prefix}.residual");
-            new_nodes.push(json!({"id":normalized,"op":"rms_norm","inputs":[last,norm],"shape":shape,"attrs":{"epsilon":1e-6}}));
-            new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[normalized,up],"shape":hidden,"attrs":{}}));
+            if is_spatial{
+                new_nodes.push(json!({"id":lifted,"op":"conv","inputs":[last,up],"shape":hidden,"attrs":{"stride":[1,1],"padding":[kernel/2,kernel/2]}}));
+            }else{
+                new_nodes.push(json!({"id":normalized,"op":"rms_norm","inputs":[last,norm],"shape":shape,"attrs":{"epsilon":1e-6}}));
+                new_nodes.push(json!({"id":lifted,"op":"linear","inputs":[normalized,up],"shape":hidden,"attrs":{}}));
+            }
             new_nodes.push(json!({"id":nonlinear,"op":"silu","inputs":[lifted],"shape":hidden,"attrs":{}}));
             let transformed=if heads>0{
                 let attended=format!("{prefix}.attended");
                 new_nodes.push(json!({"id":attended,"op":"attention","inputs":[nonlinear,nonlinear,nonlinear],"shape":hidden,"attrs":{"heads":heads,"causal":causal}}));
                 attended
             }else{nonlinear};
-            new_nodes.push(json!({"id":projected,"op":"linear","inputs":[transformed,down],"shape":shape,"attrs":{}}));
+            if is_spatial{
+                new_nodes.push(json!({"id":projected,"op":"conv","inputs":[transformed,down],"shape":shape,"attrs":{"stride":[1,1],"padding":[0,0]}}));
+            }else{
+                new_nodes.push(json!({"id":projected,"op":"linear","inputs":[transformed,down],"shape":shape,"attrs":{}}));
+            }
             new_nodes.push(json!({"id":residual,"op":"add","inputs":[last,projected],"shape":shape,"attrs":{}}));
             last=residual;
         }
@@ -197,6 +251,10 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
     }
     arch["source"]["nativeEvolution"]=json!({"schema":RECORD,"parentArchitectureSha256":parent,"plan":plan,
         "newParameters":added,"newLearnedParameters":count,"behaviorAtInitialization":"residual-identity-over-finite-operands","empiricallyQualified":false});
+    // This is the actual production extractor, including E02's view-batched
+    // shared encoder and the protected endpoint's exact decoder. It rejects
+    // unsupported cut crossings and missing mirrors before any acquisition.
+    if spatial{super::bootstrap_lower::validate_visual_architecture(arch,b)?;}
     Ok(result)
 }
 
