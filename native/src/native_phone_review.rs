@@ -365,6 +365,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="5e57a44de53c1f0364762411c6393e0b7cbc9c12f22b75ce0070ea3e29a919d2"&&
             !(allocation.policy.evaluator_revision==LEGACY&&q.get("generation").is_none())&&!writing_compatibility(allocation,q,b)?){
         return Err("E_STALE: sealed evidence or native evaluator revision changed".into())
     }

@@ -313,6 +313,49 @@ fn localization(v:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
         "boxBrier":calibration/union.len()as f64,"softOverlapLoss":1.-intersection/area}))
 }
 impl NativeSession{
+    fn production_inputs(&self,profile:u8,case:&Value,seed:&Value)->Result<(&'static str,Value)>{
+            let brief=operative::field(case,"brief")?;
+            let mut input=json!({"instruction":brief,"revision":self.source.revision(),"seed":seed});
+            let op=match profile{
+                1|2=>"image",
+                3=>{input["construction"]=case["argument"].clone();"geometry"},
+                4=>{input["frameRate"]=case["argument"].clone();"animation"},
+                5=>{input["score"]=case["argument"].clone();"sound"},
+                6=>{input["phones"]=case["argument"].clone();input["notes"]=case["notes"].clone();"voice"},
+                9=>{input["derivative"]=case["argument"].clone();"knowledge-proposal"},
+                _=>return Err("E_TYPE: unsupported profile".into())
+            };
+            Ok((op,input))
+    }
+    // Same exact invocation as the sealed observer. Only the ordinary
+    // production session can materialize and retain a deliverable. This port
+    // never accepts a target, a different seed or extra Knowledge.
+    pub(super) fn scoped_production(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let m=&self.source.reader.manifest().manifest;
+        let Some(Profile::Executable(n @ 1..=9))=m.profile else{return Err("E_TYPE: signed producer".into())};
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||q["profile"]!=format!("E{n:02}")||
+            q.get("target").is_some()||q.get("seed").is_some()||q.get("visualKnowledge").is_some(){
+            return Err("E_PERMISSION: isolated fixed-seed operation required".into())
+        }
+        let seed=json!(vec![0u8;32]);
+        if n==8{
+            let request=json!({"case":q["case"],"image":q["image"],"profile":"E08","expected":q["expected"],
+                "seed":seed,"routedPreview":true,"retainMask":true});
+            let value=self.production_probe(&request,b,cancel)?;
+            return Ok(value)
+        }
+        let (op,inputs)=self.production_inputs(n,&q["case"],&seed)?;
+        let result=self.invoke_metered(&json!({"operation":format!("produce/{op}"),"inputs":inputs,"seed":seed}),b,cancel.clone())?;
+        if result["revision"]!=self.source.revision()||result["namespace"]!=self.source.namespace(){
+            return Err("E_STALE: scoped production changed revision".into())
+        }
+        let digest=operative::digest_metered("production-probe",&result["result"],&mut |n|b.charge(n,0))?;
+        let mut output=self.accept_production_metered(&result,b,&cancel)?;
+        output["operationDigest"]=json!(digest);
+        output["sourceRevision"]=json!(self.source.revision());
+        Ok(output)
+    }
     pub(crate) fn phone_structure(&self,profile:&str,b:&mut Budget<'_>)->Result<String>{
         let m=&self.source.reader.manifest().manifest;
         let Some(Profile::Executable(n @ 1..=9))=m.profile else{return Err("E_SCOPE: signed phone executable".into())};
@@ -472,7 +515,10 @@ impl NativeSession{
         let visible=|r:&Value,b:&mut Budget<'_>|->Result<Value>{
             let digest=operative::digest_metered("production-probe",r,&mut |n|b.charge(n,0))?;
             let mut answer=json!({"revision":self.source.revision(),"outputDigest":digest,"canonicalWrite":false,"qualityAccepted":false});
-            if preview{answer["preview"]=phone_output::preview(profile,r,b,&cancel)?;}
+            if profile==8&&preview&&q["retainMask"]==true{
+                let _=tensor(&r["outputs"]["mask_logits"],4,observation_capacity(b,96)?)?;
+                answer["maskLogits"]=r["outputs"]["mask_logits"].clone();
+            }else if preview{answer["preview"]=phone_output::preview(profile,r,b,&cancel)?;}
             b.output(&answer)?;Ok(answer)
         };
         let mut details=Value::Null;
@@ -490,16 +536,7 @@ impl NativeSession{
             let errors=localization(&r["outputs"]["mask_logits"],target,b)?;
             (r,errors,"mask support for an annotated rectangle, no identity decision")
         }else{
-            let mut input=json!({"instruction":brief,"revision":self.source.revision(),"seed":seed});
-            let op=match profile{
-                1|2=>"image",
-                3=>{input["construction"]=case["argument"].clone();"geometry"},
-                4=>{input["frameRate"]=case["argument"].clone();"animation"},
-                5=>{input["score"]=case["argument"].clone();"sound"},
-                6=>{input["phones"]=case["argument"].clone();input["notes"]=case["notes"].clone();"voice"},
-                9=>{input["derivative"]=case["argument"].clone();"knowledge-proposal"},
-                _=>return Err("E_TYPE: unsupported profile".into())
-            };
+            let (op,mut input)=self.production_inputs(profile,case,&q["seed"])?;
             let r=if let Some(rules)=knowledge{
                 let bytes=crate::native_program::value_bytes(rules,b.limits.memory_bytes,0)?;
                 // Account for the request, its input clone and invoke envelope.
