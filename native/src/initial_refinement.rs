@@ -75,6 +75,77 @@ fn writing_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,b:&mu
         "newLearnedParameters":0,"qualityEvaluated":false}))
 }
 
+// Derive the only permitted spatial successor from the admitted parent.
+// Spatial tokens, local attention windows, camera memory, RGB differences
+// and masking axes are dependent quantities. Feature widths, text paths,
+// grouping, all parameter descriptors and operator edges remain exact.
+fn spatial_growth(old:&mut owned_graph::Checked,before:&Value,after:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if before["extent"]==after["extent"]{return Ok(None)}
+    let extent=|p:&Value|->Result<[usize;2]>{
+        let [h,w]:[usize;2]=serde_json::from_value(p["extent"].clone())?;
+        if !(16..=128).contains(&h)||!(16..=128).contains(&w)||h%8!=0||w%8!=0||h*w>8192||
+            p["context_capacity"]!=48||p["construction"]["nodes"]!=16{
+            return Err("E_CAPACITY: unsupported visual lattice".into())
+        }
+        Ok([h,w])
+    };
+    let [h,w]=extent(before)?;let [nh,nw]=extent(after)?;
+    if nh<h||nw<w{return Err("E_INCOMPATIBLE: shrinking a learned axis".into())}
+    let (cells,next)=(h*w/4,nh*nw/4);
+    for (name,g) in &mut old.graphs{
+        let mut live=BTreeSet::<String>::new();
+        for port in ["media","image","source","state","reference_images"]{
+            let Some(input)=g["inputs"].get_mut(port)else{continue};
+            let d=if port=="state"{2}else{1};
+            let shape=input["shape"].as_array_mut().filter(|s|s.len()>=4).ok_or("E_SHAPE: image input")?;
+            let n=shape.len();
+            if shape[n-2]!=h/d||shape[n-1]!=w/d{return Err("E_SHAPE: acquired input does not match lattice".into())}
+            shape[n-2]=json!(nh/d);shape[n-1]=json!(nw/d);live.insert(port.to_owned());
+        }
+        if live.is_empty(){continue}
+        let views=if name=="radiometric-inverse"{3}else{1};
+        let camera=matches!(name.as_str(),"radiometric-inverse"|"radiometric-construction");
+        for node in g["nodes"].as_array_mut().ok_or("E_MODEL: image path")?{
+            b.branch()?;
+            let op=operative::field(node,"op")?;
+            let mask=op=="constant"&&node["shape"]==json!([cells/4,1,1,4]);
+            let grid=op=="position_grid"&&node["attrs"]["spatial"]==json!([h/2,w/2]);
+            let linked=node["inputs"].as_array().ok_or("E_MODEL: spatial graph inputs")?.iter().enumerate()
+                .any(|(i,id)|(i==0||matches!(op,"concat"|"add"|"mul"|"sub"))&&id.as_str().is_some_and(|s|live.contains(s)));
+            if op=="adaptive_avg_pool"||!(linked||grid||mask||(camera&&op=="expand")){continue}
+            let mut s:Vec<usize>=serde_json::from_value(node["shape"].clone())?;
+            if s.len()<3{return Err("E_MODEL: spatial path lost rank".into())}
+            let i=s.len()-1;
+            let (a,z)=(s[i-1],s[i]);
+            if mask{
+                if node["attrs"]["values"].as_array().is_none_or(|v|v.len()!=cells||v.iter().any(|x|*x!=1)){
+                    return Err("E_MODEL: learned or irregular spatial mask".into())
+                }
+                b.charge(next as u64*8,0)?;
+                s[0]=next/4;node["attrs"]["values"]=json!(vec![1;next]);
+            }else if i>=3&&a==h/2&&z==w/2{s[i-1]=nh/2;s[i]=nw/2;}
+            else if i>=3&&(h-1..=h).contains(&a)&&(w-1..=w).contains(&z){s[i-1]=nh+a-h;s[i]=nw+z-w;}
+            else if i==2&&s[0]==cells/4&&a==4{s[0]=next/4;}
+            else if i==2&&a==cells{s[1]=next;}
+            else if i==2&&z==cells{s[2]=next;}
+            else if camera&&i==2&&a==views*cells{s[1]=views*next;}
+            else if camera&&i==2&&a==64+views*cells{s[1]=64+views*next;}
+            else if camera&&i==3&&z==views*cells{s[3]=views*next;}
+            else if camera&&i==3&&z==64+views*cells{s[3]=64+views*next;}
+            else{return Err("E_MODEL: unknown spatial dependency".into())}
+            if grid{node["attrs"]["spatial"]=json!([nh/2,nw/2]);}
+            if node["attrs"].get("shape").is_some(){
+                if node["attrs"]["shape"]!=node["shape"]{return Err("E_MODEL: shape metadata differs".into())}
+                node["attrs"]["shape"]=json!(s);
+            }
+            node["shape"]=json!(s);
+            live.insert(operative::field(node,"id")?.to_owned());
+        }
+    }
+    Ok(Some(json!({"graph":"visual-lattice","oldGrid":[h,w],"newGrid":[nh,nw],
+        "oldLatentCells":cells,"newLatentCells":next,"qualityEvaluated":false})))
+}
+
 /// Visual growth extends a causal decoder's query
 /// axis. Absolute sinusoidal coordinates for existing positions do not
 /// depend on total length. Cross-attention memory and all weights stay fixed.
@@ -90,6 +161,10 @@ fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,so
     if request["profile"]=="E07"{return writing_windows(old,new,b)}
     if !visual{return Err("E_INCOMPATIBLE: unknown structural transition".into())}
     let mut changes=Vec::new();
+    let spatial=spatial_growth(old,&before["imageProfile"],&after["imageProfile"],b)?;
+    let schema=if let Some(row)=spatial{
+        changes.push(row);"asterion.visual-grid-growth/1"
+    }else{"asterion.causal-window-growth/1"};
     for(name,graph)in &mut old.graphs{
         let next=new.graphs.get(name).ok_or("E_INCOMPATIBLE: missing graph")?;
         if &*graph==next{continue}
@@ -142,7 +217,7 @@ fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,so
         changes.push(json!({"graph":name,"oldWindow":from,"newWindow":to}));
     }
     if changes.is_empty()||old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: unmatched successor graph".into())}
-    Ok(json!({"schema":"asterion.causal-window-growth/1","changes":changes,"newLearnedParameters":0}))
+    Ok(json!({"schema":schema,"changes":changes,"newLearnedParameters":0}))
 }
 
 pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Checked,
