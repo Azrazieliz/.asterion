@@ -11,6 +11,17 @@ fn family(atom:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     let mut normalized=atom.clone();normalized["negative"]=json!(false);
     digest("writing-proposition-family/1",&normalized,b,c)
 }
+// A boundary merge may span a delimiter or two records. Count a complete
+// tentative context with precisely the decoder's serialization and tokens.
+fn token_count(context:&Value,tokenizer:&Value,pieces:&BTreeMap<usize,Vec<u8>>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let extent=crate::native_program::value_bytes(context,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(extent.checked_mul(8).ok_or("E_LIMIT: Writing context encoding")?)?;
+        b.charge(extent.div_ceil(8)+1,c)?;
+        let bytes=serde_json::to_vec(context)?;
+        Ok(super::super::encode_bytes(&bytes,tokenizer,pieces,b,c)?.len())
+    })
+}
 pub(super) fn select(program:&Value,brief:&Value,reasoning:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     let port=program["context_encode"]["token_input"].as_str().ok_or("E_MODEL: Writing encoder port")?;
     let capacity=usize::try_from(program["encoder"]["inputs"][port]["shape"][1].as_u64().ok_or("E_MODEL: Writing encoder size")?)?;
@@ -56,10 +67,21 @@ pub(super) fn select(program:&Value,brief:&Value,reasoning:&Value,b:&mut Budget,
     let mut context=json!({"brief":brief,"memory":reasoning["memory"]["revision"],
         "view":"selected proof closure","completeClosure":reasoning["complete"],
         "columns":["index","tier","atom","premises"],"records":[]});
-    // Each UTF-8 byte has an admitted tokenizer identity. Merges only
-    // shorten this upper bound. Never cut the brief or a factual record.
-    let mut used=serde_json::to_vec(&context)?.len()+2;
-    if used>capacity{return Err("E_CAPACITY: focused Writing brief and memory reference exceed the conservative byte window".into())}
+    let tokenizer=&program["tokenizer"];
+    let table=crate::native_program::value_bytes(tokenizer,b.max_bytes,0)?;
+    b.reserve(table.checked_mul(4).ok_or("E_LIMIT: Writing tokenizer projection")?)?;
+    b.charge(table.div_ceil(16)+1,c)?;
+    let pieces=super::super::token_pieces(tokenizer)?;
+    let merged=tokenizer["merges"].as_array().is_some_and(|v|!v.is_empty());
+    let width=if merged{pieces.values().map(Vec::len).max().unwrap_or(1)}else{1};
+    let byte_bound=capacity.saturating_sub(2).saturating_mul(width);
+    let mut used=serde_json::to_vec(&context)?.len();
+    if capacity<2||used>byte_bound{return Err("E_CAPACITY: focused Writing brief and memory reference exceed the encoder".into())}
+    // Probe only a bounded number of over-byte-window groups. A fitting
+    // byte bound already proves fit. No prefix or record is truncated.
+    let mut probes=0usize;
+    let mut limited=false;
+    let mut measured=None;
     let mut chosen=BTreeSet::new();
     for seed in order{
         b.charge(1,c)?;
@@ -93,20 +115,35 @@ pub(super) fn select(program:&Value,brief:&Value,reasoning:&Value,b:&mut Budget,
             let length=serde_json::to_vec(&entry)?.len();
             b.charge(length as u64,c)?;
             cost=cost.checked_add(length+usize::from(!chosen.is_empty()||!batch.is_empty())).ok_or("E_LIMIT: focus extent")?;
-            if cost>capacity-used{fits=false;break}
+            if cost>byte_bound-used{fits=false;break}
             batch.insert(i,entry);
         }
-        if fits{
-            used+=cost;
-            for (i,entry) in batch{
-                chosen.insert(i);
-                context["records"].as_array_mut().ok_or("E_TYPE: focused evidence")?.push(entry);
+        if !fits{continue}
+        let trial=used.checked_add(cost).ok_or("E_LIMIT: Writing byte extent")?;
+        let probe=trial>capacity-2;
+        if probe&&probes>=8{limited=true;break}
+        let before=chosen.len();
+        let records=context["records"].as_array_mut().ok_or("E_TYPE: focused evidence")?;
+        let mut added=Vec::new();
+        for (i,entry) in batch{records.push(entry);added.push(i);}
+        if probe{
+            probes+=1;
+            let count=token_count(&context,tokenizer,&pieces,b,c)?;
+            if count>capacity{
+                context["records"].as_array_mut().ok_or("E_TYPE: focused evidence")?.truncate(before);
+                continue
             }
+            measured=Some(count);
         }
+        used=trial;
+        chosen.extend(added);
     }
+    let count=match measured{Some(count)=>count,None=>token_count(&context,tokenizer,&pieces,b,c)?};
+    if count>capacity{return Err("E_CAPACITY: focused Writing context exceeds encoder".into())}
     if chosen.is_empty()&&!rows.is_empty(){return Err("E_CAPACITY: no intact proof group fits alongside the brief".into())}
     let report=json!({"schema":"asterion.writing-proof-focus/1","revision":reasoning["memory"]["revision"],
         "indices":chosen,"available":rows.len(),"included":chosen.len(),"omitted":rows.len()-chosen.len(),
-        "capacity":capacity,"tokenUpperBound":used,"fullMemoryReadback":true,"independentAcceptance":false});
+        "capacity":capacity,"tokenUpperBound":used+2,"tokenCount":count,"mergeProbes":probes,
+        "probeLimitReached":limited,"fullMemoryReadback":true,"independentAcceptance":false});
     Ok((context,report))
 }

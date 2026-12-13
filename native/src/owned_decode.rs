@@ -362,6 +362,61 @@ fn tensor(value:&Value)->Result<Tensor>{
     Tensor::new(shape,values)
 }
 
+// Merge order is (rank, current left position). The surviving left byte
+// offsets preserve order exactly even after the intervening bytes disappear.
+// Only two neighboring pairs can be invalidated and recreated by a merge.
+fn adjacent_merges(tokens:&mut Vec<usize>,ranks:&BTreeMap<(usize,usize),(usize,usize)>,budget:&mut Budget,c:&AtomicBool)->Result<bool>{
+    use std::{cmp::Reverse,collections::BinaryHeap};
+    let n=tokens.len();
+    if n<128||ranks.is_empty(){return Ok(false)}
+    let events=n.checked_mul(3).ok_or("E_LIMIT: tokenizer event count")?;
+    let scratch=(n as u64).checked_mul(8*std::mem::size_of::<usize>() as u64).and_then(|v|v.checked_add(1024))
+        .ok_or("E_LIMIT: tokenizer neighbors")?;
+    if scratch>budget.max_bytes.saturating_sub(budget.live_bytes){return Ok(false)}
+    budget.with_live_scope(|b|{
+        b.reserve(scratch)?;
+        b.charge(n as u64*3,c)?;
+        let mut next=Vec::<usize>::new();next.try_reserve_exact(n)?;
+        let mut prev=Vec::<usize>::new();prev.try_reserve_exact(n)?;
+        let mut heap=BinaryHeap::<Reverse<(usize,usize)>>::new();heap.try_reserve_exact(events)?;
+        if next.capacity()>n||prev.capacity()>n||heap.capacity()>events{return Err("E_LIMIT: tokenizer allocation extent".into())}
+        let lookup=u64::from(ranks.len().ilog2())+2;
+        let levels=u64::from(events.ilog2())+2;
+        for i in 0..n{
+            next.push(i+1);prev.push(if i==0{n}else{i-1});
+            b.charge(lookup,c)?;
+            if i+1<n{
+                if let Some(&(rank,_))=ranks.get(&(tokens[i],tokens[i+1])){
+                    b.charge(levels,c)?;heap.push(Reverse((rank,i)));
+                }
+            }
+        }
+        while !heap.is_empty(){
+            b.charge(2*levels+lookup,c)?;
+            let Reverse((rank,i))=heap.pop().ok_or("E_INTEGRITY: tokenizer queue")?;
+            let j=next[i];
+            if j==n{continue}
+            let Some(&(actual,token))=ranks.get(&(tokens[i],tokens[j])) else{continue};
+            if actual!=rank{continue}
+            let right=next[j];
+            tokens[i]=token;next[i]=right;next[j]=n;
+            if right<n{prev[right]=i;}
+            for left in [prev[i],i]{
+                if left==n||next[left]==n{continue}
+                b.charge(lookup,c)?;
+                if let Some(&(r,_))=ranks.get(&(tokens[left],tokens[next[left]])){
+                    b.charge(levels,c)?;heap.push(Reverse((r,left)));
+                }
+            }
+        }
+        b.charge(n as u64,c)?;
+        let(mut i,mut write)=(0,0);
+        while i<n{tokens[write]=tokens[i];write+=1;i=next[i];}
+        tokens.truncate(write);
+        Ok(true)
+    })
+}
+
 fn encode_bytes(raw:&[u8],tokenizer:&Value,pieces:&BTreeMap<usize,Vec<u8>>,budget:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
     let offset=usize::try_from(tokenizer["byte_offset"].as_u64().unwrap_or(8))?;
     let first_merge=offset.checked_add(256).ok_or("E_LIMIT: tokenizer byte identities")?;
@@ -387,12 +442,14 @@ fn encode_bytes(raw:&[u8],tokenizer:&Value,pieces:&BTreeMap<usize,Vec<u8>>,budge
         });
         if !matches||ranks.insert((a,b),(rank,token)).is_some(){return Err("E_MODEL: BPE merge closure".into());}
     }}
-    loop{
-        budget.charge(u64::try_from(tokens.len())?,c)?;let mut selected=None;
-        for i in 0..tokens.len().saturating_sub(1){if let Some(&(rank,token))=ranks.get(&(tokens[i],tokens[i+1])){
-            let candidate=(rank,i,token);if selected.is_none_or(|old|candidate<old){selected=Some(candidate);}
-        }}
-        let Some((_,index,token))=selected else{break;};tokens[index]=token;tokens.remove(index+1);
+    if !adjacent_merges(&mut tokens,&ranks,budget,c)?{
+        loop{
+            budget.charge(u64::try_from(tokens.len())?,c)?;let mut selected=None;
+            for i in 0..tokens.len().saturating_sub(1){if let Some(&(rank,token))=ranks.get(&(tokens[i],tokens[i+1])){
+                let candidate=(rank,i,token);if selected.is_none_or(|old|candidate<old){selected=Some(candidate);}
+            }}
+            let Some((_,index,token))=selected else{break;};tokens[index]=token;tokens.remove(index+1);
+        }
     }
     let mut result=vec![size(tokenizer,"bos")?];result.extend(tokens);result.push(size(tokenizer,"eos")?);Ok(result)
 }
