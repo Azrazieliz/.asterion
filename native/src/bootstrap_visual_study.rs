@@ -175,7 +175,7 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
             let pairs=examples.chunks_exact(2).map(|p|json!({"before":p[0],"after":p[1]})).collect::<Vec<_>>();
             let taxonomy=em.object("taxonomy","native:representation",json!({"title":"Registered colour transformations",
                 "pairs":pairs,"space":"sRGB","mapping":"RGB to RGB","evaluation":"channelMAE"}),b)?;
-            let lab=em.object("lab","owned:production-interface",json!({"title":"Paired colour transfer",
+            let lab=em.object("lab","owned:production-interface",json!({"title":"Paired colour and structure",
                 "actions":{"condition":{"operation":"visual.condition"}},"inputDefaults":{"strength":1.0},
                 "parameterControls":[{"id":"strength","type":"number","minimum":0,"maximum":1,"label":"Strength"}],
                 "mechanism":mechanism,"examples":pairs}),b)?;
@@ -183,7 +183,7 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
                 "methodology.taxonomy":[taxonomy],"methodology.laboratory":[lab],"methodology.experiments":[study]}),json!({}))
         },
         "K03"=>{
-            let system=em.object("layout","native:representation",json!({"title":"Spatial light and colour",
+            let system=em.object("layout","native:representation",json!({"title":"Spatial hierarchy, light and colour",
                 "requirements":["normalised whole-frame coordinates"],"dependencies":examples,
                 "variation":{"strength":[0,1]},"interaction":"bilinear residual over decoded colour",
                 "verification":study,"mechanism":mechanism}),b)?;
@@ -200,7 +200,7 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
                     "delta":{"refinements":{},"overrides":{},"additions":{}}}}}}))
         },
         "K04"=>{
-            let grammar=em.object("transfer","native:representation",json!({"title":"Channel rank transfer",
+            let grammar=em.object("transfer","native:representation",json!({"title":"Edge grammar and channel ranks",
                 "mechanism":mechanism,"examples":examples,"preserves":["alpha","channel order by intensity"]}),b)?;
             let variation=em.object("variation","native:representation",json!({"title":"Tonal variation",
                 "domain":"sRGB","comparison":study,"channelRanges":rows.iter().map(|r|signature(&r.pixels,profile,5)).collect::<Vec<_>>()}),b)?;
@@ -284,12 +284,41 @@ impl NativeSession{
             }else{raw.chunks_exact(4).map(|rgb|std::array::from_fn(|c|rgb[c] as f64/255.)).collect()};
             rows.push(Study{root,raw,pixels,feature:embedding,alignment});
         }
-        let (model,report)=fit(profile,&rows,b)?;
+        let (model,mut report)=fit(profile,&rows,b)?;
+        // Legacy projections can participate in a revision at their actual
+        // resolution. Never upsample them and claim additional evidence.
+        let side=if input.iter().all(|v|v.get("detailRgba").is_some()){64}else{SIDE};
+        let mut images=Vec::new();
+        for (i,row) in input.iter().enumerate(){
+            if side==SIDE{images.push(rows[i].pixels.clone());continue}
+            b.charge((side*side*96)as u64,0)?;
+            let raw=crate::native_session::decode_hex::<16384>(nonempty(row,"detailRgba")?)?;
+            if raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: opaque detail study required".into())}
+            let pixels=if !parents.is_empty()&&i%2==0{
+                let values=(0..4).flat_map(|c|raw.chunks_exact(4).map(move|p|p[c]as f64/127.5-1.)).collect::<Vec<_>>();
+                let t=crate::visual_transfer::apply(json!({"shape":[1,4,side,side],"values":values}),&q["parents"],b)?;
+                (0..side*side).map(|j|std::array::from_fn(|c|(t["values"][c*side*side+j].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect()
+            }else{raw.chunks_exact(4).map(|p|std::array::from_fn(|c|p[c]as f64/255.)).collect()};
+            images.push(pixels);
+        }
+        let (structure,assessment)=if profile=="K02"{
+            let mut x=Vec::new();let mut y=Vec::new();let mut baseline=Vec::new();
+            for pair in images.chunks_exact(2){
+                x.push(pair[0].clone());y.push(pair[1].clone());
+                baseline.push(pair[0].iter().map(|p|model.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect());
+            }
+            crate::visual_structure::paired(&x,&y,&baseline,side,b)?
+        }else{crate::visual_structure::observe(profile,&images,side,b)?};
+        structure.check(profile)?;
+        report["structure"]=assessment;
+        report["detailExtent"]=json!(side);
+        report["scope"]=json!("visual relationships only");
+        drop(images);
         let mut bytes=Vec::new();
         let mut sink=|block:&[u8]|->Result<()>{bytes.extend_from_slice(block);Ok(())};
         let registry=Value::Null;
         let mut em=new_emitter(target,&registry,1<<20,&mut sink,b)?;
-        let rule=json!({"op":"record","fields":{"model":{"op":"const","value":model},
+        let rule=json!({"op":"record","fields":{"structure":{"op":"const","value":structure},"model":{"op":"const","value":model},
             "strength":{"op":"input","path":"/strength"}}});
         let mut chain=parents.iter().map(|r|json!({"op":"const","value":r})).collect::<Vec<_>>();
         chain.push(rule.clone());

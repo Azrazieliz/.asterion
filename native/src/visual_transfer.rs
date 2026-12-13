@@ -60,7 +60,10 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Va
     let values=tensor["values"].as_array_mut().filter(|v|v.len()==n*channels).ok_or("E_SHAPE: image values")?;
     let sample=|v:&Value|->Result<f64>{Ok((v.as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite decoder sample")?.clamp(-1.,1.)+1.)*0.5)};
     let mut seen=BTreeSet::new();
-    for row in ops {
+    let mut group=Vec::new();
+    let mut source=Vec::new();
+    let mut last=0;
+    for (index,row) in ops.iter().enumerate() {
         let extent=crate::native_program::value_bytes(row,1<<20,0)?;
         if 3*extent+65536>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: visual transfer".into())}
         b.charge(extent+(n as u64)*144,0)?;
@@ -68,7 +71,23 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Va
         model.validate()?;
         if !seen.insert(model.profile()){return Err("E_CONFLICT: more than one visual rule for the same role".into())}
         let gain=row["strength"].as_f64().filter(|v|(0.0..=1.0).contains(v)).ok_or("E_RANGE: visual mix")?;
-        if gain==0.{continue}
+        let order=match model.profile(){"K03"=>1,"K04"=>2,_=>3};
+        if order<=last{return Err("E_CONFLICT: expected theme, style, then residual procedure".into())}
+        last=order;
+        if let Some(raw)=row.get("structure"){
+            let m:crate::visual_structure::Structure=serde_json::from_value(raw.clone())?;
+            m.check(model.profile())?;
+            if gain>0.{group.push((m,gain));}
+        }
+        let available=b.limits.memory_bytes;
+        let read=|values:&[Value]|->Result<Vec<Rgb>>{
+            if (n as u64)*64+extent*4+65536>available{return Err("E_RESOURCE_EXHAUSTED: visual structure".into())}
+            (0..n).map(|i|Ok([sample(&values[i])?,sample(&values[n+i])?,sample(&values[2*n+i])?])).collect()
+        };
+        if source.is_empty() && (row.get("structure").is_some() ||
+            ops.get(index+1).is_some_and(|r|r["model"]["kind"]=="Tone" && r.get("structure").is_some())){
+            source=read(values)?;
+        }
         let mut ranks=[[0.;256];3];
         let bin=|v:f64|(v*255.).round() as usize;
         if matches!(model,Transfer::Tone{..}){
@@ -92,6 +111,17 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Va
             let out=model.predict(rgb,((i%w) as f64+0.5)/w as f64,((i/w) as f64+0.5)/h as f64,
                 std::array::from_fn(|c|ranks[c][bin(rgb[c])]));
             for c in 0..3 {values[c*n+i]=json!(2.*(rgb[c]+gain*(out[c]-rgb[c])).clamp(0.,1.)-1.);}
+        }
+        if !ops.get(index+1).is_some_and(|r|r["model"]["kind"]=="Tone"){
+            if !group.is_empty(){
+                let mut target=read(values)?;
+                crate::visual_structure::render(&source,&mut target,w,h,&group,b)?;
+                for (i,p) in target.iter().enumerate(){
+                    if channels==4&&sample(&values[3*n+i])?==0.{continue}
+                    for c in 0..3{values[c*n+i]=json!(2.*p[c]-1.);}
+                }
+            }
+            source=Vec::new();group.clear();
         }
     }
     Ok(tensor)
