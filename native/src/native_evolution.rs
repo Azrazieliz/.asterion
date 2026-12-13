@@ -277,6 +277,41 @@ fn evidence_groups(q:&Value,partition:&Partition,budget:&mut Budget<'_>)->Result
     Ok((ids,groups,retired_keys))
 }
 
+// A single evaluator-owned delivery for the phone. No protected source,
+// per-case truth or signer path leaves the ledger. Repeat delivery reopens
+// the SAME reviewed allocation without observing any retired examples.
+fn delivery(authority:&Authority,allocation:&Allocation,b:&mut Budget<'_>)->Result<Value>{
+    if allocation.state!="reviewed"||allocation.initial_comparison.is_some()||allocation.competence.is_none(){
+        return Err("E_PENDING: completed independent release allocation required".into())
+    }
+    let id=allocation.diagnosis_digest.as_deref().ok_or("E_PENDING: no signed allocation diagnosis")?;
+    let diagnosis=authority.retained_envelope(id,"learning-diagnosis",b)?;
+    let review=allocation.review_digest.as_deref().ok_or("E_PENDING: no completed review")?;
+    let body=&diagnosis["body"];
+    if body["reviewDigest"]!=review||body["review"]["body"]["allocation"]!=allocation.id||
+        body["contractDigest"]!=allocation.competence.as_ref().ok_or("E_INTEGRITY: competence allocation")?.digest()?||
+        operative::digest("evaluator-record",&body["review"])?!=review{
+        return Err("E_INTEGRITY: diagnosis belongs to a different allocation".into())
+    }
+    let mut result=json!({"schema":"asterion.independent-outcome/1","reviewDigest":review,
+        "diagnosis":diagnosis,"published":false});
+    let eligible=body["review"]["body"]["decision"]["status"]=="eligible_for_authorized_atomic_promotion";
+    if eligible!=allocation.competence_profile.is_some(){return Err("E_INTEGRITY: release eligibility differs from retained profile".into())}
+    if let Some(id)=&allocation.competence_profile{
+        let profile=authority.retained_envelope(id,"competence-profile",b)?;
+        if profile["body"]["review"]!=body["review"]||profile["body"]["contract"]!=body["contract"]||
+            profile["body"]["releasePolicy"]!=body["releasePolicy"]||profile["body"]["allocation"]!=allocation.id{
+            return Err("E_INTEGRITY: profile and diagnosis do not describe the same reviewed producer".into())
+        }
+        result["profile"]=profile;
+    }
+    let (native,wire)=crate::native_program::canonical_extent(&result,b.limits.memory_bytes,0)?;
+    if native.saturating_mul(4)>b.limits.memory_bytes||wire>b.limits.output_bytes{
+        return Err("E_RESOURCE_EXHAUSTED: reviewed allocation delivery".into())
+    }
+    b.charge(wire,0)?;Ok(result)
+}
+
 fn request_limits(q:&Value)->Result<Limits>{Ok(q.get("budget").map(<Limits as serde::Deserialize>::deserialize).transpose()?.unwrap_or_default())}
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let mut limits=request_limits(q)?;let _admission=crate::host::admit_typed_operation(q,&mut limits)?;
@@ -296,7 +331,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
     budget.limits.memory_bytes-=request_bytes;
     if operation=="allocation"&&!Path::new(operative::field(q,"ledger")?).exists(){return Ok(json!({"found":false,"budget":budget.receipt()}));}
     crate::host::report_completed_operation(q,effect,&mut budget,|budget|{
-        let authority=Authority::open(q,!matches!(operation,"inspect"|"review"|"allocation"|"competenceProfile"|"diagnosis"),budget)?;
+        let authority=Authority::open(q,!matches!(operation,"inspect"|"review"|"allocation"|"competenceProfile"|"diagnosis"|"independentOutcome"),budget)?;
         authority.exclusive(||{
         let(mut state,parent)=authority.load(budget)?;
         match operation{
@@ -397,6 +432,10 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 }
                 authority.envelope("competence-exposure",&body)
             }
+            "independentOutcome"=>{
+                let allocation=state.allocations.get(operative::field(q,"allocation")?).ok_or("E_EVALUATION: allocation missing")?;
+                delivery(&authority,allocation,budget)
+            }
             "competenceProfile"=>{
                 let allocation=state.allocations.get(operative::field(q,"allocation")?).ok_or("E_EVALUATION: allocation missing")?;
                 let digest=allocation.competence_profile.as_ref().ok_or("E_PENDING: independently qualified competence profile unavailable")?;
@@ -410,6 +449,9 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
             "evaluate"=>{
                 let batch:EvaluationBatch=serde_json::from_value(q["batch"].clone())?;
                 let mut allocation=state.allocations.get(&batch.allocation).cloned().ok_or("E_EVALUATION: unknown sealed allocation")?;
+                if q["deliverIndependentOutcome"]==true&&(allocation.competence.is_none()||allocation.initial_comparison.is_some()){
+                    return Err("E_SCOPE: outcome delivery requires a competence release allocation".into())
+                }
                 if batch.candidate!=allocation.candidate||batch.baseline!=allocation.baseline||batch.signed_by!=authority.namespace{
                     return Err("E_EVALUATION: independent candidate/baseline/evaluator binding".into());
                 }
@@ -460,17 +502,20 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                     return Err("E_EVALUATION: consumed diagnostic arms cannot be replaced or completed adaptively".into());
                 }
                 if let Some(review)=&allocation.review_digest{
+                    if q["deliverIndependentOutcome"]==true{return delivery(&authority,&allocation,budget)}
                     let mut result=json!({"review":authority.retained_envelope(review,"independent-review",budget)?,"reviewDigest":review,"published":false});
                     if let Some(digest)=&allocation.diagnosis_digest{
                         result["diagnosis"]=authority.retained_envelope(digest,"learning-diagnosis",budget)?;result["diagnosisDigest"]=json!(digest);
                     }
                     return Ok(result);
                 }
-                if allocation.initial_comparison.is_some(){
+                if allocation.initial_comparison.is_some()||allocation.competence.is_some()&&q["deliverIndependentOutcome"]==true{
                     // A fresh signature must not attest replacements made
                     // after the last paired case. Reopen both at the pins.
                     let(owner,new,old)=target(q,&authority,budget)?;
-                    if owner!=allocation.namespace||new!=allocation.candidate||old!=allocation.baseline{
+                    if owner!=allocation.namespace||new!=allocation.candidate||old!=allocation.baseline||
+                        allocation.competence.as_ref().is_some_and(|contract|q["target"]["candidateSha256"]!=contract.candidate_sha256||
+                            q["target"]["baselineSha256"]!=contract.baseline_sha256){
                         return Err("E_INTEGRITY: initial benchmark owner or exact package revision changed".into());
                     }
                 }
@@ -543,6 +588,9 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 }
                 allocation.review_digest=Some(digest.clone());allocation.state="reviewed".into();state.allocations.insert(allocation.id.clone(),allocation);
                 authority.store(&mut state,next_parent,budget)?;
+                if q["deliverIndependentOutcome"]==true{
+                    return delivery(&authority,state.allocations.get(&batch.allocation).ok_or("E_PENDING: review unavailable")?,budget)
+                }
                 Ok(result)
             }
             "review"=>{

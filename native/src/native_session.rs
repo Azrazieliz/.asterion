@@ -1264,16 +1264,36 @@ impl NativeSession {
                 if self.trust.keys.get(&owner).is_some_and(|keys|keys.contains(&key)){
                     return Err("E_AUTHORITY: producer signing key cannot certify its own competence".into());
                 }
-                if diagnostic{
+                {
                     let review_key=decode_hex::<32>(operative::field(&envelope["body"]["review"]["proof"],"publicKey")?)?;
                     if self.trust.keys.get(&owner).is_some_and(|keys|keys.contains(&review_key)){
-                        return Err("E_AUTHORITY: producer signing key cannot supply its own diagnostic observation review".into());
+                        return Err("E_AUTHORITY: producer signing key cannot supply its own independent review".into());
                     }
+                }
+                if diagnostic{
                     crate::native_evolution::diagnosis::verify(envelope,self.source.namespace(),self.source.revision(),
                         &format!("{:x}",digest.finalize()),false,self.competence_authorities.as_deref().unwrap_or(&self.trust),&mut b)
                 }else{
-                    crate::native_competence::verify_certificate(envelope,self.source.namespace(),self.source.revision(),
-                        &format!("{:x}",digest.finalize()),self.competence_authorities.as_deref().unwrap_or(&self.trust),&mut b)
+                    let trust=self.competence_authorities.as_deref().unwrap_or(&self.trust);
+                    let verified=crate::native_competence::verify_certificate(envelope,self.source.namespace(),self.source.revision(),
+                        &format!("{:x}",digest.finalize()),trust,&mut b)?;
+                    if let Some(prior)=q.get("predecessorCertificate"){
+                        for proof in [&prior["proof"],&prior["body"]["review"]["proof"]]{
+                            let key=decode_hex::<32>(operative::field(proof,"publicKey")?)?;
+                            if self.trust.keys.get(&owner).is_some_and(|keys|keys.contains(&key)){
+                                return Err("E_AUTHORITY: predecessor certificate uses a producer key".into())
+                            }
+                        }
+                        let next:crate::native_competence::Contract=serde_json::from_value(envelope["body"]["contract"].clone())?;
+                        let previous=crate::native_competence::verify_certificate(prior,self.source.namespace(),
+                            &next.baseline,&next.baseline_sha256,trust,&mut b)?;
+                        if next.predecessor_profile.as_deref()!=previous["certificateDigest"].as_str(){
+                            return Err("E_STALE: exact predecessor qualification required".into())
+                        }
+                        let old:crate::native_competence::Contract=serde_json::from_value(prior["body"]["contract"].clone())?;
+                        next.preserves_inventory(&old)?;
+                    }
+                    Ok(verified)
                 }
             }
             "nativeCharacterEnvelope"=>self.character_envelope(&q,&mut b,cancel.clone()),
