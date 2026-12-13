@@ -170,13 +170,13 @@ fn pad_mask_suffix_is_exact_with_gaps_and_empty_rows() -> Result<()> {
 fn split_utf8_preserves_scalar_boundaries_and_budget() -> Result<()> {
     let c = AtomicBool::new(false);
     let mut b = Budget::new(8 << 20, 2_000_000);
-    let g = Grammar::new(&json!({"type":"string","maxLength":4,"minLength":1}), 64)?;
+    let g = Grammar::new(&json!({"type":"string","maxLength":4,"minLength":1}), 64, false)?;
     let start = g.closure(BTreeSet::from([g.root.clone()]), &mut b, &c)?;
     for s in ["a", "é", "中", "🪐", "a中", "éé", "\\", "\n"] {
         let raw = serde_json::to_string(s)?;
         for i in 0..raw.len() {
-            let partial = g.consume(&start, &raw.as_bytes()[..i], &mut b, &c)?;
-            let full = g.consume(&partial, &raw.as_bytes()[i..], &mut b, &c)?;
+            let partial = g.consume(&start, &[], &raw.as_bytes()[..i], &mut b, &c)?;
+            let full = g.consume(&partial, &raw.as_bytes()[..i], &raw.as_bytes()[i..], &mut b, &c)?;
             assert!(full.contains(&Vec::new()), "split {i} of {raw:?}");
         }
     }
@@ -191,8 +191,8 @@ fn split_utf8_preserves_scalar_boundaries_and_budget() -> Result<()> {
         b"ab\xe2",
         b"abc\xc2",
     ] {
-        let partial = g.consume(&start, b"\"", &mut b, &c)?;
-        assert!(g.consume(&partial, raw, &mut b, &c)?.is_empty());
+        let partial = g.consume(&start, &[], b"\"", &mut b, &c)?;
+        assert!(g.consume(&partial, b"\"", raw, &mut b, &c)?.is_empty());
     }
     assert_eq!(b.live_bytes, 0);
     Ok(())

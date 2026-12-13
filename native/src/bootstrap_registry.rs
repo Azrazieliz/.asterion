@@ -168,11 +168,13 @@ fn registry(
         .collect::<Vec<_>>();
     roots.sort();
     let components = roles::required(profile)?;
-    let lineage = json!({"schema":"asterion.initial-native-owned-lineage/1","job":request["job"],
+    let mut lineage = json!({"schema":"asterion.initial-native-owned-lineage/1","job":request["job"],
         "requestSha256":proof["requestSha256"],"checkpointSha256":checkpoint_sha,
         "signerSha256":proof["signerSha256"],"approvalBinding":source["approvalBinding"],
         "components":components,"stages":source["acquisitionComponents"],
         "cursors":proof["checkpoint"]["cursors"],"movedParameters":proof["movedParameters"]});
+    if let Some(change)=proof["refinementBase"].get("capacityMigration"){lineage["capacityMigration"]=change.clone();}
+    if let Some(focus)=request["authority"].get("refinementFocus"){lineage["refinementFocus"]=focus.clone();}
     // Native spans are retrieved only through the host's immutable job
     // grant. No content address is ever interpreted as a filesystem path.
     let manifest = json!({"schema":"asterion.initial-native-owned-model/1","version":1,

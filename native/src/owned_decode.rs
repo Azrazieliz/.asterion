@@ -8,12 +8,12 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[derive(Clone,Copy,Debug,Eq,PartialEq,Ord,PartialOrd)]
 struct Cursor { atom:usize, offset:usize }
 #[derive(Clone)]
-enum Atom { Literal(Vec<u8>), Bytes(BTreeSet<u8>), Text{maximum:usize}, Choice(Vec<Vec<Cursor>>), Repeat{value:Vec<Cursor>,minimum:usize,maximum:usize},
+enum Atom { NumberEnd(Value), Literal(Vec<u8>), Bytes(BTreeSet<u8>), Text{maximum:usize}, Choice(Vec<Vec<Cursor>>), Repeat{value:Vec<Cursor>,minimum:usize,maximum:usize},
     Fields{values:Vec<Vec<Cursor>>,required:Vec<bool>,comma:Cursor},
     UnorderedFields{values:Vec<Vec<Cursor>>,required:Vec<bool>,comma:Cursor} }
 type State=Vec<Cursor>;
 type States=BTreeSet<State>;
-struct Grammar { atoms:Vec<Atom>,root:Vec<Cursor>,max_states:usize }
+struct Grammar { guide:bool,atoms:Vec<Atom>,root:Vec<Cursor>,max_states:usize }
 const CURSOR_BYTES:u64=std::mem::size_of::<Cursor>()as u64;
 fn state_memory(count:usize)->Result<u64>{
     (count as u64).checked_mul(CURSOR_BYTES).and_then(|n|n.checked_add(192)).ok_or_else(||"E_LIMIT: grammar cursor stack memory".into())
@@ -51,7 +51,7 @@ fn scalar_byte(offset:usize,byte:u8)->Option<(usize,usize)>{
     }
 }
 impl Grammar {
-    fn new(schema:&Value,max_states:usize)->Result<Self>{let mut grammar=Self{atoms:Vec::new(),root:Vec::new(),max_states};grammar.root=grammar.schema(schema,32)?;Ok(grammar)}
+    fn new(schema:&Value,max_states:usize,guide:bool)->Result<Self>{let mut grammar=Self{guide,atoms:Vec::new(),root:Vec::new(),max_states};grammar.root=grammar.schema(schema,32)?;Ok(grammar)}
     fn atom(&mut self,atom:Atom)->Cursor{let id=self.atoms.len();self.atoms.push(atom);Cursor{atom:id,offset:0}}
     fn literal(&mut self,bytes:&[u8])->Cursor{self.atom(Atom::Literal(bytes.to_vec()))}
     fn bytes(&mut self,bytes:&[u8])->Cursor{self.atom(Atom::Bytes(bytes.iter().copied().collect()))}
@@ -115,7 +115,13 @@ impl Grammar {
                     let point=self.literal(b".");let fraction=self.atom(Atom::Repeat{value:vec![digit],minimum:1,maximum:digits});sequence.push(self.atom(Atom::Choice(vec![Vec::new(),vec![point,fraction]])));
                     let marker=self.bytes(b"eE");let plus=self.literal(b"+");let minus=self.literal(b"-");let sign=self.atom(Atom::Choice(vec![Vec::new(),vec![plus],vec![minus]]));
                     let exponent=self.atom(Atom::Repeat{value:vec![digit],minimum:1,maximum:digits});sequence.push(self.atom(Atom::Choice(vec![Vec::new(),vec![marker,sign,exponent]])));
-                }Ok(sequence)
+                }
+                if self.guide{
+                    // Keep the extension branch for fractional or exponential
+                    // continuations. Only a *terminated* scalar must be legal.
+                    sequence.push(self.atom(Atom::NumberEnd(s.clone())));
+                }
+                Ok(sequence)
             },
             "boolean"=>{let yes=self.literal(b"true");let no=self.literal(b"false");Ok(vec![self.atom(Atom::Choice(vec![vec![yes],vec![no]]))])},
             "null"=>Ok(vec![self.literal(b"null")]),
@@ -125,7 +131,7 @@ impl Grammar {
     /// A lower bound only: longest vocabulary pieces may be unusable for
     /// this grammar. Never allocate a larger tensor or synthesize a value to
     /// satisfy a schema the admitted graph cannot possibly finish.
-    fn minimum_bytes(&self,budget:&mut Budget,c:&AtomicBool)->Result<usize>{
+    fn minimum_bytes(&self,budget:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<usize>)>{
         let mut lengths=Vec::<usize>::new();lengths.try_reserve_exact(self.atoms.len())?;
         budget.reserve((self.atoms.len()as u64).checked_mul(8).ok_or("E_LIMIT: grammar size index")?)?;
         let sum=|rows:&[Cursor],known:&[usize]|->Result<usize>{rows.iter().try_fold(0usize,|n,at|
@@ -133,7 +139,7 @@ impl Grammar {
         for atom in &self.atoms{
             budget.charge(1,c)?;
             let count=match atom{
-                Atom::Literal(bytes)=>bytes.len(),Atom::Bytes(_)|Atom::Text{..}=>1,
+                Atom::NumberEnd(_)=>0,Atom::Literal(bytes)=>bytes.len(),Atom::Bytes(_)|Atom::Text{..}=>1,
                 Atom::Choice(rows)=>rows.iter().map(|row|sum(row,&lengths)).collect::<Result<Vec<_>>>()?.into_iter().min()
                     .ok_or("E_SCHEMA: empty grammar choice")?,
                 Atom::Repeat{value,minimum,..}=>sum(value,&lengths)?.checked_mul(*minimum).ok_or("E_LIMIT: minimum repeated extent")?,
@@ -144,10 +150,46 @@ impl Grammar {
                 },
             };lengths.push(count);
         }
-        let result=sum(&self.root,&lengths);
-        budget.release((self.atoms.len()as u64)*8);result
+        Ok((sum(&self.root,&lengths)?,lengths))
+    }
+    // A lower bound on *remaining* structural work. Optional properties,
+    // extra digits, extra elements and arbitrary field order cannot masquerade
+    // as progress towards closing the required structure.
+    fn remaining(&self,states:&States,lengths:&[usize],budget:&mut Budget,c:&AtomicBool)->Result<usize>{
+        let sum=|row:&[Cursor]|row.iter().fold(0usize,|n,v|n.saturating_add(lengths[v.atom]));
+        let mut least=usize::MAX;
+        for stack in states{
+            budget.charge(stack.len()as u64+1,c)?;
+            let mut left=0usize;
+            for x in stack{
+                let n=match &self.atoms[x.atom]{
+                    Atom::Literal(bytes)=>bytes.len().saturating_sub(x.offset),
+                    Atom::Repeat{value,minimum,..}=>sum(value).saturating_mul(minimum.saturating_sub(x.offset)),
+                    Atom::UnorderedFields{values,required,..}|Atom::Fields{values,required,..}=>{
+                        let unordered=matches!(&self.atoms[x.atom],Atom::UnorderedFields{..});
+                        let mut prior=if unordered{x.offset!=0}else{x.offset%2==1};
+                        let mut pending=0usize;
+                        for(i,row)in values.iter().enumerate(){
+                            budget.charge(row.len()as u64+1,c)?;
+                            let emitted=if unordered{x.offset&(1usize<<i)!=0}else{i<x.offset/2};
+                            if !emitted&&required[i]{
+                                pending=pending.saturating_add(sum(row)).saturating_add(usize::from(prior));prior=true;
+                            }
+                        }
+                        pending
+                    },
+                    _=>lengths[x.atom],
+                };
+                left=left.saturating_add(n);
+            }
+            least=least.min(left)
+        }
+        Ok(least)
     }
     fn closure(&self,states:States,budget:&mut Budget,c:&AtomicBool)->Result<States>{
+        self.close_after(states,&[],&[],budget,c)
+    }
+    fn close_after(&self,states:States,prefix:&[u8],piece:&[u8],budget:&mut Budget,c:&AtomicBool)->Result<States>{
         budget.with_live_scope(|budget|{
             budget.reserve(states_memory(&states)?)?;
             let mut queue:Vec<_>=states.into_iter().collect();let(mut seen,mut result)=(BTreeSet::new(),BTreeSet::new());
@@ -158,6 +200,20 @@ impl Grammar {
                 budget.reserve(state_memory(state.len())?)?;seen.insert(state.clone());
                 let Some(first)=state.first()else{result.insert(state);continue;};let rest=&state[1..];
                 match &self.atoms[first.atom]{
+                    Atom::NumberEnd(schema)=>{
+                        // At most 128 digits in each of integer, fraction
+                        // and exponent plus their independent separators.
+                        let mut number=[0u8;392];let mut start=number.len();
+                        for &byte in piece.iter().rev().chain(prefix.iter().rev()){
+                            if !matches!(byte,b'0'..=b'9'|b'-'|b'+'|b'.'|b'e'|b'E'){break}
+                            start=start.checked_sub(1).ok_or("E_LIMIT: scalar extent")?;
+                            number[start]=byte;
+                        }
+                        budget.charge(32+(number.len()-start)as u64*8,c)?;
+                        if let Ok(crate::owned_json::StrictValue(value))=serde_json::from_slice(&number[start..]){
+                            if valid(&value,schema){push_state(&mut queue,&[rest],budget,c)?;}
+                        }
+                    },
                     Atom::Choice(choices)=>for choice in choices{push_state(&mut queue,&[choice,rest],budget,c)?;},
                     Atom::Repeat{value,minimum,maximum}=>{
                         if first.offset>=*minimum{push_state(&mut queue,&[rest],budget,c)?;}
@@ -195,7 +251,7 @@ impl Grammar {
             }Ok(result)
         })
     }
-    fn step(&self,states:&States,byte:u8,budget:&mut Budget,c:&AtomicBool)->Result<States>{
+    fn step(&self,states:&States,byte:u8,prefix:&[u8],piece:&[u8],budget:&mut Budget,c:&AtomicBool)->Result<States>{
         budget.with_live_scope(|budget|{
             let mut next=BTreeSet::new();
             for state in states{
@@ -224,15 +280,15 @@ impl Grammar {
                     _=>{},
                 }
             }
-            self.closure(next,budget,c)
+            self.close_after(next,prefix,piece,budget,c)
         })
     }
-    fn consume(&self,states:&States,bytes:&[u8],budget:&mut Budget,c:&AtomicBool)->Result<States>{
+    fn consume(&self,states:&States,prefix:&[u8],bytes:&[u8],budget:&mut Budget,c:&AtomicBool)->Result<States>{
         budget.with_live_scope(|budget|{
             let mut held=states_memory(states)?;budget.reserve(held)?;
             let mut state=states.clone();
-            for &byte in bytes{
-                let next=self.step(&state,byte,budget,c)?;
+            for (i,&byte) in bytes.iter().enumerate(){
+                let next=self.step(&state,byte,prefix,&bytes[..=i],budget,c)?;
                 state=next;budget.release(held);
                 held=states_memory(&state)?;budget.reserve(held)?;
                 if state.is_empty(){break;}
@@ -275,7 +331,7 @@ pub(crate) fn valid(value:&Value,s:&Value)->bool{
 
 #[path="owned_causal.rs"] mod causal;
 #[derive(Clone)]
-struct Beam{score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>,held:u64,parent:Option<std::rc::Rc<causal::Prefix>>}
+struct Beam{remaining:usize,score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>,held:u64,parent:Option<std::rc::Rc<causal::Prefix>>}
 fn beam_memory(tokens:usize,raw:usize,states:&States)->Result<u64>{
     let arrays=(tokens as u64).checked_mul(std::mem::size_of::<usize>()as u64)
         .and_then(|n|n.checked_add(raw as u64)).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: beam token/prefix arrays")?;
@@ -284,9 +340,19 @@ fn beam_memory(tokens:usize,raw:usize,states:&States)->Result<u64>{
 fn beam_order(a:&Beam,b:&Beam)->std::cmp::Ordering{b.score.total_cmp(&a.score).then_with(||a.tokens.cmp(&b.tokens))}
 fn insert_beam(next:&mut Vec<Beam>,candidate:Beam,maximum:usize,discarded:&mut f64,budget:&mut Budget){
     let position=next.partition_point(|entry|beam_order(entry,&candidate)!=std::cmp::Ordering::Greater);
-    if position>=maximum{*discarded=discarded.max(candidate.score);budget.release(candidate.held);return;}
-    if next.len()==maximum{if let Some(old)=next.pop(){*discarded=discarded.max(old.score);budget.release(old.held);}}
-    next.insert(position,candidate);
+    if next.len()<maximum{next.insert(position,candidate);return}
+    // Reserve one existing lane for the prefix nearest structural completion.
+    // Other lanes and final results always use measured log probability.
+    let mut drop_at=maximum;
+    if maximum>1{
+        let mut best=(candidate.remaining,position);
+        for(i,v) in next.iter().enumerate(){best=best.min((v.remaining,i+usize::from(i>=position)));}
+        if best.1==maximum{drop_at-=1}
+    }
+    if position==drop_at{*discarded=discarded.max(candidate.score);budget.release(candidate.held);return}
+    let old=next.remove(drop_at-usize::from(position<drop_at));
+    *discarded=discarded.max(old.score);budget.release(old.held);
+    next.insert(position-usize::from(drop_at<position),candidate);
 }
 struct Finished{score:f64,value:Value,tokens:Vec<usize>}
 fn tensor(value:&Value)->Result<Tensor>{
@@ -404,7 +470,8 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     let schema_extent=crate::native_program::value_bytes(schema,budget.max_bytes,0)?;
     budget.reserve(schema_extent.checked_mul(24).and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: decoded grammar compilation workspace")?)?;
     budget.charge(schema_extent.div_ceil(4)+1,cancel)?;
-    let grammar=Grammar::new(schema,max_states)?;
+    let guide=policy["structural_progress"]==true;
+    let grammar=Grammar::new(schema,max_states,guide)?;
     let forward=&program["forward"];let token_input=program["token_input"].as_str().ok_or("E_MODEL: decoder token input")?;let logits_output=program["logits_output"].as_str().ok_or("E_MODEL: decoder logits output")?;
     let shape=forward["inputs"][token_input]["shape"].as_array().ok_or("E_MODEL: token input shape")?;
     if shape.len()!=2||shape[0]!=1{return Err("E_MODEL: deterministic decode token shape".into());}let capacity=usize::try_from(shape[1].as_u64().ok_or("E_MODEL: token capacity")?)?;
@@ -448,7 +515,7 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     }
     let prefix=inputs.get("prefix_tokens").map(|v|v.as_array().ok_or("E_TYPE: prefix tokens")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: prefix token")?)?)).collect::<Result<Vec<_>>>()).transpose()?.unwrap_or_else(||vec![bos]);
     if prefix.is_empty()||prefix.len()>capacity{return Err("E_BUDGET: initial token capacity".into());}
-    let minimum_bytes=grammar.minimum_bytes(budget,cancel)?;
+    let (minimum_bytes,lengths)=grammar.minimum_bytes(budget,cancel)?;
     let maximum_piece=pieces.values().map(Vec::len).max().filter(|n|*n>0).ok_or("E_MODEL: empty owned vocabulary")?;
     let minimum_tokens=minimum_bytes.div_ceil(maximum_piece).checked_add(1).ok_or("E_LIMIT: minimum decode steps")?;
     let available=max_tokens.min(capacity-prefix.len()+1);
@@ -463,11 +530,12 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     budget.reserve(slots)?;
     let held=beam_memory(prefix.capacity(),0,&initial)?;budget.reserve(held)?;
     let mut beams=Vec::new();beams.try_reserve_exact(beam_width)?;
-    beams.push(Beam{score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held,parent:None});
+    beams.push(Beam{remaining:minimum_bytes,score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held,parent:None});
     let mut finished=Vec::<Finished>::new();let mut discarded=f64::NEG_INFINITY;let mut incomplete=false;let mut capacity_exhausted=false;
     drop(prepared);
     let plan=causal::Plan::prepare(forward,token_input,logits_output,&fixed,capacity,pad,beam_width,source,budget,cancel)?;
-    for _ in 0..max_tokens{
+    let mut pruned=0u64;let mut nearest=minimum_bytes;
+    for round in 0..max_tokens{
         let mut expanded=Vec::new();expanded.try_reserve_exact(beam_width)?;
         for beam in beams.drain(..){
             budget.charge(1,cancel)?;
@@ -518,7 +586,15 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
             if beam.tokens.len()>=capacity&&beam.states.iter().any(|state|!state.is_empty()){capacity_exhausted=true;incomplete=true;}
             for (&token,piece)in pieces.iter().filter(|_|beam.tokens.len()<capacity){
                 if token>=vocabulary{return Err("E_MODEL: owned tokenizer exceeds output vocabulary".into());}
-                let states=grammar.consume(&beam.states,piece,budget,cancel)?;if states.is_empty(){continue;}
+                let states=grammar.consume(&beam.states,&beam.raw,piece,budget,cancel)?;if states.is_empty(){continue;}
+                let remaining=if guide{grammar.remaining(&states,&lengths,budget,cancel)?}else{0};
+                if guide{
+                    nearest=nearest.min(remaining);
+                    let slots=(capacity-beam.tokens.len()-1).min(max_tokens.saturating_sub(round+2));
+                    if remaining.div_ceil(maximum_piece)>slots||round+1>=max_tokens{
+                        pruned+=1;incomplete=true;capacity_exhausted=true;continue
+                    }
+                }
                 let count=beam.raw.len().checked_add(piece.len()).ok_or("E_LIMIT: actual decoded byte extent")?;
                 let held=beam_memory(beam.tokens.len().checked_add(1).ok_or("E_LIMIT: native token count")?,count,&states)?;
                 budget.reserve(held)?;
@@ -527,7 +603,7 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
                 let mut tokens=Vec::new();tokens.try_reserve_exact(beam.tokens.len()+1)?;
                 tokens.extend_from_slice(&beam.tokens);tokens.push(token);
                 let mut raw=Vec::new();raw.try_reserve_exact(count)?;raw.extend_from_slice(&beam.raw);raw.extend_from_slice(piece);
-                insert_beam(&mut expanded,Beam{score:beam.score+row[token]as f64-normalizer,tokens,states,raw,held,parent:parent.clone()},beam_width,&mut discarded,budget);
+                insert_beam(&mut expanded,Beam{remaining,score:beam.score+row[token]as f64-normalizer,tokens,states,raw,held,parent:parent.clone()},beam_width,&mut discarded,budget);
             }
             drop(logits);budget.release(output_bytes);budget.release(beam.held);
         }
@@ -554,6 +630,7 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     Ok(json!({"complete":!incomplete,"values":unique,
         "decode_policy":policy["revision"],"bounded_search":{"beam":beam_width,"tokens":max_tokens,"truncated":incomplete,
             "reason":reason,"graphTokenCapacity":capacity,"minimumContentBytes":minimum_bytes,"capacityExhausted":capacity_exhausted,
+            "structuralProgress":guide,"capacityPruned":pruned,"nearestRemainingBytes":if guide{Some(nearest)}else{None},
             "distinctCompletedValues":distinct}}))
 }
 
@@ -564,7 +641,7 @@ mod future_frontier_admission{
     #[test]fn a_denied_grammar_expansion_restores_temporary_live_bytes_without_refunding_work()->Result<()>{
         let cancel=AtomicBool::new(false);let mut budget=Budget::new(1024,100_000);
         budget.reserve(32)?;
-        let grammar=Grammar{atoms:vec![Atom::Choice(vec![vec![Cursor{atom:1,offset:0}];16]),Atom::Literal(b"x".to_vec())],
+        let grammar=Grammar{guide:false,atoms:vec![Atom::Choice(vec![vec![Cursor{atom:1,offset:0}];16]),Atom::Literal(b"x".to_vec())],
             root:vec![Cursor{atom:0,offset:0}],max_states:20};
         assert!(grammar.closure(BTreeSet::from([grammar.root.clone()]),&mut budget,&cancel).is_err());
         assert_eq!(budget.live_bytes,32);assert!(budget.work>0);

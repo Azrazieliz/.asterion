@@ -175,7 +175,15 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
     check_last_sample(receipt, request, step)?;
     let base=&receipt["refinementBase"];
     if !base.is_null(){
-        exact(base,&["schema","requestSha256","checkpointSha256","signerSha256","parameters"])?;
+        let mut fields=vec!["schema","requestSha256","checkpointSha256","signerSha256","parameters"];
+        if let Some(growth)=base.get("capacityMigration"){
+            if growth["schema"]!="asterion.causal-window-growth/1"||growth["newLearnedParameters"]!=0||
+                growth["changes"].as_array().is_none_or(|rows|rows.is_empty()||rows.len()>2){
+                return Err("E_INTEGRITY: unsupported growth record".into())
+            }
+            fields.push("capacityMigration");
+        }
+        exact(base,&fields)?;
         if base["schema"]!="asterion.native-refinement-base/1"||base["signerSha256"]!=receipt["signerSha256"]
             ||base["parameters"].as_object().is_none_or(|r|r.len()!=catalog.len()){
             return Err("E_INTEGRITY: exact authenticated refinement base".into());

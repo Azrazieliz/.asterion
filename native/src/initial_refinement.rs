@@ -15,6 +15,75 @@ fn same_moment_dynamics(previous:&Value,next:&Value)->bool{
         previous[*name].as_f64().unwrap_or(*default)==next[*name].as_f64().unwrap_or(*default))
 }
 
+/// The only supported shape migration extends a causal decoder's query
+/// axis. Absolute sinusoidal coordinates for existing positions do not
+/// depend on total length. Cross-attention memory and all weights stay fixed.
+fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,source:&Value,request:&Value,
+    b:&mut Budget<'_>)->Result<Value>{
+    let visual=matches!(request["profile"].as_str(),Some("E01"|"E02"));
+    let before=&source["proposal"]["architecture"]["source"];
+    let after=&request["proposal"]["architecture"]["source"];
+    if visual&&before["ownedAssets"]["tokenizer"]!=after["ownedAssets"]["tokenizer"]{
+        return Err("E_INCOMPATIBLE: an acquired token id cannot change its byte sequence".into())
+    }
+    if old.graphs==new.graphs{return Ok(Value::Null)}
+    if !visual{return Err("E_INCOMPATIBLE: unknown structural transition".into())}
+    let mut changes=Vec::new();
+    for(name,graph)in &mut old.graphs{
+        let next=new.graphs.get(name).ok_or("E_INCOMPATIBLE: missing graph")?;
+        if &*graph==next{continue}
+        let pointer=match name.as_str(){
+            "analytic-drawing"|"radiometric-construction"=>"/token_capacity",
+            "radiometric-inverse"=>"/inverse/tokenCapacity",
+            _=>return Err("E_INCOMPATIBLE: only visual proposal windows may evolve".into())
+        };
+        let from=graph["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: old decoder length")?;
+        let to=next["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: new decoder length")?;
+        if from<2||to<=from||to>512||to%32!=0||
+            before["imageProfile"].pointer(pointer).and_then(Value::as_u64)!=Some(from)||
+            after["imageProfile"].pointer(pointer).and_then(Value::as_u64)!=Some(to){
+            return Err("E_CAPACITY: unsupported visual window migration".into())
+        }
+        graph["inputs"]["tokens"]["shape"][1]=json!(to);
+        let mut dynamic=BTreeSet::<String>::new();
+        let mut positions=0;let mut causal=0;
+        for node in graph["nodes"].as_array_mut().ok_or("E_MODEL: visual decoder rows")?{
+            b.branch()?;
+            let inputs=node["inputs"].as_array().ok_or("E_MODEL: node inputs")?;
+            let changes_axis=|i:usize|inputs.get(i).and_then(Value::as_str).is_some_and(|s|s=="tokens"||dynamic.contains(s));
+            let op=operative::field(node,"op")?;
+            let position=op=="position_grid"&&!dynamic.is_empty()&&node["attrs"]["spatial"]==json!([from]);
+            if !position&&!(0..inputs.len()).any(|i|changes_axis(i)){continue}
+            match op{
+                "position_grid" if position=>{positions+=1;},
+                "embedding" if inputs[0]=="tokens"&&dynamic.is_empty()=>{},
+                "attention" if changes_axis(0)=>{
+                    if changes_axis(1)||changes_axis(2){
+                        if !changes_axis(1)||!changes_axis(2)||node["attrs"]["causal"]!=true{
+                            return Err("E_INCOMPATIBLE: non-causal query expansion".into())
+                        }
+                        causal+=1;
+                    }
+                },
+                "rms_norm"|"linear"|"add"|"silu"|"mul" if changes_axis(0)=>{},
+                _=>return Err("E_INCOMPATIBLE: unproved dependency on token extent".into())
+            }
+            if node["shape"].as_array().is_none_or(|s|s.len()!=3||s[0]!=1||s[1]!=from){
+                return Err("E_INCOMPATIBLE: token axis remapping".into())
+            }
+            if position{node["attrs"]["spatial"][0]=json!(to);node["attrs"]["shape"][1]=json!(to);}
+            node["shape"][1]=json!(to);
+            dynamic.insert(operative::field(node,"id")?.to_owned());
+        }
+        if positions!=1||causal==0||&*graph!=next||!dynamic.contains(operative::field(&graph["outputs"],"logits")?){
+            return Err("E_INCOMPATIBLE: successor changes more than causal positions".into())
+        }
+        changes.push(json!({"graph":name,"oldWindow":from,"newWindow":to}));
+    }
+    if changes.is_empty()||old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: unmatched successor graph".into())}
+    Ok(json!({"schema":"asterion.causal-window-growth/1","changes":changes,"newLearnedParameters":0}))
+}
+
 pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Checked,
     key:Digest,target:&Work,initial:bool,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let source=parse(parent.request,b)?;
@@ -25,7 +94,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     if source["profile"]!=request["profile"]||source["job"]==request["job"]||proof["complete"]!=true{
         return Err("E_PERMISSION: distinct completed acquisition of the same intelligence required".into());
     }
-    let prior=admit(&source,b)?;
+    let mut prior=admit(&source,b)?;
     let mut resident=value_bytes(&source,b.limits.memory_bytes,0)?.checked_add(value_bytes(&proof,b.limits.memory_bytes,0)?)
         .ok_or("E_LIMIT: refinement verification workspace")?;
     for value in prior.graphs.values().chain([&prior.program,&prior.parameters,&prior.recipe]){
@@ -35,7 +104,8 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
 
     // No implicit topology migration, parameter truncation or optimizer reset.
     // Rejection preserves the operational revision and its complete journal.
-    if prior.parameters!=checked.parameters||prior.graphs!=checked.graphs||
+    let migration=compatible_windows(&mut prior,checked,&source,request,b)?;
+    if prior.parameters!=checked.parameters||
         !same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"]){
         return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
     }
@@ -51,8 +121,9 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         }
         lineage.insert(name.clone(),old);
     }
-    let base=json!({"schema":"asterion.native-refinement-base/1","requestSha256":format!("{:x}",Sha256::digest(parent.request)),
+    let mut base=json!({"schema":"asterion.native-refinement-base/1","requestSha256":format!("{:x}",Sha256::digest(parent.request)),
         "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress)),"signerSha256":key.to_string(),"parameters":lineage});
+    if !migration.is_null(){base["capacityMigration"]=migration;}
     if !initial{return Ok((Value::Null,base));}
     let work=parent.grant.open(&source,b)?;
     storage::verify(&work,&source,&proof["checkpoint"],b)?;

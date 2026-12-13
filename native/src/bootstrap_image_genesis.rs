@@ -135,6 +135,7 @@ fn heads(
                     .ok_or("E_MODEL: bounded image decode")?;
                 let mut policy = json!({"beam_width":4,"max_tokens":capacity,"max_grammar_states":32768,
                        "plausibility_log_margin":4.0,"max_interpretations":4});
+                if key=="physical-scene"||key=="inverse-hypotheses"{policy["structural_progress"]=json!(true);}
                 policy["revision"] = json!(hash(&serde_json::to_vec(&policy)?));
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                     "token_input":"tokens","logits_output":"logits","context_inputs":{"native":"context_tensor","native_mask":"context_mask"},
