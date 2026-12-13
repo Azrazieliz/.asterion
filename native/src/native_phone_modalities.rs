@@ -4,7 +4,7 @@
 use super::*;
 
 pub(super) struct Scope {
-    pub role:&'static str, pub metric:&'static str, pub check:&'static str,
+    pub whole:bool, pub role:&'static str, pub metric:&'static str, pub check:&'static str,
     pub instrument:&'static str, pub profile:&'static str,
 }
 pub(super) fn scope(profile:&str)->Result<Scope>{
@@ -20,10 +20,21 @@ pub(super) fn scope(profile:&str)->Result<Scope>{
         "E09"=>("E09","proposal-facts","assertion-failure-rate","preserve-facts-and-tree","independent-tree-assertions"),
         _=>return Err("E_TYPE: no local observation instrument for this profile".into())
     };
-    Ok(Scope{profile,role,metric,check,instrument})
+    Ok(Scope{whole:false,profile,role,metric,check,instrument})
+}
+pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
+    if !whole{return scope(profile)}
+    match profile{
+        "E03"=>Ok(Scope{whole,profile:"E03",role:"produce/geometry",metric:"exported-shape-loss",
+            check:"preserve-reopened-surface-and-rig",instrument:"measured-geometry-and-reopened-glb"}),
+        "E06"=>Ok(Scope{whole,profile:"E06",role:"produce/voice",metric:"delivered-vocal-path",
+            check:"aligned-phones-pitch-and-export",instrument:"paired-phrase-and-reopened-wav"}),
+        _=>Err("E_SCOPE: no complete production instrument for this edition".into())
+    }
 }
 impl Scope{
     pub fn conditions(&self,rows:&[Value])->Result<BTreeSet<String>>{
+        if self.whole&&self.profile=="E06"{return Ok(BTreeSet::from(["automatic-speech".into(),"speech".into(),"singing".into()]))}
         if self.profile=="E06"{return Ok(BTreeSet::from(["speech".into(),"singing".into()]))}
         rows.iter().map(|row|Ok(self.condition(row)?.to_owned())).collect()
     }
@@ -35,7 +46,7 @@ impl Scope{
                 _=>return Err("E_TYPE: expected Knowledge family".into())
             }
         }else if self.profile=="E06"{
-            if row["case"]["notes"].as_array().ok_or("E_TYPE: vocal schedule")?.is_empty(){"speech"}else{"singing"}
+            if self.whole&&row["case"]["argument"].as_array().is_some_and(Vec::is_empty){"automatic-speech"}else if row["case"]["notes"].as_array().ok_or("E_TYPE: vocal schedule")?.is_empty(){"speech"}else{"singing"}
         }else{CONDITION})
     }
 }
@@ -43,7 +54,7 @@ pub(super) fn revision()->String{
     hash(&[include_bytes!("native_phone_review.rs").as_slice(),include_bytes!("native_production_probe.rs").as_slice(),
         include_bytes!("native_phone_modalities.rs").as_slice(),include_bytes!("native_phone_output.rs").as_slice(),
         include_bytes!("native_probe_motion.rs").as_slice(),include_bytes!("native_probe_topology.rs").as_slice(),
-        include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
+        include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),include_bytes!("native_phone_edition.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
         include_bytes!("native_competence.rs").as_slice()].concat())
 }
 fn physical(s:&str)->Result<()>{
@@ -173,6 +184,11 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
                     let phones=case["argument"].as_array().filter(|v|v.iter().all(|x|x.as_u64().is_some()))
                         .ok_or("E_SHAPE: voice phones")?;
                     let notes=case["notes"].as_array().filter(|v|v.is_empty()||v.len()==phones.len()).ok_or("E_SHAPE: voice notes")?;
+                    if s.whole{
+                        let expected=row["target"].as_array().filter(|v|!v.is_empty()&&v.iter().all(|n|n.as_u64().is_some_and(|x|x>0))).ok_or("E_TYPE: independent transcript")?;
+                        if !phones.is_empty()&&phones!=expected{return Err("E_TYPE: explicit corrections differ from transcript".into())}
+                        if wave.get("pcm").is_none(){return Err("E_INCOMPLETE: complete PCM reference required".into())}
+                    }
                     for note in notes{
                         if !(1.0..=4000.0).contains(&numeric(&note["frequency_hz"])?)||
                             !note["samples"].as_u64().is_some_and(|n|n>0){
@@ -183,7 +199,8 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
             }
         }
     }else if s.profile=="E03"{
-        let a=coords(&row["target"],3)?;
+        let a=coords(&row["target"],if s.whole{7}else{3})?;
+        if a[..3].iter().all(|n|*n==0.)||s.whole&&(a[6]<=0.||a[3..6].iter().any(|n|*n>1.)){return Err("E_RANGE: normalized mesh moments".into())}
         if a.iter().any(|v|*v<0.)||a.iter().all(|v|*v==0.){return Err("E_SHAPE: mesh dimensions".into())}
     }else if s.profile=="E04"{
         coords(&row["target"],2)?;
@@ -236,7 +253,11 @@ pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b
 pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
     let x=|k:&str|->Result<f64>{e[k].as_f64().filter(|n|n.is_finite()&&*n>=0.).ok_or_else(||"E_NUMERIC: missing or invalid observation".into())};
     let bounded=|v:f64|v/(1.+v);
+    if s.whole&&x("verifiedExport")?!=1.{return Err("E_INCOMPLETE: verified export required".into())}
     let loss=match s.profile{
+        "E03" if s.whole=>(x("width")?+x("height")?+x("depth")?+x("exportCentroid")?+bounded(x("exportArea")?))/5.,
+        "E06" if s.whole=>(bounded(x("pitchContour")?)+bounded(x("articulationEnvelope")?)+bounded(x("periodicity")?)+
+            bounded(x("energyContour")?)+bounded(x("vocalBandPath")?)+bounded(x("phoneSequenceErrors")?))/6.,
         "E01"=>(x("rgbError")?+x("edgeError")?)*0.5,
         "E02"=>(x("luminanceError")?+x("chromaError")?)*0.5,
         "E03"=>(x("width")?+x("height")?+x("depth")?)/3.,
@@ -260,6 +281,10 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
     let guard=|keys:&[&str]|->Result<bool>{
         for key in keys{if read(right,key)?>read(left,key)?{return Ok(false)}}Ok(true)
     };
+    if s.whole{
+        if s.profile=="E03"&&(!clean(&["collapsedUV"])?||!guard(&["areaDistortion","exportCentroid","exportArea"])?){return Ok(false)}
+        if s.profile=="E06"&&(!clean(&["phoneSequenceErrors"])?||!guard(&["clippedFraction"])?){return Ok(false)}
+    }
     if matches!(s.profile,"E05"|"E06")&&(left.get("levelError").is_some()||right.get("levelError").is_some()){
         if !guard(&["levelError","sectionDynamics","sectionRecurrence","worstSection"])?{return Ok(false)}
         if s.profile=="E06"&&(!clean(&["unresolvedNotes"])?||!guard(&["noteCents"])?){return Ok(false)}

@@ -36,6 +36,35 @@ fn open(q:&Value,side:&str,b:&mut Budget<'_>)->Result<crate::native_session::Nat
     options["budget"]=q["budget"].clone();
     crate::native_session::NativeSession::open_metered(Path::new(operative::field(target,&format!("{side}File"))?),&options,b)
 }
+fn edition_vector(q:&Value,side:&str,b:&mut Budget<'_>)->Result<BTreeMap<String,String>>{
+    if q.get("edition").is_none(){return Ok(BTreeMap::new())}
+    let binding=&q["edition"][side];
+    let pins:BTreeMap<String,String>=serde_json::from_value(binding["dependencies"].clone())?;
+    let resolver=pins.get("E07").ok_or("E_INCOMPLETE: embedded E07 checkpoint")?;
+    let session=open(q,side,b)?;
+    session.phone_edition(operative::field(q,"profile")?,resolver,b)?;
+    let rules=binding["operators"].as_array().ok_or("E_INCOMPLETE: exact approved Knowledge")?;
+    let mut keys=BTreeSet::new();
+    for rule in rules{
+        b.charge(2048,0)?;
+        let name=format!("{}:{}",operative::field(rule,"profile")?,operative::field(rule,"namespace")?);
+        let role=if pins.contains_key(&name){name}else{format!("parent:{name}")};
+        if !keys.insert(role.clone())||pins.get(&role).map(String::as_str)!=Some(operative::field(rule,"sha256")?){
+            return Err("E_STALE: Knowledge projection and transitive pins differ".into())
+        }
+        decode_hex::<32>(operative::field(rule,"revision")?)?;
+    }
+    if pins.keys().any(|k|k!="E07"&&!keys.contains(k)&&!(q["profile"]=="E06"&&k.starts_with("parent:"))){
+        return Err("E_INCOMPLETE: missing projected operator".into())
+    }
+    Ok(pins)
+}
+fn width(q:&Value)->usize{
+    if q["edition"]["baseline"]["dependencies"]!=q["edition"]["candidate"]["dependencies"]{4}else{2}
+}
+fn dependencies(index:usize,stride:usize)->&'static str{
+    if index%stride==0||stride==4&&index%stride==2{"baseline"}else{"candidate"}
+}
 fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Option<String>,b:&mut Budget<'_>)->Result<()>{
     let (namespace,candidate,baseline)=target(q,a,b)?;
     let owner=NamespaceId::from_str(&namespace)?;
@@ -46,7 +75,12 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     }
     let before=role_signature(q,"baseline",b)?;
     let after=role_signature(q,"candidate",b)?;
-    let sensor=modalities::scope(operative::field(q,"profile")?)?;
+    let sensor=modalities::instrument(operative::field(q,"profile")?,q.get("edition").is_some())?;
+    let dependencies_before=edition_vector(q,"baseline",b)?;
+    let dependencies_after=edition_vector(q,"candidate",b)?;
+    if dependencies_before.get("E07")!=dependencies_after.get("E07"){
+        return Err("E_SCOPE: changed embedded interpreter requires actual cross-lowered packages".into())
+    }
     let evaluator=modalities::revision();
     let truth=operative::digest("phone-independent-originals",&q["cases"])?;
     let policy=ReleasePolicy{id:format!("phone/{namespace}/{}/1",sensor.role),evaluator_revision:evaluator.clone(),truth_revision:truth,
@@ -118,14 +152,14 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     let partition_digest=operative::digest("evidence-partition",&serde_json::to_value(&partition)?)?;
     let limits:Limits=serde_json::from_value(q["budget"].clone())?;
     let scope=one(sensor.role);
-    let contract=Contract{schema:"asterion.competence-contract/1".into(),profile:sensor.profile.into(),activation:"scoped_components".into(),
+    let contract=Contract{schema:"asterion.competence-contract/1".into(),profile:sensor.profile.into(),activation:if sensor.whole{"whole_revision".into()}else{"scoped_components".into()},
         baseline:baseline.clone(),candidate:candidate.clone(),baseline_sha256:operative::field(&q["target"],"baselineSha256")?.into(),
         candidate_sha256:operative::field(&q["target"],"candidateSha256")?.into(),baseline_architecture:before,candidate_architecture:after,
         components:BTreeMap::from([(sensor.role.into(),crate::native_competence::Component{before:Some(baseline.clone()),after:Some(candidate.clone()),
-            uses:BTreeSet::new(),independently_routable:true,parameters:BTreeSet::new()})]),
+            uses:BTreeSet::new(),independently_routable:!sensor.whole,parameters:BTreeSet::new()})]),
         capabilities:BTreeMap::from([(sensor.role.into(),crate::native_competence::Capability{components:one(sensor.role),conditions:sensor.conditions(rows)?,
             metrics:one(sensor.metric),exact_checks:one(sensor.check),requirement:"improve".into(),critical:true})]),
-        dependencies_before:BTreeMap::new(),dependencies_after:BTreeMap::new(),
+        dependencies_before,dependencies_after,
         resource_ceilings:BTreeMap::from([("work".into(),limits.work),("readBytes".into(),limits.read_bytes),
             ("outputBytes".into(),limits.output_bytes),("branches".into(),limits.branches)]),
         predecessor_profile:q["predecessor"].as_str().map(String::from)};
@@ -155,7 +189,10 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
 fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<()>{
     let name=format!("arm-{id}-{index}.json");
     let started=format!("intent-{id}-{index}.json");
-    let intent=json!({"allocation":id,"index":index,"side":side,"revision":q["target"][side]});
+    let mut intent=json!({"allocation":id,"index":index,"side":side,"revision":q["target"][side]});
+    if q.get("edition").is_some(){
+        intent["dependencies"]=q["edition"][dependencies(index,width(q))]["dependencies"].clone();
+    }
     let interrupted=a.root.join(&started).try_exists()?;
     if !interrupted{
         let mark=a.envelope("phone-arm-intent",&intent)?;
@@ -179,7 +216,14 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
                 let probe=modalities::probe(q,row,a,side,false,b)?;
                 return session.phone_observe(&probe,None,b,flag)
             }
-            let probe=modalities::probe(q,row,a,side,false,b)?;
+            let mut probe=modalities::probe(q,row,a,side,false,b)?;
+            if q.get("edition").is_some(){
+                let rules=&q["edition"][dependencies(index,width(q))]["operators"];
+                if rules.as_array().is_some_and(|items|!items.is_empty()){probe["visualKnowledge"]=rules.clone();}
+                probe["editionTarget"]=row["target"].clone();
+                probe["producerNamespace"]=q["target"]["namespace"].clone();
+                probe["producerSha256"]=q["target"][format!("{side}Sha256")].clone();
+            }
             let held=crate::native_program::value_bytes(&probe,b.limits.memory_bytes,0)?;
             let cap=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: sealed observation input")?;
             b.with_memory_cap(cap,|b|{
@@ -204,7 +248,7 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
     a.new_file(&name,&envelope,b)
 }
 fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index:usize,side:&str,b:&mut Budget<'_>)->Result<(Trial,Value)>{
-    let sensor=modalities::scope(&contract.profile)?;
+    let sensor=modalities::instrument(&contract.profile,contract.activation=="whole_revision")?;
     let path=a.root.join(format!("arm-{}-{index}.json",allocation.id));
     let envelope=operative::transactions::read_json_bounded(&path,65536,b)?;
     b.charge(6_400_000,0)?;
@@ -212,6 +256,11 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
     let expected=if side=="baseline"{&contract.baseline}else{&contract.candidate};
     if record["allocation"]!=allocation.id||record["index"]!=index||record["side"]!=side||record["revision"]!=expected.as_str(){
         return Err("E_INTEGRITY: mismatched signed observation".into())
+    }
+    if sensor.whole{
+        let stride=if contract.dependency_changed(){4}else{2};
+        let pins=if dependencies(index,stride)=="baseline"{&contract.dependencies_before}else{&contract.dependencies_after};
+        if record["dependencies"]!=serde_json::to_value(pins)?{return Err("E_STALE: crossed arm closure".into())}
     }
     let (source,input)=modalities::evidence(&sensor,row)?;
     let group=allocation.evidence_groups.get(&source).ok_or("E_EVIDENCE: original not allocated")?;
@@ -232,23 +281,46 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
 }
 fn signed_batch(q:&Value,a:&Authority,allocation:&Allocation,rows:&[Value],b:&mut Budget<'_>)->Result<Next>{
     let contract=allocation.competence.as_ref().ok_or("E_INTEGRITY: missing contract")?;
-    let sensor=modalities::scope(&contract.profile)?;
-    let mut old=Cell{producer:contract.baseline.clone(),producer_sha256:contract.baseline_sha256.clone(),dependencies:BTreeMap::new(),trials:BTreeMap::new()};
-    let mut new=Cell{producer:contract.candidate.clone(),producer_sha256:contract.candidate_sha256.clone(),dependencies:BTreeMap::new(),trials:BTreeMap::new()};
+    let sensor=modalities::instrument(&contract.profile,contract.activation=="whole_revision")?;
+    let stride=if contract.dependency_changed(){4}else{2};
+    let names=if stride==4{vec!["previous/previous","previous/candidate","candidate/previous","candidate/candidate"]}
+        else{vec!["previous/previous","candidate/candidate"]};
+    let mut cells=BTreeMap::new();
+    for &name in &names{
+        let after=name.starts_with("candidate/");
+        cells.insert(name.to_string(),Cell{
+            producer:if after{contract.candidate.clone()}else{contract.baseline.clone()},
+            producer_sha256:if after{contract.candidate_sha256.clone()}else{contract.baseline_sha256.clone()},
+            dependencies:if name.ends_with("/candidate"){contract.dependencies_after.clone()}else{contract.dependencies_before.clone()},
+            trials:BTreeMap::new()});
+    }
     let mut pairs=Vec::new();let mut exact=true;
     for (i,row) in rows.iter().enumerate(){
-        let (left,prior)=trial(a,allocation,contract,row,2*i,"baseline",b)?;
-        let (mut right,next)=trial(a,allocation,contract,row,2*i+1,"candidate",b)?;
-        let protected=left.completed&&right.completed&&modalities::preserve(&sensor,&prior,&next)?;
-        right.exact_results.insert(sensor.check.into(),protected);exact&=protected;
+        let mut arms=Vec::new();
+        for (k,name) in names.iter().enumerate(){
+            arms.push(trial(a,allocation,contract,row,stride*i+k,if name.starts_with("candidate/"){"candidate"}else{"baseline"},b)?);
+        }
+        let (left,prior)=&arms[0];let (right,next)=&arms[stride-1];
+        let mut protected=left.completed&&right.completed&&modalities::preserve(&sensor,prior,next)?;
+        // A missing cross arm or a joint loss worse than either isolated
+        // change vetoes promotion. Interaction contrasts are diagnostic.
+        if stride==4{
+            for (cross,errors) in &arms[1..3]{
+                protected=protected&&cross.completed&&modalities::preserve(&sensor,errors,next)?&&
+                    right.losses[sensor.metric]<=cross.losses[sensor.metric];
+            }
+        }
+        exact&=protected;
         if left.completed&&right.completed{
             pairs.push(PairedObservation{metric:sensor.metric.into(),stratum:left.stratum.clone(),independent_group:left.independent_group.clone(),
                 baseline_loss:left.losses[sensor.metric],candidate_loss:right.losses[sensor.metric]});
         }
-        old.trials.insert(i.to_string(),left);new.trials.insert(i.to_string(),right);
+        arms[stride-1].0.exact_results.insert(sensor.check.into(),protected);
+        for (name,(value,_)) in names.iter().zip(arms){
+            cells.get_mut(*name).ok_or("E_INTEGRITY: missing cell")?.trials.insert(i.to_string(),value);
+        }
     }
-    let observed=Observation{allocation:allocation.id.clone(),contract_digest:contract.digest()?,
-        cells:BTreeMap::from([("previous/previous".into(),old),("candidate/candidate".into(),new)])};
+    let observed=Observation{allocation:allocation.id.clone(),contract_digest:contract.digest()?,cells};
     let value=serde_json::to_value(observed)?;
     let proof=a.envelope("competence-observation",&value)?;
     a.new_file(&format!("observed-{}.json",allocation.id),&proof,b)?;
@@ -296,14 +368,19 @@ fn writing_compatibility(allocation:&Allocation,q:&Value,b:&mut Budget<'_>)->Res
     Ok(true)
 }
 pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<String>,b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<Next>{
-    let sensor=modalities::scope(operative::field(q,"profile")?)?;
+    let sensor=modalities::instrument(operative::field(q,"profile")?,q.get("edition").is_some())?;
     if q["independentCustody"]!=true||InitialComparison::target(&q["target"])?.is_some(){
         return Err("E_PERMISSION: separately controlled sealed references required".into())
     }
     let rows=q["cases"].as_array().ok_or("E_TYPE: independent cases")?;
-    let total=rows.len().checked_mul(2).ok_or("E_LIMIT: review arms")?;
+    let stride=width(q);
+    let total=rows.len().checked_mul(stride).ok_or("E_LIMIT: review arms")?;
     let mut identity=json!({"target":q["target"],"issuer":a.namespace,
         "producerTrust":q["producerTrust"],"budget":q["budget"],"cases":rows,"excluded":q["excluded"],"predecessor":q["predecessor"],"profile":q["profile"]});
+    if let Some(edition)=q.get("edition"){
+        identity["edition"]=edition.clone();
+        if q.get("historicalReplay").is_some(){return Err("E_SCOPE: whole production uses its approved workload monitor".into())}
+    }
     if let Some(generation)=q.get("generation"){
         decode_hex::<32>(generation.as_str().ok_or("E_TYPE: review generation")?)?;
         identity["generation"]=generation.clone();
@@ -351,7 +428,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         };
         return Ok(progress(&id,phase,done,total))
     }
-    if rows.len()<3||(rows.len()as u64).saturating_mul(131072)>b.limits.memory_bytes/2{
+    if rows.len()<3||(total as u64).saturating_mul(65536)>b.limits.memory_bytes/2{
         return Err("E_RESOURCE_EXHAUSTED: observation replay workspace".into())
     }
     if let Some(check)=q.get("historicalReplay"){
@@ -365,6 +442,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="3a1add33fd3e4e860a938c7ca350a1133bf0ca6f4992635b69bc738aae2ab74a"&&
             allocation.policy.evaluator_revision!="5e57a44de53c1f0364762411c6393e0b7cbc9c12f22b75ce0070ea3e29a919d2"&&
             !(allocation.policy.evaluator_revision==LEGACY&&q.get("generation").is_none())&&!writing_compatibility(allocation,q,b)?){
         return Err("E_STALE: sealed evidence or native evaluator revision changed".into())
@@ -413,7 +491,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         b.charge(100,0)?;
         if a.root.join(format!("arm-{id}-{i}.json")).try_exists()?{continue}
         if allocation.state!="exposed"{return Err("E_INTEGRITY: consumed observation disappeared".into())}
-        arm(q,a,&id,i,&rows[i/2],if i%2==0{"baseline"}else{"candidate"},b,flag)?;
+        arm(q,a,&id,i,&rows[i/stride],if i%stride<stride/2{"baseline"}else{"candidate"},b,flag)?;
         return Ok(progress(&id,"observing",i+1,total))
     }
     signed_batch(q,a,allocation,rows,b)

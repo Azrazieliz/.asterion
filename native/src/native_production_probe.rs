@@ -2,6 +2,7 @@
 //! never enters the producer. No file write, identity decision or authority
 //! to promote an edition is available here.
 use super::*;
+#[path="native_phone_edition.rs"]mod edition;
 #[path="native_phone_pcm.rs"]mod phone_pcm;
 #[path="native_phone_output.rs"]mod phone_output;
 #[path="native_probe_motion.rs"]mod motion_evidence;
@@ -458,6 +459,7 @@ impl NativeSession{
         self.production_observation(q,pcm,b,cancel)
     }
     pub(super) fn production_probe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q.get("editionTarget").is_some(){return Err("E_SCOPE: edition observations are private".into())}
         self.production_observation(q,None,b,cancel)
     }
     fn production_observation(&self,q:&Value,pcm:Option<std::fs::File>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -495,14 +497,14 @@ impl NativeSession{
             (replay&&preview)||seed.iter().any(|v|v.as_u64()!=Some(0))){
             return Err("E_SCOPE: isolated operation accepts only a fixed seed and no target".into())
         }
-        // Only a local development comparison may supply projected Knowledge.
-        // Sealed observations, history and scoped operations have no such input.
+        // Only a development comparison or the private frozen matrix
+        // supplies Knowledge. Scoped operations and history are isolated.
         // The app reopens the signed rule closure. This endpoint neither issues
         // a qualification nor treats the projected records as evidence.
         let knowledge=q.get("visualKnowledge");
         if let Some(rules)=knowledge{
-            if replay||preview||!matches!(profile,3..=6)||q.get("profile").is_some()||
-                q["method"]!="nativeProductionProbe"||q["producerNamespace"]!=self.source.namespace()||
+            if replay||preview||!matches!(profile,3..=6)||
+                (q.get("editionTarget").is_none()&&(q.get("profile").is_some()||q["method"]!="nativeProductionProbe"))||q["producerNamespace"]!=self.source.namespace()||
                 !self.source.reader.preserved_sha256().is_some_and(|sha|q["producerSha256"]==sha.to_string()){
                 return Err("E_PERMISSION: projected rules require the exact development producer".into())
             }
@@ -522,7 +524,7 @@ impl NativeSession{
             b.output(&answer)?;Ok(answer)
         };
         let mut details=Value::Null;
-        let (output,errors,scope)=if profile==7{
+        let (output,mut errors,scope)=if profile==7{
             let r=self.entailment_output(case,&q["seed"],b,cancel.clone())?;
             let errors=entailment(&r["outputs"]["logits"],target)?;
             (r,errors,"three-way semantic consistency only")
@@ -575,6 +577,9 @@ impl NativeSession{
             };
             (r,errors,scope)
         };
+        if let Some(reference)=q.get("editionTarget"){
+            edition::observe(profile,&output,case,reference,&mut errors,b,&cancel)?;
+        }
         let digest=operative::digest_metered("production-probe", &output,&mut |n|b.charge(n,0))?;
         let mut r=json!({"revision":self.source.revision(),"outputDigest":digest,"errors":errors,"scope":scope,
             "details":details,"qualityAccepted":false,"canonicalWrite":false});
