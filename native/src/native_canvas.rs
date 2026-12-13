@@ -13,11 +13,11 @@ fn extent(v:&Value)->Result<[usize;3]>{
 fn sample(x:&Value)->Result<f64>{
     x.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: canvas value".into())
 }
-fn bytes(raw:&str,n:usize)->Result<Vec<u8>>{
+pub(super) fn bytes(raw:&str,n:usize)->Result<Vec<u8>>{
     if !raw.is_ascii()||raw.len()!=n*2{return Err("E_SHAPE: canvas input extent".into())}
     raw.as_bytes().chunks_exact(2).map(|v|Ok(u8::from_str_radix(std::str::from_utf8(v)?,16)?)).collect()
 }
-fn gaussian(seed:&Sha256,c:usize,x:usize,y:usize)->f64{
+pub(super) fn gaussian(seed:&Sha256,c:usize,x:usize,y:usize)->f64{
     let mut hash=seed.clone();
     for v in [c,x,y]{hash.update((v as u64).to_le_bytes())}
     let h=hash.finalize();
