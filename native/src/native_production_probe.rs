@@ -109,7 +109,22 @@ fn acoustic(p:&Value,target:&Value,voice:bool,rate:usize,extended:bool,b:&mut Bu
     };
     if reference_rate!=rate{return Err("E_INCOMPATIBLE: independently captured reference and production use different clocks".into())}
     let (s,out)=tensor(&p["audio"],3,observation_capacity(b,160)?)?;
-    let (r,truth)=tensor(target,3,observation_capacity(b,160)?)?;
+    let (r,truth)=if let Some(raw)=target.get("pcm16le"){
+        let code=raw.as_str().ok_or("E_TYPE: packed PCM reference")?.as_bytes();
+        let frames=code.len()/8;
+        if target.get("values").is_some()||code.len()%8!=0||frames<128||frames>observation_capacity(b,320)?||
+            target["shape"]!=json!([1,2,frames]){
+            return Err("E_SHAPE: bounded complete stereo reference".into())
+        }
+        let nibble=|x:u8|match x{b'0'..=b'9'=>Ok(x-b'0'),b'a'..=b'f'=>Ok(x-b'a'+10),_=>Err("E_ENCODING: PCM hexadecimal digit")};
+        let mut values=vec![0.;2*frames];
+        for (i,pair)in code.chunks_exact(4).enumerate(){
+            if i%1024==0{b.charge(((2*frames-i).min(1024)*16)as u64,0)?;}
+            let value=i16::from_le_bytes([(nibble(pair[0])?<<4)|nibble(pair[1])?,(nibble(pair[2])?<<4)|nibble(pair[3])?]);
+            values[(i%2)*frames+i/2]=f64::from(value)/32768.;
+        }
+        (vec![1,2,frames],values)
+    }else{tensor(target,3,observation_capacity(b,160)?)?};
     let n=if voice{p["timeline"]["end"].as_u64().ok_or("E_SHAPE: vocal crop")? as usize}else{s[2]};
     if n<128||n>s[2]||r[2]<128||s[1]!=r[1]{return Err("E_SHAPE: audio duration or channel layout".into())}
     acoustic_features(&s,&out,&r,&truth,n,voice,rate,extended,b)
