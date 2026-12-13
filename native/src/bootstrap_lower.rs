@@ -955,8 +955,8 @@ pub(super) fn compile(
         by_component.insert(nonempty(stage, "corpus")?, entries[key].clone());
     }
     let mut decode = request_graph(&emitter, arch, tokenizer, tokens)?;
-    let mut document=decode.clone();
-    document["observedAssociations"]=json!(true);
+    let mut document_program=decode.clone();
+    document_program["observedAssociations"]=json!(true);
     // The acquired parser has its own semantic_parser.* weights and reads
     // the actual completed literal. Keep that real graph; neither a copy
     // of the author's desired meanings nor the writing decoder is an
@@ -976,7 +976,7 @@ pub(super) fn compile(
     let mut parser_policy=decode["policy"].clone();parser_policy["max_tokens"]=json!(parser_tokens);
     parser_policy.as_object_mut().ok_or("E_MODEL: semantic parser policy")?.remove("revision");
     parser_policy["revision"]=json!(hash(&serde_json::to_vec(&parser_policy)?));
-    document["semanticProduction"]=json!({"schema":"asterion.writing-semantic-production/1",
+    document_program["semanticProduction"]=json!({"schema":"asterion.writing-semantic-production/1",
         "acquiredComponent":"duplex-semantic-parser","acquiredEntry":parser_stage["entry"],
         "sourceTokenCapacity":source_tokens,"sameOwnerIndependentAcceptance":false,
         "parser":{"version":1,"origin":"asterion-developed","policy":parser_policy,"tokenizer":decode["tokenizer"],
@@ -987,7 +987,7 @@ pub(super) fn compile(
     document_contract["inputs"]["visualKnowledge"]=finish::contract("e07","produce/document",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone();
     let document_id = emitter.mechanism(
         "produce/document",
-        document,
+        document_program,
         "sequence.decode",
         document_contract,
         true,

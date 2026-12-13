@@ -39,8 +39,9 @@ pub(super) fn inspect(session:&NativeSession,work:&Work,configuration:&Value,q:&
         return Err("E_EVIDENCE: D18 prior signed state does not authenticate the accepted exact repaired release".into());
     }
     drop(former);
-    let(plan,plan_digest)=session.cycle_plan(configuration,b)?;
-    if plan_digest!=state["planDigest"]||plan!=state["plan"]{
+    let(plan,plan_digest,diagnostic_action)=session.cycle_plan(configuration,b)?;
+    if plan_digest!=state["planDigest"]||plan!=state["plan"]||
+        &state["diagnosticAction"]!=diagnostic_action.as_ref().unwrap_or(&Value::Null){
         return Err("E_STALE: D18 actual independent policy differs from the original release".into());
     }
     let _plan=session.reserve_external(crate::native_program::value_bytes(&plan,b.limits.memory_bytes,0)?)?;

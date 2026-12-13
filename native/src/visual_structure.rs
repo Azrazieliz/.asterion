@@ -356,4 +356,5 @@ pub(crate) fn reconcile(next:&mut Structure,prior:&Value,report:&mut Value)->Res
     report["carried"]=json!(retained);
     report["disabled"]=json!(disabled);
     report["added"]=json!(added);
+    Ok(())
 }

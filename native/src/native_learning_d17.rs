@@ -286,8 +286,9 @@ pub(super) fn reuse(session:&NativeSession,work:&Work,configuration:&Value,q:&Va
     }
     let bytes=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
     let _memory=session.reserve_external(bytes)?;
-    let (plan,digest)=session.cycle_plan(configuration,b)?;
-    if state["planDigest"]!=digest||state["plan"]!=plan||scope(&plan).is_none(){
+    let (plan,digest,diagnostic_action)=session.cycle_plan(configuration,b)?;
+    if state["planDigest"]!=digest||state["plan"]!=plan||scope(&plan).is_none()||
+        &state["diagnosticAction"]!=diagnostic_action.as_ref().unwrap_or(&Value::Null){
         return Err("E_EVALUATION: current independently owned D17 plan differs from the signed release".into());
     }
     let _plan=session.reserve_external(crate::native_program::value_bytes(&plan,b.limits.memory_bytes,0)?)?;

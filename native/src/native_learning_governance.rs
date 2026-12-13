@@ -35,8 +35,9 @@ pub(super) fn replay(session:&NativeSession,config:&Value,q:&Value,b:&mut Budget
     let mut result=b.with_memory_cap(available,|b|{
         let baseline=operative::field(&state,"baseline")?;
         active(session,baseline,b)?;
-        let (plan,plan_pin)=session.cycle_plan(config,b)?;
-        if plan!=state["plan"]||plan_pin!=state["planDigest"]{return Err("E_STALE: G12 independent plan changed".into());}
+        let (plan,plan_pin,diagnostic_action)=session.cycle_plan(config,b)?;
+        if plan!=state["plan"]||plan_pin!=state["planDigest"]||
+            &state["diagnosticAction"]!=diagnostic_action.as_ref().unwrap_or(&Value::Null){return Err("E_STALE: G12 independent plan changed".into());}
         let policy:operative::evolution::ReleasePolicy=serde_json::from_value(plan["releasePolicy"].clone())?;
         let rule=policy.metrics.iter().find(|r|r.id==metric&&r.strata.contains(stratum))
             .ok_or("E_EVIDENCE: G12 independent targeted metric or protected stratum absent")?;
