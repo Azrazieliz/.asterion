@@ -59,7 +59,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         evidence:BTreeMap::new(),evaluator_revision:evaluator,policy_revision:policy_digest.clone()};
     let excluded:BTreeSet<String>=serde_json::from_value(q["excluded"].clone())?;
     if excluded.is_empty(){return Err("E_EVIDENCE: complete construction history required".into())}
-    let mut groups=BTreeMap::new();let mut keys=BTreeSet::new();
+    let mut subjects=BTreeMap::new();let mut groups=BTreeMap::new();let mut keys=BTreeSet::new();
     let mut labels=BTreeSet::new();let mut distinct=BTreeSet::new();
     for row in rows{
         b.charge(2048,0)?;
@@ -74,6 +74,15 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
             let value=normalized(original);
             if value.is_empty()||original.len()>254||excluded.contains(&hash(value.as_bytes()))||excluded.contains(&hash(original.as_bytes())){
                 return Err("E_EVIDENCE: repeated development text or invalid independent case".into())
+            }
+            // Rephrasing another field cannot turn a previously exposed
+            // premise or statement into a fresh qualification family.
+            if field!="argument"{
+                let token=format!("text:{}",hash(value.as_bytes()));
+                if subjects.insert(token.clone(),group.clone()).is_some_and(|prior|prior!=group){
+                    return Err("E_EVIDENCE: related material must stay in the same family".into())
+                }
+                keys.insert(token);
             }
             fields.push(value);
         }
@@ -90,7 +99,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
             rights:json!({"evaluate":true,"learn":false}),instrument:json!("human-labelled-relation"),
             coordinate_or_time:Value::Null,uncertainty:json!("evaluator-declared"),scope:ROLE.into()});
     }
-    if labels.len()!=3{return Err("E_INCOMPLETE: all three relation labels required".into())}
+    if groups.values().collect::<BTreeSet<_>>().len()<12||labels.len()!=3{return Err("E_INCOMPLETE: all three relation labels required".into())}
     partition.validate_bounded(b)?;
     let partition_digest=operative::digest("evidence-partition",&serde_json::to_value(&partition)?)?;
     let limits:Limits=serde_json::from_value(q["budget"].clone())?;
@@ -238,7 +247,12 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     if (rows.len()as u64)*131072>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: observation replay workspace".into())}
     let total=rows.len()*2;
     let id=operative::digest("phone-qualification/1",&json!({"target":q["target"],"issuer":a.namespace,
-        "budget":q["budget"],"cases":rows,"excluded":q["excluded"],"predecessor":q["predecessor"],"profile":q["profile"]}))?;
+        "producerTrust":q["producerTrust"],"budget":q["budget"],"cases":rows,"excluded":q["excluded"],"predecessor":q["predecessor"],"profile":q["profile"]}))?;
+    if let Some(check)=q.get("historicalReplay"){
+        if check["allocation"]!=id||!state.allocations.contains_key(&id){
+            return Err("E_STALE: no such retired allocation".into())
+        }
+    }
     let Some(allocation)=state.allocations.get_mut(&id)else{
         freeze(q,&id,rows,a,state,parent,b)?;
         return Ok(progress(&id,"reserved",0,total))
@@ -247,6 +261,27 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         allocation.policy.evaluator_revision!=hash(&[include_bytes!("native_phone_review.rs").as_slice(),include_bytes!("native_production_probe.rs").as_slice(),
             include_bytes!("operative/evolution.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat()){
         return Err("E_STALE: sealed evidence or native evaluator revision changed".into())
+    }
+    if let Some(check)=q.get("historicalReplay"){
+        // No release verdict or novel observation may come out of this path.
+        let certificate=allocation.competence_profile.as_deref().ok_or("E_PENDING: qualified profile required")?;
+        if allocation.state!="reviewed"||check["certificate"]!=certificate{
+            return Err("E_PERMISSION: exact qualified historical profile required".into())
+        }
+        let index=usize::try_from(check["index"].as_u64().ok_or("E_TYPE: historical case index")?)?;
+        let row=rows.get(index).ok_or("E_SCOPE: historical case")?;
+        let contract=allocation.competence.as_ref().ok_or("E_INTEGRITY: retained contract")?;
+        let (old,_)=trial(a,allocation,contract,row,index*2+1,"candidate",b)?;
+        let expected=old.output_digests.get(ROLE).ok_or("E_INCOMPLETE: historical output")?;
+        let session=open(q,"candidate",b)?;
+        let observed=session.routed_entailment(&json!({"expected":contract.candidate,"case":row["case"]}),b,flag)?;
+        let digest=operative::field(&observed,"outputDigest")?;
+        let body=json!({"schema":"asterion.retired-replay/1","allocation":id,"certificate":certificate,
+            "candidateSha256":contract.candidate_sha256,"index":index,"historical":true,
+            "expected":expected,"actual":digest,"matched":digest==expected.as_str(),"resources":b.receipt()});
+        let (receipt,_)=a.record("retired-entailment-replay",&body,b)?;
+        return Ok(Next::Progress(json!({"schema":"asterion.retired-replay/1","allocation":id,
+            "index":index,"receipt":receipt,"matched":digest==expected.as_str(),"published":false})))
     }
     if allocation.state=="reviewed"{return Ok(Next::Progress(delivery(a,allocation,b)?))}
     if allocation.state=="allocated"{

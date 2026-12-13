@@ -382,7 +382,7 @@ impl NativeSession{
         self.check_output_retention(&r["dependencies"],"local",&cancel)?;
         Ok(r["result"].take())
     }
-    pub(super) fn routed_entailment(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+    pub(crate) fn routed_entailment(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||!matches!(m.profile,Some(Profile::Executable(7))){
