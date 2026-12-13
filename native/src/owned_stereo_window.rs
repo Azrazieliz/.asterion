@@ -73,6 +73,77 @@ pub(crate) fn rectified(q:&Value,left:RgbaImage,right:RgbaImage,b:&mut Budget,c:
             faces.push(candidate.face);
         }
     }}
+    if let Some(camera)=q.get("fraction"){
+        let fraction=real(camera)?;
+        if fraction<=0.||fraction>=1.{return Err("E_RANGE: novel camera must be inside baseline".into())}
+        let projected=project(a,z,&observed,&faces,f*baseline,fraction,y-v,y-v+(rows-1)*step,b,c)?;
+        return Ok(json!({"projection":projected,"triangles":faces.len(),"depthHypotheses":p.width,
+            "independentAcceptance":false,"hiddenGeometryConstructed":false}))
+    }
     Ok(json!({"points":points,"faces":faces,"depthHypotheses":p.width,
         "independentAcceptance":false,"hiddenGeometryConstructed":false}))
+}
+
+// A translated, rectified pinhole preserves scanlines. Inverse depth is
+// affine on a projected plane. Recover the actual two source coordinates
+// from that depth, without interpolating texture through visibility gaps.
+fn project(a:View<'_>,z:View<'_>,samples:&[Option<Sample>],faces:&[[usize;3]],fb:f64,
+           fraction:f64,first:usize,last:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use std::fmt::Write;
+    let width=a.image.width() as usize;
+    let n=width*(last-first+1);
+    b.reserve(n as u64*40)?;
+    b.charge(n as u64*80,c)?;
+    let mut buffer=vec![0u64;n];
+    let linear=|x:u8|{
+        let v=f64::from(x)/255.;
+        if v<=0.04045{v/12.92}else{libm::pow((v+0.055)/1.055,2.4)}
+    };
+    let display=|x:f64|{
+        let f=if x<=0.0031308{12.92*x}else{1.055*libm::pow(x,1./2.4)-0.055};
+        (f*255.).round().clamp(0.,255.)as u64
+    };
+    let pixel=|v:View<'_>,x:f64,y:usize|->Option<[f64;3]>{
+        if x<0.||x>=width as f64-1.{return None}
+        let i=x as u32;let t=x-f64::from(i);
+        let l=v.image.get_pixel(i,y as u32).0;let r=v.image.get_pixel(i+1,y as u32).0;
+        if l[3]!=255||r[3]!=255{return None}
+        Some(std::array::from_fn(|k|(1.-t)*linear(l[k])+t*linear(r[k])))
+    };
+    for &face in faces{
+        let [Some(p),Some(q),Some(r)]=face.map(|i|samples[i])else{return Err("E_INTEGRITY: unsupported surface vertex".into())};
+        let [p,q,r]=[p,q,r].map(|s|{
+            let d=fb/s.metric_depth;
+            [f64::from(s.left_pixel[0])-fraction*d,f64::from(s.left_pixel[1]),d]
+        });
+        let (u,v)=(q[0]-p[0],q[1]-p[1]);let (m,k)=(r[0]-p[0],r[1]-p[1]);
+        let area=u*k-v*m;
+        // Front-facing in the left camera and the requested camera.
+        if area>= -1e-8{continue}
+        let lo=p[0].min(q[0]).min(r[0]).ceil().max(0.)as usize;
+        let hi=(p[0].max(q[0]).max(r[0]).floor()as usize).min(width-1);
+        for y in p[1].min(q[1]).min(r[1])as usize..=p[1].max(q[1]).max(r[1])as usize{
+            if y<first||y>last||hi<lo{continue}
+            b.charge((hi-lo+1)as u64*768,c)?;
+            for x in lo..=hi{
+                let dx=x as f64-p[0];let dy=y as f64-p[1];
+                let s=(dx*k-dy*m)/area;let t=(u*dy-v*dx)/area;
+                if s< -1e-8||t< -1e-8||s+t>1.00000001{continue}
+                let d=p[2]+s*(q[2]-p[2])+t*(r[2]-p[2]);
+                let depth=(d as f32).to_bits()as u64;
+                let slot=&mut buffer[(y-first)*width+x];
+                if depth<=*slot>>32||d<=0.{continue}
+                let Some(l)=pixel(a,x as f64+fraction*d,y)else{continue};
+                let Some(r)=pixel(z,x as f64-(1.-fraction)*d,y)else{continue};
+                let mut rgba=255u64;
+                for i in 0..3{
+                    rgba|=display((1.-fraction)*l[i]+fraction*r[i])<<(24-8*i);
+                }
+                *slot=(depth<<32)|rgba;
+            }
+        }
+    }
+    let mut wire=String::with_capacity(n*16);
+    for value in buffer{write!(wire,"{value:016x}")?}
+    Ok(json!({"width":width,"rows":last-first+1,"visibilityRgba":wire}))
 }

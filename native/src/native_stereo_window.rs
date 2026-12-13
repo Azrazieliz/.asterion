@@ -2,10 +2,15 @@ use super::*;
 impl NativeSession{
     pub(super) fn stereo_window(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
+        let supported=match manifest.profile{
+                Some(Profile::Executable(2))=>q.get("fraction").is_some()&&manifest.exports.contains_key("produce/image"),
+                Some(Profile::Executable(3))=>q.get("fraction").is_none()&&manifest.exports.contains_key("produce/geometry"),
+                _=>false,
+        };
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!manifest.dependencies.is_empty()||
-            manifest.profile!=Some(Profile::Executable(3))||!manifest.exports.contains_key("produce/geometry"){
-            return Err("E_PERMISSION: current signed E03 geometry workspace".into())
+            !supported{
+            return Err("E_PERMISSION: current signed E02 projection or E03 geometry workspace".into())
         }
         let dim=|key:&str|->Result<u32>{Ok(u32::try_from(q[key].as_u64().filter(|n|*n>0&&*n<=2048).ok_or("E_RANGE: stereo subchart")?)?)};
         let (w,h)=(dim("width")?,dim("height")?);
