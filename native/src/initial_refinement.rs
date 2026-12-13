@@ -223,9 +223,17 @@ fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,so
 pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Checked,
     key:Digest,target:&Work,initial:bool,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let source=parse(parent.request,b)?;
-    authorize(&source,Some(parent.grant),b)?;
+    // Both raw parent rows were authenticated by the existing JVM P-256
+    // boundary. Reading that history retains its own signed storage scope;
+    // a separately approved successor can have a different immutable cap.
+    // The host still supplies the isolated parent directory, never the row.
+    let inherited=Grant{root:parent.grant.root.clone(),verify:true,
+        maximum:source["authority"]["maximumStorageBytes"].as_u64()
+            .filter(|n|(4<<20..=8u64<<30).contains(n))
+            .ok_or("E_PERMISSION: original signed refinement storage grant")?};
+    authorize(&source,Some(&inherited),b)?;
     let mut proof=parse(parent.progress,b)?;
-    let saved=checkpoint(&mut proof,&source,&format!("{:x}",Sha256::digest(parent.request)),&key.to_string(),Some(parent.grant))?;
+    let saved=checkpoint(&mut proof,&source,&format!("{:x}",Sha256::digest(parent.request)),&key.to_string(),Some(&inherited))?;
     proof["checkpoint"]=saved;
     if source["profile"]!=request["profile"]||source["job"]==request["job"]||proof["complete"]!=true{
         return Err("E_PERMISSION: distinct completed acquisition of the same intelligence required".into());
@@ -255,7 +263,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     bootstrap_component_admission::admit(&source,&proof,b)?;
     let rows=proof["checkpoint"]["parameters"].as_object().ok_or("E_TYPE: inherited parameter bank")?;
-    let work=parent.grant.open(&source,b)?;
+    let work=inherited.open(&source,b)?;
     // Only total absence qualifies. A truncated, changed, partially present
     // or inaccessible optimizer is an integrity failure, never a reset.
     let mut present=false;let mut absent=false;
