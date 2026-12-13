@@ -1039,6 +1039,9 @@ fn observed<'a>(
 }
 
 fn confirm(row: &Value, reachable: u128, records: &[Record<'_>], b: &mut Budget<'_>) -> Result<()> {
+    confirm_refined(row,reachable,records,&Value::Null,b)
+}
+fn confirm_refined(row: &Value, reachable: u128, records: &[Record<'_>], base:&Value, b: &mut Budget<'_>) -> Result<()> {
     let lineage = &row["acquisition"];
     let mut updates = 0u64;
     let mut evidence = BTreeSet::new();
@@ -1052,8 +1055,15 @@ fn confirm(row: &Value, reachable: u128, records: &[Record<'_>], b: &mut Budget<
         evidence.extend(record.evidence.iter().copied());
         objectives.insert(record.digest.as_str());
     }
-    if updates == 0
-        || lineage["updates"] != updates
+    if updates==0{return Err("E_INCOMPLETE: refinement must actually visit each selected parameter".into());}
+    if !base.is_null(){
+        let inherited=base["step"].as_u64().filter(|n|*n>0).ok_or("E_INTEGRITY: inherited optimizer clock")?;
+        if base["acquisition"]["updates"]!=inherited{return Err("E_INTEGRITY: inherited update lineage".into());}
+        updates=updates.checked_add(inherited).ok_or("E_LIMIT: cumulative parameter updates")?;
+        evidence.extend(keys(&base["acquisition"]["evidence"])?);
+        objectives.extend(keys(&base["acquisition"]["objectives"])?);
+    }
+    if lineage["updates"] != updates
         || row["step"] != updates
         || keys(&lineage["objectives"])? != objectives
         || keys(&lineage["evidence"])? != evidence
@@ -1211,12 +1221,13 @@ pub(super) fn admit_checked(
         {
             return Err("E_INTEGRITY: tensor shape, type or original digest changed".into());
         }
-        confirm(
+        confirm_refined(
             row,
             *reached
                 .get(wire.as_str())
                 .ok_or("E_MODEL: unobserved parameter")?,
             &records,
+            &proof["refinementBase"]["parameters"][wire],
             b,
         )?;
     }

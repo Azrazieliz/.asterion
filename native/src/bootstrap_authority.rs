@@ -3,7 +3,7 @@
 //! the detached lineage and plan, independently pinned checker signature,
 //! exact request/progress bytes and retained spans before using this result.
 //! A receptor's ordinary E09 session is intentionally not an input.
-use super::{exact, parse, roots, storage, value_bytes};
+use super::{exact, parse, roots, lineage_roots, inherited_roots, storage, value_bytes};
 use crate::{
     neutral::identity::{Digest, NamespaceId, Profile},
     operative::{self, field, Budget},
@@ -312,6 +312,9 @@ fn stages(
     {
         return Err("E_STALE: checkpoint sample bank or final objective differs".into());
     }
+    let inherited=inherited_roots(proof)?;
+    if !inherited.is_disjoint(held_out){return Err("E_EVIDENCE: held-out evidence overlaps inherited learning".into());}
+    let mut expected=originals.clone();expected.extend(inherited);
     let mut observed = BTreeSet::new();
     let mut used = BTreeSet::new();
     let rows = saved["parameters"]
@@ -320,8 +323,8 @@ fn stages(
     for (name, row) in rows {
         b.branch()?;
         let acquisition = &row["acquisition"];
-        let evidence = roots(&acquisition["evidence"])?;
-        let objectives = hashes(&acquisition["objectives"], schedule.len(), b)?;
+        let evidence = lineage_roots(&acquisition["evidence"])?;
+        let objectives = hashes(&acquisition["objectives"], 4096, b)?;
         let mut eligible = BTreeSet::new();
         let mut matched = BTreeSet::new();
         let mut maximum = 0u64;
@@ -339,6 +342,13 @@ fn stages(
                     .ok_or("E_LIMIT: Genesis updates")?;
             }
         }
+        let base=&proof["refinementBase"]["parameters"][name];
+        if !base.is_null(){
+            maximum=maximum.checked_add(base["step"].as_u64().ok_or("E_INTEGRITY: inherited optimizer clock")?)
+                .ok_or("E_LIMIT: cumulative optimizer clock")?;
+            eligible.extend(lineage_roots(&base["acquisition"]["evidence"])?);
+            matched.extend(hashes(&base["acquisition"]["objectives"],4096,b)?);
+        }
         if matched != objectives
             || !evidence.is_subset(&eligible)
             || acquisition["updates"]
@@ -352,7 +362,7 @@ fn stages(
         }
         observed.extend(evidence);
     }
-    if &observed != originals || used.len() != schedule.len() {
+    if observed != expected || used.len() != schedule.len() {
         return Err("E_EVIDENCE: disconnected Genesis stages or unused original".into());
     }
     Ok(())

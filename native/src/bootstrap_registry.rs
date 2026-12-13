@@ -161,8 +161,9 @@ fn registry(
     if moved_names.is_empty() || proof["movedParameters"] != json!(moved_names) {
         return Err("E_INTEGRITY: signed movement differs from actual optimizer spans".into());
     }
-    let mut roots = super::roots(&request["authority"]["originals"])?
-        .iter()
+    let mut all_roots=super::roots(&request["authority"]["originals"])?;
+    all_roots.extend(super::inherited_roots(proof)?);
+    let mut roots = all_roots.iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>();
     roots.sort();

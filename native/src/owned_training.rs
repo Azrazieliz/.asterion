@@ -428,6 +428,14 @@ fn reverse(program:&Value,tape:&mut Tape,b:&mut Budget,c:&AtomicBool)->Result<()
 /// moments from descriptive counters or accepting an unrelated cursor is refused.
 pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
     parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>)->Result<Value>{
+    acquire_seeded(program,graphs,inputs,source,b,c,parse,storage,batch,None)
+}
+
+/// Only an authenticated host acquisition boundary may supply an inherited
+/// parameter bank. A new evidence schedule starts at zero while each owned
+/// parameter retains its exact tensor, optimizer moments, clock and lineage.
+pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
+    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>)->Result<Value>{
     if program["schema"]!="asterion.native-acquisition/1"||program["origin"]!="asterion-developed"{
         return Err("E_MODEL: independently owned native acquisition program".into());
     }
@@ -461,15 +469,17 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         let start=if checkpoint.is_null(){0}else{checkpoint["step"].as_u64().ok_or("E_INTEGRITY: actual acquisition step")?};
         if start>=steps{return Err("E_STALE: acquisition checkpoint already exhausted its exact recipe".into());}
         let end=start.saturating_add(call_steps).min(steps);
+        if warm.is_some()&&!checkpoint.is_null(){return Err("E_STALE: inherited parameters cannot replace a continued checkpoint".into());}
+        let parameter_checkpoint=warm.unwrap_or(checkpoint);
         let mut parameters=BTreeMap::new();
-        let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,&needed,&trainable,declarations,checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
+        let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,&needed,&trainable,declarations,parameter_checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
         if disk.is_none(){for name in &needed{
             let descriptor=declarations.get(name).ok_or("E_INCOMPLETE: actual selected parameter descriptor")?;
             b.charge(1,c)?;let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;
             let active=trainable.contains(name);b.reserve(bytes(n,if active{20}else{4})?.checked_add(2048).ok_or("E_LIMIT: parameters and optimizer residency")?)?;
-            let saved=if active{checkpoint["parameters"].get(name)}else{None};
+            let saved=if active{parameter_checkpoint["parameters"].get(name)}else{None};
             let tensor=if let Some(saved)=saved{if saved["tensor"]["nativeSpans"].is_array(){storage.ok_or("E_PERMISSION: actual private acquisition span capability required")?.load_f32(&saved["tensor"],b,c)?}else{parse(&saved["tensor"],&Value::Null)?}}
-                else if !checkpoint.is_null()&&active{return Err("E_INTEGRITY: acquisition checkpoint omitted an owned parameter".into());}
+                else if !parameter_checkpoint.is_null()&&active{return Err("E_INTEGRITY: acquisition checkpoint omitted an owned parameter".into());}
                 else if descriptor["chunks"].is_array(){source.load(name,descriptor,b,c)?}
                 else if active{initialize(name,descriptor,&recipe["seed"],b,c)?}
                 else{return Err("E_INCOMPLETE: an unacquired parameter cannot be frozen as competence".into());};
@@ -487,7 +497,7 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
             let acquisition=a.clone();
             parameters.insert(name.clone(),Parameter{tensor,first,second,step,acquisition});
         }}
-        if !checkpoint.is_null()&&checkpoint["parameters"].as_object().is_none_or(|rows|rows.len()!=trainable.len()){
+        if !parameter_checkpoint.is_null()&&parameter_checkpoint["parameters"].as_object().is_none_or(|rows|rows.len()!=trainable.len()){
             return Err("E_INTEGRITY: exact continued parameter identity set".into());
         }
         let optimizer=&program["policy"]["optimizer"];

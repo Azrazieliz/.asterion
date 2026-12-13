@@ -53,6 +53,7 @@ fn check_creator(
     let mut reserved = BTreeSet::new();
     for job in [target, resolver] {
         reserved.extend(super::super::roots(&job.request["authority"]["originals"])?);
+        reserved.extend(super::super::inherited_roots(&job.proof)?);
         for page in job.request["samples"]
             .as_array()
             .ok_or("E_EVIDENCE: Creator samples")?

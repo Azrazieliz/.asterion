@@ -34,6 +34,8 @@ use std::{
 mod sequence;
 #[path = "initial_acquisition_store.rs"]
 mod storage;
+#[path = "initial_refinement.rs"]
+mod refinement;
 use crate::owned_training::CheckpointStorage;
 use storage::Grant;
 const REQUEST: usize = 1 << 20;
@@ -89,6 +91,21 @@ fn roots(value: &Value) -> Result<BTreeSet<Digest>> {
         }
     }
     Ok(keys)
+}
+
+fn lineage_roots(value:&Value)->Result<BTreeSet<Digest>>{
+    let rows=value.as_array().filter(|v|!v.is_empty()&&v.len()<=4096).ok_or("E_LIMIT: cumulative evidence lineage")?;
+    let mut out=BTreeSet::new();
+    for value in rows{
+        let digest:Digest=value.as_str().ok_or("E_TYPE: cumulative original pin")?.parse()?;
+        if digest==Digest::default()||!out.insert(digest){return Err("E_INTEGRITY: cumulative original pin set".into());}
+    }Ok(out)
+}
+fn inherited_roots(proof:&Value)->Result<BTreeSet<Digest>>{
+    let mut out=BTreeSet::new();
+    if let Some(rows)=proof["refinementBase"]["parameters"].as_object(){
+        for row in rows.values(){out.extend(lineage_roots(&row["acquisition"]["evidence"])?);}
+    }Ok(out)
 }
 
 fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Result<()> {
@@ -373,6 +390,7 @@ fn advance(
     memory: u64,
     grant: Option<&Grant>,
     prompt: Option<&[u8]>,
+    parent: Option<&refinement::Parent<'_>>,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
     if bytes.is_empty()
@@ -412,6 +430,8 @@ fn advance(
     authorize(&request, grant, &mut b)?;
     let revision = format!("{:x}", Sha256::digest(bytes));
     let signer = signer.to_string();
+    let mut base=Value::Null;
+    let mut warm=None;
     let saved = if previous.is_empty() {
         Value::Null
     } else {
@@ -426,6 +446,7 @@ fn advance(
         {
             return Err("E_INCOMPLETE: private sequence requires exact completed optimizer movement and sample".into());
         }
+        base=prior.get("refinementBase").cloned().unwrap_or(Value::Null);
         checkpoint(&mut prior, &request, &revision, &signer, grant)?
     };
     let checked = admit(&request, &mut b)?;
@@ -455,17 +476,31 @@ fn advance(
             }
             return Ok(vec![]);
         }
+        if let Some(parent)=parent{
+            let (parameters,inheritance)=refinement::prepare(parent,&request,&checked,signer.parse()?,&work,saved.is_null(),&mut b)?;
+            if !base.is_null()&&base!=inheritance{return Err("E_STALE: refinement parent differs from the signed continued revision".into());}
+            if !saved.is_null()&&base.is_null(){return Err("E_STALE: an initial job cannot become a refinement midway".into());}
+            base=inheritance;
+            if !parameters.is_null(){warm=Some(parameters);}
+        }else if !base.is_null(){return Err("E_PERMISSION: continued refinement requires its exact authenticated parent".into());}
         Some(storage::Window::open(
             work,
             &request,
             &revision,
             &checked,
             &saved,
+            warm.as_ref(),
             &mut b,
         )?)
     } else {
         None
     };
+    if !base.is_null(){
+        let metadata=value_bytes(&base,b.limits.memory_bytes,0)?.checked_add(
+            warm.as_ref().map(|v|value_bytes(v,b.limits.memory_bytes,0)).transpose()?.unwrap_or(0))
+            .ok_or("E_LIMIT: inherited state workspace")?;
+        b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(metadata).ok_or("E_RESOURCE_EXHAUSTED: inherited state residency")?;
+    }
     let scratch = b.limits.memory_bytes;
     let disk = private.as_ref().map(|w| &w.store as &dyn CheckpointStorage);
     let mut inputs = json!({"revision":revision});
@@ -477,7 +512,7 @@ fn advance(
     inputs["recipe"] = checked.recipe;
     inputs["checkpoint"] = saved;
     let mut numeric = Numeric::new(scratch, b.limits.work - b.work);
-    let mut output = owned_training::acquire(
+    let mut output = owned_training::acquire_seeded(
         &checked.program,
         &checked.graphs,
         &inputs,
@@ -487,6 +522,7 @@ fn advance(
         &tensor_for,
         disk,
         private.as_ref().map(|w| &w.samples),
+        warm.as_ref(),
     )?;
     if let Some(window) = &private {
         window.store.verify_result(&output, &mut b)?;
@@ -511,6 +547,13 @@ fn advance(
         output["bytesRead"] = json!(b.read_bytes);
     } else {
         output["schema"] = json!(RECEIPT);
+    }
+    if !base.is_null(){
+        let changed=output["tensorSha256"].as_object().ok_or("E_TYPE: refined parameter hashes")?.iter()
+            .filter(|(name,sha)|sha.as_str()!=base["parameters"][name.as_str()]["tensorSha256"].as_str()).map(|(name,_)|name.clone()).collect::<Vec<_>>();
+        output["refinementMovedParameters"]=json!(changed);
+        output["refinementBase"]=base;
+        output["improvementEvaluated"]=json!(false);
     }
     output["job"] = request["job"].take();
     output["profile"] = request["profile"].take();
@@ -633,6 +676,7 @@ fn call(
             admission.memory_limit(),
             grant.as_ref(),
             text.as_deref(),
+            None,
             &AtomicBool::new(false),
         )?;
         Ok(env.byte_array_from_slice(&bytes)?.into_raw())

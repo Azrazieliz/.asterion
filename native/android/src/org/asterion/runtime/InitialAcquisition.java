@@ -61,6 +61,37 @@ public final class InitialAcquisition {
                 privateRoot, maximumBytes, false, null);
     }
 
+    /** Refine a compatible acquired intelligence from additional approved
+     * originals. Both exact journals are authenticated by the enrolled host
+     * key before JNI. Neither graph migration nor quality acceptance is
+     * implied by retaining updated parameters. */
+    public static byte[] advanceRefinedStored(byte[] requestUtf8, byte[] requestSignature,
+            byte[] previousUtf8, byte[] previousSignature, PublicKey pinnedLocalKey,
+            File privateRoot, long maximumBytes, byte[] parentRequestUtf8,
+            byte[] parentRequestSignature, byte[] parentProgressUtf8, byte[] parentProgressSignature,
+            File parentRoot) throws IOException {
+        if (privateRoot == null || parentRoot == null ||
+                !privateRoot.isAbsolute() || !parentRoot.isAbsolute() ||
+                !privateRoot.isDirectory() || !parentRoot.isDirectory() ||
+                maximumBytes < (4L << 20) || maximumBytes > (8L << 30) ||
+                (previousUtf8 == null) != (previousSignature == null))
+            throw new IOException("E_PERMISSION: isolated refinement journals required");
+        try {
+            byte[] key = fingerprint(pinnedLocalKey);
+            byte[] request = checked(requestUtf8, requestSignature, 1 << 20, pinnedLocalKey);
+            byte[] previous = previousUtf8 == null ? new byte[0] :
+                    checked(previousUtf8, previousSignature, 2 << 20, pinnedLocalKey);
+            byte[] parentRequest = checked(parentRequestUtf8, parentRequestSignature, 1 << 20, pinnedLocalKey);
+            byte[] parentProgress = checked(parentProgressUtf8, parentProgressSignature, 2 << 20, pinnedLocalKey);
+            System.loadLibrary("asterion_store");
+            return refined0(request, previous, key,
+                    privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes,
+                    parentRequest, parentProgress, parentRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
+        } catch (GeneralSecurityException ex) {
+            throw new IOException("E_PERMISSION: cumulative acquisition authentication", ex);
+        }
+    }
+
     /** Read back every selected sample and every retained parameter, first
      * moment and variance from the exact retained revision. No optimizer work
      * is performed and no installation or evaluation authority is implied. */
@@ -236,6 +267,9 @@ public final class InitialAcquisition {
 
     private static native byte[] sequence0(byte[] request, byte[] previous, byte[] keyDigest,
             byte[] privatePath, long maximumBytes, byte[] prompt) throws IOException;
+    private static native byte[] refined0(byte[] request, byte[] previous, byte[] keyDigest,
+            byte[] privatePath, long maximumBytes, byte[] parentRequest, byte[] parentProgress,
+            byte[] parentPath) throws IOException;
     private static native byte[] stored0(byte[] request, byte[] previous, byte[] keyDigest,
             byte[] privatePath, long maximumBytes, boolean verify) throws IOException;
     private static native byte[] advance0(byte[] request, byte[] previous, byte[] keyDigest)

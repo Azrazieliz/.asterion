@@ -173,13 +173,27 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
         return Err("E_INTEGRITY: exact private acquired checkpoint".into());
     }
     check_last_sample(receipt, request, step)?;
+    let base=&receipt["refinementBase"];
+    if !base.is_null(){
+        exact(base,&["schema","requestSha256","checkpointSha256","signerSha256","parameters"])?;
+        if base["schema"]!="asterion.native-refinement-base/1"||base["signerSha256"]!=receipt["signerSha256"]
+            ||base["parameters"].as_object().is_none_or(|r|r.len()!=catalog.len()){
+            return Err("E_INTEGRITY: exact authenticated refinement base".into());
+        }
+        for field in ["requestSha256","checkpointSha256","signerSha256"]{
+            if operative::field(base,field)?.parse::<Digest>()?==Digest::default(){return Err("E_INTEGRITY: refinement pin".into());}
+        }
+    }
     for (name, descriptor) in catalog {
         let row = rows
             .get(name)
             .ok_or("E_INTEGRITY: missing acquired parameter")?;
         if row["tensor"]["sha256"] != receipt["tensorSha256"][name]
             || row["tensor"]["shape"] != descriptor["shape"]
-            || row["step"].as_u64().is_none_or(|n| n > step)
+            || row["step"].as_u64().is_none_or(|n| {
+                let inherited=if base.is_null(){Some(0)}else{base["parameters"][name]["step"].as_u64()};
+                inherited.is_none_or(|old|n<old||old.checked_add(step).is_none_or(|end|n>end))
+            })
             || row["acquisition"]["updates"] != row["step"]
             || (receipt["complete"] == true
                 && (row["step"] == 0
@@ -259,6 +273,7 @@ impl Window {
         revision: &str,
         checked: &crate::owned_graph::Checked,
         saved: &Value,
+        warm: Option<&Value>,
         b: &mut Budget<'_>,
     ) -> Result<Self> {
         let recipe = &checked.recipe;
@@ -319,11 +334,12 @@ impl Window {
             counts,
             rows,
         };
+        let parameter_state=warm.unwrap_or(saved);
         let metadata = (b.limits.memory_bytes / 12).min(8 << 20);
         let store = Storage::open(
             &work.root,
             work.storage,
-            (!saved.is_null()).then_some(saved),
+            (!parameter_state.is_null()).then_some(parameter_state),
             b,
         )?;
         store.admit_metadata(metadata)?;
@@ -336,7 +352,7 @@ impl Window {
         store.grant(reads.clone(), work.storage.min(2u64 << 30))?;
         // The acquired codec is read through the same metered storage
         // capability as the optimizer. Never use an embedded teacher tensor.
-        image::flow::derive(request, checked, saved, &store, &mut samples, b)?;
+        image::flow::derive(request, checked, parameter_state, &store, &mut samples, b)?;
         Ok(Self {
             work,
             reads,
