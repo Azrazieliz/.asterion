@@ -623,6 +623,9 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let actual=samples.iter().chain(batch.into_iter().flat_map(|bank|bank.rows.values().map(Arc::as_ref)));
         let last_memory=actual.map(|sample|crate::native_program::value_bytes(&sample["evidence"],b.max_bytes,0)).collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0);
         b.reserve(last_memory.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained actual acquisition observation")?)?;
+        let mut experiment=Value::Null;
+        let investigate=inputs["optimizerInvestigation"]=="paired-step/1"&&batch.is_some()&&storage.is_some();
+        if investigate{b.reserve(8192)?;}
         let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
         for step in start..end{
             b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
@@ -634,7 +637,43 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             let none=BTreeSet::new();
             let active=if frozen{&none}else{updates};
             if let Some(disk)=disk.as_mut(){
-                last=disk.step(graph,stage,sample,step,ordinal,active,declarations,source,parse,[rate,decay,beta1,beta2,epsilon,clipping],&mut changed,&mut lineage,b,c)?;
+                let mut policy=[rate,decay,beta1,beta2,epsilon,clipping];
+                let mut consulted=None;
+                if investigate&&experiment.is_null()&&!active.is_empty(){
+                    // A second already admitted role sharing updated parameters
+                    // is a guard against interference. Never widen the window.
+                    let mut guard=None;
+                    if let Some(bank)=batch{
+                        for ((role,i),row) in &bank.rows{
+                            b.charge(1,c)?;
+                            if role==name{continue}
+                            let Some((_,s,g,_,_))=schedule.iter().find(|(_,s,_,_,_)|s["name"].as_str()==Some(role.as_str()))else{continue};
+                            if g["parameters"].as_object().is_some_and(|map|map.values().any(|d|
+                                d["acquisitionKey"].as_str().is_some_and(|key|active.contains(key)&&
+                                graph["parameters"].as_object().is_some_and(|current|current.values().any(|v|v["acquisitionKey"]==key))))){
+                                guard=Some((*g,*s,row.as_ref(),*i));break
+                            }
+                        }
+                    }
+                    let (factor,receipt)=disk.investigate(graph,stage,sample,step,ordinal,active,declarations,
+                        source,parse,policy,guard,b,c)?;
+                    consulted=guard.map(|(_,_,row,_)|&row["evidence"]);
+                    policy[0]*=factor;
+                    experiment=receipt;
+                }
+                let mut updated=BTreeSet::new();
+                last=disk.step(graph,stage,sample,step,ordinal,active,declarations,source,parse,policy,&mut updated,&mut lineage,b,c)?;
+                if let Some(roots)=consulted{
+                    for name in &updated{
+                        let delta=lineage.rows.get_mut(name).ok_or("E_INVARIANT: experiment lineage")?;
+                        for root in roots.as_array().ok_or("E_EVIDENCE: construction guard roots")?{
+                            let cost=add_lineage(&mut delta.roots,root.as_str().ok_or("E_EVIDENCE: guard identity")?,b,c)?;
+                            delta.held=delta.held.checked_add(cost).ok_or("E_LIMIT: guard evidence")?;
+                            lineage.held=lineage.held.checked_add(cost).ok_or("E_LIMIT: guard lineage")?;
+                        }
+                    }
+                }
+                changed.extend(updated);
                 cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
             }
             let frame=b.live_bytes;let before=lineage.held;
@@ -724,6 +763,9 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
             "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
         output["checkpoint"]=checkpoint;
+        if investigate{
+            output["optimizerObservation"]=if experiment.is_null(){json!({"outcome":"no-active-stage","independentQualification":false})}else{experiment};
+        }
         if let Some(slice)=slice{output["admittedSlice"]=slice.receipt().clone();slice.verify_result(&output)?;}
         if let Some(storage)=storage{storage.observed_result(&output,b,c)?;}Ok(output)
     })();b.live_bytes=baseline;outcome

@@ -165,6 +165,10 @@ fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Resu
             operative::field(authority,"refinementFocus")?;
             allowed.push("refinementFocus");
         }
+        if let Some(mode)=authority.get("optimizerInvestigation"){
+            if mode!="paired-step/1"{return Err("E_PERMISSION: unknown diagnostic intervention".into())}
+            allowed.push("optimizerInvestigation");
+        }
         exact(authority,&allowed)?;
         if authority["maximumStorageBytes"].as_u64() != Some(g.maximum) {
             return Err("E_PERMISSION: private storage grant differs from signed envelope".into());
@@ -602,6 +606,9 @@ fn advance_with_recovery(
     } else {
         request["samples"].take()
     };
+    if let Some(mode)=request["authority"].get("optimizerInvestigation"){
+        inputs["optimizerInvestigation"]=mode.clone();
+    }
     inputs["recipe"] = checked.recipe;
     inputs["checkpoint"] = saved;
     let mut numeric = Numeric::new(scratch, b.limits.work - b.work);

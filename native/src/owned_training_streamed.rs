@@ -73,7 +73,7 @@ fn lineage(row:&Value)->Result<()>{
     let a=&row["acquisition"];
     if row["step"].as_u64().is_none()||a["updates"].as_u64().is_none()||!a["evidence"].is_array()||!a["objectives"].is_array(){return Err("E_INTEGRITY: actual streamed acquisition lineage".into());}Ok(())
 }
-pub(super) struct Parameters<'a>{store:&'a dyn CheckpointStorage,rows:Rows,held:u64}
+pub(super) struct Parameters<'a>{store:&'a dyn CheckpointStorage,rows:Rows,held:u64,protected:Option<&'a Rows>}
 impl<'a> Parameters<'a>{
     pub(super) fn open(store:&'a dyn CheckpointStorage,needed:&BTreeSet<String>,trainable:&BTreeSet<String>,catalog:&Rows,checkpoint:&Value,seed:&Value,source:&dyn ParameterSource,parse:&Parse<'_>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let mut rows=Rows::new();let mut held=0u64;
@@ -131,7 +131,7 @@ impl<'a> Parameters<'a>{
             })?;
             let m=meta(&row,b)?;b.reserve(m)?;held=held.checked_add(m).ok_or("E_LIMIT: streamed checkpoint metadata")?;rows.insert(name.clone(),row);
         }
-        Ok(Self{store,rows,held})
+        Ok(Self{store,rows,held,protected:None})
     }
     pub(super) fn step_count(&self,name:&str)->u64{self.rows.get(name).and_then(|v|v["step"].as_u64()).unwrap_or(0)}
     pub(super) fn into_rows(self)->Rows{self.rows}
@@ -271,7 +271,7 @@ impl<'a> Parameters<'a>{
     }
     fn prune(&self,values:&Records,gradients:&Records,merged:&Records,b:&mut Budget,c:&AtomicBool)->Result<()>{
         let mut live=Vec::new();
-        for row in self.rows.values(){for key in ["tensor","first","second"]{live.push(&row[key]);}}
+        for row in self.rows.values().chain(self.protected.into_iter().flat_map(|r|r.values())){for key in ["tensor","first","second"]{live.push(&row[key]);}}
         live.extend(values.values().filter(|v|v["recompute"]!=true));live.extend(gradients.values());live.extend(merged.values());
         self.store.retain_live(&live,b,c)
     }
@@ -482,3 +482,6 @@ impl<'a> Parameters<'a>{
         Ok(result)
     }
 }
+
+#[path="owned_learning_experiment.rs"]
+mod experiment;
