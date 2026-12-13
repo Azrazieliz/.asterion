@@ -119,7 +119,50 @@ pub(super) fn aggregates(fields:&[Field<'_>],samples:&[Sample<'_>],b:&mut Budget
             }
         }
     }
-    let report=json!({"schema":"asterion.native-measured-aggregate-basis/1","collections":arrays,"typedPorts":ports,
+    // Port pairs refer to the SAME measured row. Do not zip unrelated
+    // collections by ordinal. A joint signal can exist even when the two
+    // marginal distributions are indistinguishable across all examples.
+    let original_count=terms.len();
+    let mut remaining=b.limits.work.saturating_sub(b.work)/32;
+    'relations:for field in fields.iter().filter(|f|f.kind=="array"){
+        let collection=input(field.path);
+        let mut count=0u64;
+        for sample in samples{
+            count+=typed(sample.input,field)?.as_array().ok_or("E_TYPE: row relationship")?.len()as u64;
+        }
+        let cost=count*96+samples.len()as u64*256+8192;
+        for (i,left) in field.row_ports.iter().enumerate().filter(|(_,r)|matches!(r.kind,"number"|"integer")){
+            for right in field.row_ports.iter().skip(i+1).filter(|r|matches!(r.kind,"number"|"integer")){
+                if terms.len()>=MAX_AGGREGATES||cost>remaining||b.limits.branches.saturating_sub(b.branches)<samples.len()as u64*4+32||
+                    extent+65536>=b.limits.memory_bytes/12{break 'relations}
+                remaining-=cost;b.charge(cost/2,0)?;
+                let (Some(a),Some(z))=(linear_unit(left.unit)?,linear_unit(right.unit)?)else{continue};
+                let scale=scale_value(&a.scale)*scale_value(&z.scale);
+                if !scale.is_finite()||scale<=0.0{continue}
+                let unit=unit_value(dimensions(&a.dimensions,&z.dimensions,false)?)?;
+                let x=actual_values(field,left,samples,b)?;let y=actual_values(field,right,samples,b)?;
+                let u=get(variable("measuredAggregateRow"),left.path);
+                let v=get(variable("measuredAggregateRow"),right.path);
+                let average=|term:Value|ar("div",vec![fold(collection.clone(),constant(json!(0.0)),
+                    ar("add",vec![variable("measuredAggregateAcc"),term])),size(collection.clone())]);
+                let cross=ar("mul",vec![ar("sub",vec![u.clone(),variable("measuredMeanX")]),
+                    ar("sub",vec![v.clone(),variable("measuredMeanY")])]);
+                let covariance=json!({"op":"let","bindings":[{"name":"measuredMeanX","value":average(u.clone())},
+                    {"name":"measuredMeanY","value":average(v.clone())}],"body":scaled_expression(average(cross),scale)});
+                let observed=x.iter().zip(&y).map(|(x,y)|{
+                    let n=x.len()as f64;let mx=x.iter().sum::<f64>()/n;let my=y.iter().sum::<f64>()/n;
+                    scale*(x.iter().zip(y).map(|(p,q)|(p-mx)*(q-my)).sum::<f64>()/n)
+                }).collect();
+                push(&mut terms,MeasuredNumeric{expr:covariance,values:observed,unit},samples,&mut extent,b)?;
+                if left.semantic==right.semantic&&left.unit==right.unit{
+                    let separation=average(ar("abs",vec![ar("sub",vec![u,v])]));
+                    let observed=x.iter().zip(&y).map(|(x,y)|x.iter().zip(y).map(|(p,q)|(p-q).abs()).sum::<f64>()/x.len()as f64).collect();
+                    push(&mut terms,MeasuredNumeric{expr:separation,values:observed,unit:left.unit.clone()},samples,&mut extent,b)?;
+                }
+            }
+        }
+    }
+    let report=json!({"sameRowRelationships":terms.len()-original_count,"schema":"asterion.native-measured-aggregate-basis/1","collections":arrays,"typedPorts":ports,
         "terms":terms.len(),"retainedBytes":extent,"boundedFrontier":terms.len()>=MAX_AGGREGATES,
         "orderedIdentityAssumed":false,"independentAcceptance":false});
     Ok((terms,report))

@@ -15,6 +15,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_reuse.rs"]mod reuse;
 #[path="native_mechanism_regimes.rs"]mod regimes;
 #[path="native_mechanism_segments.rs"]mod segments;
+#[path="native_mechanism_interactions.rs"]mod interactions;
 
 const MAX_SAMPLES:usize=256;
 const MAX_FIELDS:usize=48;
@@ -455,9 +456,9 @@ fn switch_laws(ins:&[Field<'_>],samples:&[Sample<'_>],target:&[f64],base:&[(Valu
     Ok((result,searched))
 }
 fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
-    numeric_law_with_basis(out,ins,samples,&[],budget)
+    numeric_law_with_basis(out,ins,samples,&[],None,budget)
 }
-fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],reused:&[MeasuredNumeric],budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
+fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],reused:&[MeasuredNumeric],contract:Option<&Contract>,budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
     if let Some(actual)=affine::hypothesis(out,ins,samples,budget)?{return Ok(actual);}
     let target=samples.iter().map(|s|numeric(typed(s.output,out)?)).collect::<Result<Vec<_>>>()?;
     let varying=target.iter().zip(samples).filter(|(_,s)|!s.selection).map(|(v,_)|*v).collect::<Vec<_>>();
@@ -519,6 +520,9 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     let segmented=if beam.iter().all(|c|c.fit>out.tolerance){
         segments::extend(&mut beam,&measured,&expanded,&target,samples,out.tolerance,budget)?
     }else{Value::Null};
+    let interactions=if beam.iter().all(|c|c.fit>out.tolerance){
+        interactions::extend(&mut beam,&expanded,&expanded_factors,&target,samples,out.tolerance,budget)?
+    }else{Value::Null};
     // Freeze the fit-only ranked frontier before reading selection labels.
     // Selection may falsify or distinguish hypotheses, never refit them.
     let mut candidates=Vec::new();
@@ -535,6 +539,9 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     }
     let alternatives=candidates.iter().filter(|(c,e)|c.fit<=out.tolerance&&*e<=out.tolerance)
         .map(|(c,e)|json!({"body":c.expr,"fitMaximumError":c.fit,"selectionMaximumError":e})).collect::<Vec<_>>();
+    let experiment=if let Some(contract)=contract{
+        interactions::experiment(out,ins,samples,contract,&alternatives,budget)?
+    }else{Value::Null};
     let rejected=candidates.iter().filter(|(c,e)|c.fit>out.tolerance||*e>out.tolerance).map(|(c,e)|{
         let counterexamples=samples.iter().zip(c.values.iter().zip(&target)).filter(|(_, (v,t))|!(*v-*t).is_finite()||(*v-*t).abs()>out.tolerance)
             .map(|(s,(v,t))|json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},
@@ -545,7 +552,7 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     let residuals=samples.iter().zip(best.values.iter().zip(&target)).map(|(s,(v,t))|
         json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},"residual":v-t})).collect::<Vec<_>>();
     Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"dimensionalPairAttempts":dimensional_attempted,"jointAffineAlternatives":joint_count,"nonlinearSearchAttempts":nonlinear_attempted,"switchSearchAttempts":switch_attempted,"higherOrderSearchAttempts":higher_attempted,
-        "residualRegimes":regime_report,"segmentedResponse":segmented,"aggregateBasis":aggregate_report,"higherOrderBasis":higher_report,"fitMaximumError":best.fit,
+        "residualRegimes":regime_report,"segmentedResponse":segmented,"interactionSearch":interactions,"discriminatingInput":experiment,"aggregateBasis":aggregate_report,"higherOrderBasis":higher_report,"fitMaximumError":best.fit,
         "selectionMaximumError":selection,"tolerance":out.tolerance,"alternatives":alternatives,"rejected":rejected,"residuals":residuals,
         "uncertainty":if !variable{"unidentified-variable-response"}else{"bounded-observational-law-not-causal-proof"}}),variable))
 }
@@ -1737,7 +1744,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     if action=="advance"{
         if let Some(out)=outs.get(cursor){
             budget.check()?;
-            let found=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,budget)}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)};
+            let found=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,Some(&typed_contract),budget)}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)};
             let (body,witness,changes)=match found{
                 Ok(found)=>found,
                 Err(error)if ["E_UNIDENTIFIED","E_FALSIFIED"].iter().any(|prefix|error.to_string().starts_with(*prefix))=>{
@@ -1766,7 +1773,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     if action=="atomic"{
         for out in &outs{
             budget.check()?;
-            let (body,witness,changes)=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,budget)?}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)?};
+            let (body,witness,changes)=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,Some(&typed_contract),budget)?}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)?};
             variable|=changes;laws.insert(out.path.to_owned(),body);witnesses.push(witness);
         }
     }
