@@ -819,11 +819,15 @@ pub(super) fn compile(
         by_component.insert(nonempty(stage, "corpus")?, entries[key].clone());
     }
     let mut decode = request_graph(&emitter, arch, tokenizer, tokens)?;
+    let mut document=decode.clone();
+    document["observedAssociations"]=json!(true);
+    let mut document_contract=emitter.templates["documentContract"].clone();
+    document_contract["inputs"]["visualKnowledge"]=finish::contract("e07","produce/document",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone();
     let document_id = emitter.mechanism(
         "produce/document",
-        decode.clone(),
+        document,
         "sequence.decode",
-        emitter.templates["documentContract"].clone(),
+        document_contract,
         true,
         b,
     )?;

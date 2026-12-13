@@ -942,16 +942,27 @@ public final class PackageView extends View implements AutoCloseable {
         try{
             JSONArray values=output.getJSONArray("values");
             java.util.ArrayList<String> documents=new java.util.ArrayList<>();
+            java.util.ArrayList<String> labels=new java.util.ArrayList<>();
             for(int i=0;i<values.length();i++){
                 JSONObject value=values.getJSONObject(i).optJSONObject("value");
-                if(value!=null&&value.opt("text") instanceof String&&!value.getString("text").isEmpty())documents.add(value.getString("text"));
+                if(value!=null&&value.opt("text") instanceof String&&!value.getString("text").isEmpty()){
+                    documents.add(value.getString("text"));
+                    JSONObject evidence=values.getJSONObject(i).optJSONObject("knowledge");
+                    String label="Candidate "+documents.size();
+                    if(evidence!=null){
+                        JSONArray matched=evidence.getJSONArray("matched");
+                        label+=evidence.getJSONArray("activated").length()==0?" · no matching cues":
+                            matched.length()==0?" · no associated terms":" · "+matched.join(", ").replace("\"", "");
+                    }
+                    labels.add(label);
+                }
             }
             if(documents.isEmpty()){Toast.makeText(getContext(),"No text candidate was returned by the intelligence.",Toast.LENGTH_LONG).show();return;}
             android.widget.LinearLayout column=new android.widget.LinearLayout(getContext());column.setOrientation(1);
             android.widget.TextView state=new android.widget.TextView(getContext());
             state.setText(output.optBoolean("complete")?"Generated candidates · quality pending review":"Partial candidates · bounded search stopped");column.addView(state);
             android.widget.Spinner choices=new android.widget.Spinner(getContext());
-            java.util.ArrayList<String> labels=new java.util.ArrayList<>();for(int i=0;i<documents.size();i++)labels.add("Candidate "+(i+1));
+
             choices.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));column.addView(choices);
             android.widget.TextView text=new android.widget.TextView(getContext());text.setTextIsSelectable(true);text.setText(documents.get(0));
             android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(text);column.addView(scroll);

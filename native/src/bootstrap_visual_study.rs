@@ -375,7 +375,7 @@ impl NativeSession{
             }else{raw.chunks_exact(4).map(|rgb|std::array::from_fn(|c|rgb[c] as f64/255.)).collect()};
             rows.push(Study{root,raw,pixels,feature:embedding,alignment});
         }
-        let (rule,report)=if artist{
+        let (mut rule,mut report)=if artist{
             let pairs=bands.chunks_exact(2).map(|pair|std::array::from_fn(|c|pair[1][c]-pair[0][c])).collect::<Vec<[f64;4]>>();
             let (offset,assessment)=crate::knowledge_audio::fit(&pairs)?;
             (json!({"op":"record","fields":{"model":{"op":"const","value":{"kind":"ArtistContrast","offset":offset}},
@@ -449,6 +449,12 @@ impl NativeSession{
             "strength":{"op":"input","path":"/strength"}}}),report)
         };
 
+        let relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
+        if !relations.is_null(){
+            if !matches!(profile,"K02"|"K03"){return Err("E_TYPE: unsupported written study role".into())}
+            report["relations"]=relations.clone();
+            rule["fields"]["relations"]=json!({"op":"const","value":relations});
+        }
         let mut bytes=Vec::new();
         let mut sink=|block:&[u8]|->Result<()>{bytes.extend_from_slice(block);Ok(())};
         let registry=Value::Null;
@@ -478,6 +484,9 @@ impl NativeSession{
         data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
              "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
+        if let Some(written)=q["written"].as_array(){
+            data["visualStudy"]["written"]=json!(written);
+        }
         let profile_object=em.object("asterion.profile","asterion:profile",json!({"data":data,"operations":em.ops,"content":content}),b)?;
         em.exports["asterion.profile"]=json!({"object":profile_object,"contract":finish::contract("visual","profile",&[],&[]),
             "policy":{"scope":"private","publication":false},"closureRoots":[{"table":"objects","id":profile_object}]});

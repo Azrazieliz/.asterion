@@ -434,7 +434,8 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                         let next=&record["payload"]["data"]["visualStudy"];
                         let before=prev["originals"].as_array().ok_or("E_INTEGRITY: previous study evidence")?;
                         let after=next["originals"].as_array().ok_or("E_INCOMPLETE: successor evidence")?;
-                        if next["previousRevision"]!=q["expectedRevision"]||!after.starts_with(before)||prev["parents"]!=next["parents"]{
+                        if prev["written"].as_array().is_some_and(|old|next["written"].as_array().is_none_or(|new|!new.starts_with(old)))||
+                            next["previousRevision"]!=q["expectedRevision"]||!after.starts_with(before)||prev["parents"]!=next["parents"]{
                             return Err("E_CONFLICT: study revision must retain exact originals, operator dependencies and parent".into())
                         }
                     }
