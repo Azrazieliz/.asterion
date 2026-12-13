@@ -511,6 +511,21 @@ impl NativeSession{
             let pixels=(0..N).map(|i|std::array::from_fn(|c|(out["values"][c*N+i].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect::<Vec<Rgb>>();
             report["jointToneDeviation"]=json!(distance(&signature(&pixels,profile,33),&signature(&sample.pixels,profile,33)));
         }
+        if let Some(bank)=q.get("surveys"){
+            let (field,study)=crate::visual_field::fit(bank,profile,b)?;
+            report["survey"]=study;
+            structure.field=field;
+            if profile=="K02"{
+                let source=&images[images.len()-2];let truth=&images[images.len()-1];
+                let mut enhanced=source.iter().map(|p|model.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect::<Vec<_>>();
+                crate::visual_structure::render(source,&mut enhanced,side,side,&[(structure.clone(),1.)],b)?;
+                let error=distance(&enhanced,truth);
+                if (0..3).any(|c|error[c]>report["composedChannelMAE"][c].as_f64().unwrap_or(0.)+1./255.){
+                    structure.field=None;
+                    report["survey"]["rejectedOnPreservation"]=json!(true);
+                }else{report["composedChannelMAE"]=json!(error);}
+            }
+        }
         structure.check(profile)?;
         report["structure"]=assessment;
         report["detailExtent"]=json!(side);
@@ -608,7 +623,8 @@ impl NativeSession{
             let mut data=json!({"schema":"asterion.character-regions/1","instruction":brief,"creator":self.source.namespace(),
                 "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
                 "parents":[],"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
-            if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
+            if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
+        if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
         if let Some(written)=q["written"].as_array(){data["written"]=json!(written);}
             em.mechanism("character.observations",json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "body":{"op":"record","fields":{"observations":{"op":"const","value":data}}}}),"native.program",
@@ -627,6 +643,7 @@ impl NativeSession{
         data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
              "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
+        if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
         if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
         if let Some(written)=q["written"].as_array(){
             data["visualStudy"]["written"]=json!(written);

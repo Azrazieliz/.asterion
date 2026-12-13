@@ -24,6 +24,7 @@ pub(crate) mod native_acceleration_qualification;
 pub mod native_program;
 mod visual_transfer;
 mod visual_structure;
+mod visual_field;
 mod knowledge_media;
 mod knowledge_proportions;
 mod knowledge_audio;
