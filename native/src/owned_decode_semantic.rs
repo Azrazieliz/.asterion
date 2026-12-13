@@ -9,6 +9,7 @@ use crate::native_program::semantic_memory;
 use sha2::{Digest,Sha256};
 
 #[path="owned_semantic_focus.rs"]mod focus;
+#[path="owned_writing_correction.rs"]mod correction;
 
 const PROTOCOL:&str="asterion.writing-semantic-production/1";
 
@@ -146,7 +147,7 @@ fn check_reading(text:&str,reading:&Value,memory:&Value,parser_pin:&str,literal:
         "canonicalWrite":false,"independentAcceptance":false}))
 }
 
-fn observe(text:&str,memory:&Value,protocol:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn observe(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(text.len()as u64+1,c)?;
     let literal=format!("{:x}",Sha256::digest(text.as_bytes()));
     let parser=&protocol["parser"];
@@ -187,18 +188,22 @@ fn observe(text:&str,memory:&Value,protocol:&Value,source:&dyn ParameterSource,b
         contradicted|=report["contradictedClaims"].as_u64().is_some_and(|n|n>0);
         let reading=json!({"proposal":value,"check":report});retain(&reading,b,c)?;readings.push(reading);
     }
-    Ok(json!({"literalSha256":literal,"parserProgramDigest":parser_pin,"acquiredComponent":protocol["acquiredComponent"],
+    let mut observation=json!({"literalSha256":literal,"parserProgramDigest":parser_pin,"acquiredComponent":protocol["acquiredComponent"],
         "readings":readings,"decodePolicy":decoded["decode_policy"],"boundedSearch":decoded["bounded_search"],
         "sourceConsistencyComplete":complete,"contradicted":contradicted,"observerExecuted":true,"sameOwner":true,
-        "parserQualityMeasured":false,"independentAcceptance":false,"canonicalWrite":false}))
+        "parserQualityMeasured":false,"independentAcceptance":false,"canonicalWrite":false});
+    if record_frontier{observation["frontierComplete"]=json!(decoded["complete"]==true);}
+    Ok(observation)
 }
 
 pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if program["observedAssociations"]!=true{return Ok(None);}
     let Some(rows)=inputs["visualKnowledge"].as_array()else{return Ok(None);};
-    let focused=rows.first().is_some_and(|row|row["writingContext"]=="proof-focus/1");
-    if rows.iter().any(|row|row.get("writingContext").is_some()&&row["writingContext"]!="proof-focus/1"||
-        row.get("writingContext").is_some()!=focused){return Err("E_SCOPE: one context policy for all selected Writing sources".into())}
+    let policy=rows.first().and_then(|row|row.get("writingContext"));
+    let revise=policy.is_some_and(|v|v=="proof-revision/1");
+    let focused=policy.is_some();
+    if (focused&&!revise&&policy.is_some_and(|v|v!="proof-focus/1"))||
+        rows.iter().any(|row|row.get("writingContext")!=policy){return Err("E_SCOPE: one context policy for all selected Writing sources".into())}
     let mut sources=Vec::new();
     for row in rows{
         b.charge(1,c)?;
@@ -236,7 +241,7 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
     // Both the complete premise graph and its separately tiered closure
     // condition actual learned construction. Source contradictions remain
     // explicit; no inference result is silently promoted to a world fact.
-    let (context,retrieval)=if focused{
+    let (context,mut retrieval)=if focused{
         b.with_live_scope(|b|focus::select(program,&inputs["captured_context"],&reasoning,b,c))?
     }else{(json!({"brief":inputs["captured_context"],"relationMemory":memory,
         "relationalReasoning":{"conclusions":reasoning["conclusions"],"contradictions":reasoning["contradictions"],"complete":reasoning["complete"]},
@@ -250,11 +255,29 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
     let mut retained=Vec::new();let mut rejected=Vec::new();let mut all_complete=reasoning["complete"]==true;
     for mut row in values{
         let literal=row["value"]["text"].as_str().ok_or("E_TYPE: actual completed Writing literal")?;
-        let observation=b.with_live_scope(|b|observe(literal,memory,protocol,source,b,c))?;retain(&observation,b,c)?;
+        let observation=b.with_live_scope(|b|observe(revise,literal,memory,protocol,source,b,c))?;retain(&observation,b,c)?;
         let contradicted=observation["contradicted"]==true;
         if !contradicted{all_complete&=observation["sourceConsistencyComplete"]==true;}
         row["semanticReadback"]=observation;
         if contradicted{rejected.push(row);}else{retained.push(row);}
+    }
+    let mut revision=None;
+    if revise&&retained.is_empty()&&!rejected.is_empty(){
+        // Exactly one attempt on the highest-ranked rejected literal.
+        // Never substitute a later, more convenient diagnosis.
+        let retry=b.with_live_scope(|b|correction::revise(&rejected[0],&producer,&contextual,&reasoning,source,b,c))?;
+        if let Some((mut revised,mut report))=retry{
+            retain(&revised,b,c)?;retain(&report,b,c)?;
+            if report["accepted"].as_u64().unwrap_or(0)>0{
+                report["initialRetrieval"]=retrieval;
+                retrieval=revised["revisionRetrieval"].take();
+                revised.as_object_mut().ok_or("E_INTEGRITY: revised result")?.remove("revisionRetrieval");
+                retained=std::mem::take(revised["values"].as_array_mut().ok_or("E_INTEGRITY: revised documents")?);
+                if result["complete"]!=true{revised["complete"]=json!(false);}
+                result=revised;
+            }
+            revision=Some(report);
+        }
     }
     let has_output=!retained.is_empty();
     if !has_output||!all_complete{result["complete"]=json!(false);}
@@ -263,6 +286,7 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
         "sourceConsistencyComplete":all_complete&&has_output,"rejectedCandidates":rejected,
         "observationSource":"actual-completed-literal-through-acquired-semantic-parser",
         "sourceAuthentication":"attributed-host-selected-source-pins","independentAcceptance":false,"canonicalWrite":false});
+    if let Some(report)=revision{result["semanticProduction"]["revisionAttempt"]=report;}
     if focused{
         result["semanticProduction"]["retrieval"]=retrieval.clone();
         if retrieval["omitted"].as_u64().unwrap_or(0)>0{
