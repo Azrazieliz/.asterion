@@ -41,6 +41,11 @@ pub(super) fn observe(profile:u8,result:&Value,case:&Value,target:&Value,errors:
         return Err("E_INTEGRITY: finished artifact digest".into())
     }
     if profile==6&&artifact["mime"]=="audio/wav"{
+        if let Some(samples)=errors.get("exportedSamples"){
+            if samples!=&payload["timeline"]["end"]||errors["clippedFraction"].as_f64().is_none(){
+                return Err("E_INTEGRITY: decoded vocal sample count and observed timeline".into())
+            }
+        }else{
         let mut reader=hound::WavReader::new(std::io::Cursor::new(bytes))?;
         let spec=reader.spec();
         let audio=&payload["audio"];
@@ -63,6 +68,8 @@ pub(super) fn observe(profile:u8,result:&Value,case:&Value,target:&Value,errors:
             count+=1;
         }
         if count!=2*n{return Err("E_INCOMPLETE: exported stereo waveform".into())}
+        errors["clippedFraction"]=json!(saturated as f64/count as f64);
+        }
         let segments=array(&payload["timeline"]["segments"],observation_capacity(b,128)?)?;
         let phones=array(target,observation_capacity(b,128)?)?;
         let mut mismatches=segments.len().abs_diff(phones.len());
@@ -72,7 +79,6 @@ pub(super) fn observe(profile:u8,result:&Value,case:&Value,target:&Value,errors:
         }
         if case["brief"]!=payload["instruction"]{return Err("E_INTEGRITY: changed utterance".into())}
         errors["phoneSequenceErrors"]=json!(mismatches);
-        errors["clippedFraction"]=json!(saturated as f64/count as f64);
     }else if profile==3&&artifact["mime"]=="model/gltf-binary"{
         drop(bytes);
         let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes/2,b.limits.work.saturating_sub(b.work));

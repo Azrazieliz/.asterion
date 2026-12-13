@@ -209,11 +209,12 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
         if !matches!(case["argument"].as_str(),Some("K01"|"K02"|"K03"|"K04"|"K05"|"K06"|"K07")){
             return Err("E_SCOPE: exact Knowledge type".into())
         }
-        let claims=row["target"].as_array().filter(|v|(1..=32).contains(&v.len())).ok_or("E_SHAPE: proposal assertions")?;
+        let claims=row["target"].as_array().filter(|v|!v.is_empty()&&v.len()as u64<=b.limits.memory_bytes/768).ok_or("E_SHAPE: proposal assertions")?;
         let mut assertions=BTreeSet::new();
         for v in claims{
+            b.charge(crate::native_program::value_bytes(v,b.limits.memory_bytes,0)?,0)?;
             let check=|field:&str|->Result<()>{
-                if !v[field].as_array().is_some_and(|path|(1..=32).contains(&path.len())&&path.iter().all(|p|p.as_str().is_some_and(|x|!x.trim().is_empty()))){
+                if !v[field].as_array().is_some_and(|path|!path.is_empty()&&path.len()<=b.limits.depth as usize&&path.iter().all(|p|p.as_str().is_some_and(|x|!x.trim().is_empty()))){
                     return Err("E_SHAPE: nonempty proposal path".into())
                 }Ok(())
             };
@@ -286,6 +287,11 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
         if s.profile=="E06"&&(!clean(&["phoneSequenceErrors"])?||!guard(&["clippedFraction"])?){return Ok(false)}
     }
     if matches!(s.profile,"E05"|"E06")&&(left.get("levelError").is_some()||right.get("levelError").is_some()){
+        if left.get("exportedSamples").is_some()||right.get("exportedSamples").is_some(){
+            if read(left,"exportedSamples")?<128.||read(right,"exportedSamples")?<128.||!guard(&["clippedFraction"])?{return Ok(false)}
+            if s.profile=="E05"&&(!guard(&["pitchClassPath","onsetPath","thematicRecurrence"])?||
+                read(right,"recurrencePairs")?<read(left,"recurrencePairs")?){return Ok(false)}
+        }
         if !guard(&["levelError","sectionDynamics","sectionRecurrence","worstSection"])?{return Ok(false)}
         if s.profile=="E06"&&(!clean(&["unresolvedNotes"])?||!guard(&["noteCents"])?){return Ok(false)}
     }

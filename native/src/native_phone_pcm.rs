@@ -5,12 +5,104 @@ use super::*;
 use std::io::Read;
 use sha2::{Digest as _,Sha256};
 
-pub(super) fn observe(payload:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,
-                      b:&mut Budget<'_>)->Result<Value>{
-    let (shape,out)=tensor(&payload["audio"],3,observation_capacity(b,160)?)?;
+fn rms(samples:&[f64])->f64{libm::sqrt(samples.iter().map(|x|x*x).sum::<f64>()/samples.len()as f64)}
+
+// The learned wave can precede conditioning, cropping, gain and quantization.
+// Observe the exact delivery, never normalize away any of those operations.
+fn delivered(result:&Value,rate:usize,b:&mut Budget<'_>,c:&AtomicBool)->Result<(Vec<usize>,Vec<f64>,f64)>{
+    let artifact=&array(&result["artifacts"],1)?[0];
+    if artifact["mime"]!="audio/wav"{return Err("E_TYPE: delivered audio artifact".into())}
+    let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes/4,b.limits.work.saturating_sub(b.work));
+    let bytes=crate::owned_codec::checked_source_bytes(artifact,&mut numeric,c);
+    b.record_observed(numeric.work,0,false)?;
+    let bytes=bytes?;b.charge(bytes.len()as u64*8,0)?;
+    if artifact["sha256"]!=format!("{:x}",Sha256::digest(&bytes)){return Err("E_INTEGRITY: delivered WAV hash".into())}
+    let mut input=hound::WavReader::new(std::io::Cursor::new(bytes))?;
+    let spec=input.spec();
+    let n=usize::try_from(input.duration())?;
+    if spec.sample_format!=hound::SampleFormat::Int||spec.channels!=2||spec.sample_rate as usize!=rate||
+        !matches!(spec.bits_per_sample,16|24|32)||n<128||n>observation_capacity(b,96)?{
+        return Err("E_SHAPE: delivered stereo sample extent or clock".into())
+    }
+    let scale=(1u64<<(spec.bits_per_sample-1))as f64;
+    let mut planar=vec![0.;n*2];let mut clipped=0usize;let mut total=0usize;
+    for (i,s) in input.samples::<i32>().enumerate(){
+        if i%1024==0{b.charge(1024*32,0)?;}
+        if i>=2*n{return Err("E_SHAPE: WAV extent".into())}
+        let code=f64::from(s?);
+        if code.abs()>=scale-1.{clipped+=1;}
+        planar[(i%2)*n+i/2]=code/scale;total+=1;
+    }
+    if total!=2*n{return Err("E_INCOMPLETE: truncated waveform".into())}
+    Ok((vec![1,2,n],planar,clipped as f64/total as f64))
+}
+
+// Compare pitch-class motion and accent recurrence across window boundaries.
+// The ring contains measurements of this job only. It never trains a producer.
+#[derive(Clone,Copy,Default)]
+struct Event{chroma:[f64;12],energy:f64}
+impl Event{
+    fn measure(x:&[f64],n:usize,lo:usize,hi:usize,rate:usize,b:&mut Budget<'_>)->Result<Self>{
+        let mut event=Self::default();let width=hi-lo;
+        b.charge(width as u64*2048+8192,0)?;
+        let taper=(0..width).map(|i|0.5-0.5*libm::cos(std::f64::consts::TAU*i as f64/(width-1)as f64)).collect::<Vec<_>>();
+        for channel in 0..2{
+            let signal=&x[channel*n+lo..channel*n+hi];
+            let mean=signal.iter().sum::<f64>()/width as f64;
+            let data=signal.iter().zip(&taper).map(|(v,t)|(v-mean)*t).collect::<Vec<_>>();
+            event.energy+=rms(signal)*0.5;
+            for note in 0..60{
+                let hz=55.*libm::exp2(note as f64/12.);
+                let a=2.*libm::cos(std::f64::consts::TAU*hz/rate as f64);
+                let(mut l1,mut l2)=(0.,0.);
+                for &v in &data{let y=v+a*l1-l2;l2=l1;l1=y;}
+                event.chroma[note%12]+=libm::sqrt((l1*l1+l2*l2-a*l1*l2).max(0.));
+            }
+        }
+        let norm=event.chroma.iter().sum::<f64>().max(1e-10);
+        for x in &mut event.chroma{*x/=norm;}
+        Ok(event)
+    }
+    fn distance(self,other:Self)->f64{
+        self.chroma.iter().zip(other.chroma).map(|(x,y)|(x-y).abs()).sum::<f64>()*0.5
+    }
+}
+struct Structure{
+    ring:Vec<[Event;2]>,count:usize,chroma:f64,accent:f64,returns:f64,comparisons:usize,
+}
+impl Structure{
+    fn next(&mut self,events:[Event;2]){
+        let [x,y]=events;
+        self.chroma+=x.distance(y);
+        if self.count>0{
+            let [p,q]=self.ring[(self.count-1)%256];
+            self.accent+=((x.energy-p.energy).max(0.)-(y.energy-q.energy).max(0.)).abs();
+        }
+        for lag in [1,2,3,4,6,8,12,16,24,32,48,64,96,128,192,256]{
+            if lag>self.count{break}
+            let [p,q]=self.ring[(self.count-lag)%256];
+            self.returns+=(x.distance(p)-y.distance(q)).abs();
+            self.comparisons+=1;
+        }
+        self.ring[self.count%256]=events;self.count+=1;
+    }
+}
+
+pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,
+                      b:&mut Budget<'_>,c:&AtomicBool)->Result<Value>{
+    let payload=&result["objects"][1]["payload"];
+    let actual=target["signal"]=="exported-pcm/1";
+    let (shape,out,clip)=if actual{delivered(result,rate,b,c)?}else{
+        let (shape,out)=tensor(&payload["audio"],3,observation_capacity(b,160)?)?;
+        (shape,out,0.)
+    };
+    let mut music=if actual&&!voice{
+        if b.limits.memory_bytes<1<<20{return Err("E_RESOURCE_EXHAUSTED: music comparison".into())}
+        Some(Structure{ring:vec![[Event::default();2];256],count:0,chroma:0.,accent:0.,returns:0.,comparisons:0})
+    }else{None};
     let duration=if voice{usize::try_from(payload["timeline"]["end"].as_u64().ok_or("E_SHAPE: vocal crop")?)?}else{shape[2]};
     let frames=usize::try_from(target["shape"][2].as_u64().ok_or("E_SHAPE: PCM extent")?)?;
-    if shape[1]!=2||duration<128||duration>shape[2]||frames<128||target["sampleRate"]!=rate{
+    if actual&&duration!=shape[2]||shape[1]!=2||duration<128||duration>shape[2]||frames<128||target["sampleRate"]!=rate{
         return Err("E_SHAPE: complete matched stereo clock required".into())
     }
     let longest=frames.max(duration);
@@ -42,7 +134,13 @@ pub(super) fn observe(payload:&Value,target:&Value,voice:bool,rate:usize,mut fil
                 y[channel*m+i]=f64::from(i16::from_le_bytes([block[pos],block[pos+1]]))/32768.;
             }
         }
-        let rms=|samples:&[f64]|libm::sqrt(samples.iter().map(|x|x*x).sum::<f64>()/samples.len()as f64);
+        if let Some(structure)=music.as_mut(){
+            let bins=(n.min(m)/(rate/10).max(128)).max(1);
+            for j in 0..bins{
+                structure.next([Event::measure(&x,n,n*j/bins,n*(j+1)/bins,rate,b)?,
+                    Event::measure(&y,m,m*j/bins,m*(j+1)/bins,rate,b)?]);
+            }
+        }
         let now=[rms(&x),rms(&y)];
         if section>0{contour+=((now[0]-previous[0])-(now[1]-previous[1])).abs();}
         for lag in [1,2,4,8,16,32]{
@@ -77,6 +175,16 @@ pub(super) fn observe(payload:&Value,target:&Value,voice:bool,rate:usize,mut fil
     observation["sectionRecurrence"]=json!(returns/pairs.max(1)as f64);
     observation["levelError"]=json!(level/count as f64);
     observation["worstSection"]=json!(worst);
+    if actual{
+        observation["exportedSamples"]=json!(duration);
+        observation["clippedFraction"]=json!(clip);
+    }
+    if let Some(m)=music{
+        observation["pitchClassPath"]=json!(m.chroma/m.count as f64);
+        observation["onsetPath"]=json!(m.accent/m.count.saturating_sub(1).max(1)as f64);
+        observation["thematicRecurrence"]=json!(m.returns/m.comparisons.max(1)as f64);
+        observation["recurrencePairs"]=json!(m.comparisons);
+    }
     if voice{
         let segments=payload["timeline"]["segments"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: scored vocal segments")?;
         let notes=payload["notes"].as_array().ok_or("E_SHAPE: produced note sequence")?;

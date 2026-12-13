@@ -569,7 +569,7 @@ impl NativeSession{
                     let rate=usize::try_from(r["objects"][0]["payload"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual produced audio clock")?)?;
                     let observed=if let Some(file)=pcm{
                         if profile==6&&p["notes"]!=case["notes"]{return Err("E_INTEGRITY: altered note request".into())}
-                        phone_pcm::observe(p,target,profile==6,rate,file,b)?
+                        phone_pcm::observe(&r,target,profile==6,rate,file,b,&cancel)?
                     }else{acoustic(p,target,profile==6,rate,extended,b)?};
                     (observed,"acoustic reference only, excludes musical intent, language and speaker identity")
                 },
