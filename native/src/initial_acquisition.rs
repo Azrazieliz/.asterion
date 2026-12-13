@@ -124,16 +124,12 @@ fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Resu
     let profile = Profile::parse(operative::field(request, "profile")?)?;
     let authority = &request["authority"];
     let domain = if let Some(g) = grant {
-        exact(
-            authority,
-            &[
-                "partition",
-                "learningAllowed",
-                "sealedTruth",
-                "originals",
-                "maximumStorageBytes",
-            ],
-        )?;
+        let mut allowed=vec!["partition","learningAllowed","sealedTruth","originals","maximumStorageBytes"];
+        if authority.get("refinementFocus").is_some(){
+            operative::field(authority,"refinementFocus")?;
+            allowed.push("refinementFocus");
+        }
+        exact(authority,&allowed)?;
         if authority["maximumStorageBytes"].as_u64() != Some(g.maximum) {
             return Err("E_PERMISSION: private storage grant differs from signed envelope".into());
         }
@@ -254,7 +250,30 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         "maximumSteps":10000000,"maximumSampleBytes":REQUEST,"maximumStages":128,
         "maximumScheduleWeight":1048576,"learningRateRange":[1e-10,1.0],
         "weightDecayRange":[0.0,1.0],"gradientClipRange":[1e-9,10000.0]});
-    owned_graph::admit(&request["proposal"], &enrollment, &authority, &json!({}), b)
+    let mut checked=owned_graph::admit(&request["proposal"], &enrollment, &authority, &json!({}), b)?;
+    if let Some(component)=request["authority"]["refinementFocus"].as_str(){
+        // Select by graph incidence, never by a parameter-name prefix.
+        // An edge reached by another component freezes the entire tensor,
+        // including its decay, optimizer clocks and evidence.
+        let mut selected=BTreeSet::new();
+        let mut protected=BTreeSet::new();
+        let stages=checked.recipe["stages"].as_array().ok_or("E_MODEL: acquisition stages")?;
+        for stage in stages{
+            let graph=checked.graphs.get(operative::field(stage,"graph")?).ok_or("E_MODEL: unresolved component")?;
+            for parameter in graph["parameters"].as_object().ok_or("E_MODEL: component bank")?.values(){
+                b.branch()?;
+                let key=operative::field(parameter,"acquisitionKey")?.to_owned();
+                if stage["corpus"]==component{selected.insert(key);}else{protected.insert(key);}
+            }
+        }
+        selected.retain(|name|!protected.contains(name));
+        if selected.is_empty()||protected.is_empty(){
+            return Err("E_INCOMPATIBLE: no independently trainable component for this focus".into())
+        }
+        checked.recipe["exclusiveParameters"]=json!(selected);
+        checked.recipe["refinementFocus"]=json!(component);
+    }
+    Ok(checked)
 }
 
 fn checkpoint(
@@ -428,6 +447,9 @@ fn advance(
     );
     let mut request = parse(bytes, &mut b)?;
     authorize(&request, grant, &mut b)?;
+    if request["authority"].get("refinementFocus").is_some()&&parent.is_none(){
+        return Err("E_PERMISSION: targeted acquisition requires an authenticated predecessor".into())
+    }
     let revision = format!("{:x}", Sha256::digest(bytes));
     let signer = signer.to_string();
     let mut base=Value::Null;

@@ -1150,6 +1150,12 @@ pub(super) fn admit_checked(
     let catalog = arch["parameters"]
         .as_object()
         .ok_or("E_MODEL: parameter catalog")?;
+    let exclusive=recipe.get("exclusiveParameters").map(keys).transpose()?;
+    let actual=if let Some(selected)=&exclusive{
+        let delta=keys(&proof["refinementMovedParameters"])?;
+        if delta.is_empty()||!delta.is_subset(selected){return Err("E_EVIDENCE: focused parameter movement required".into())}
+        Some(delta)
+    }else{None};
     let moved = keys(&proof["movedParameters"])?;
     if moved.iter().any(|k| !catalog.contains_key(*k))
         || keys(&proof["changedParameters"])?
@@ -1179,6 +1185,9 @@ pub(super) fn admit_checked(
         };
         graph.role(c, plan, triple, b)?;
         graph.collect(b)?;
+        if recipe["refinementFocus"]==c&&actual.as_ref().is_some_and(|delta|graph.heads.is_disjoint(delta)){
+            return Err("E_EVIDENCE: selected prediction head did not change from its actual parent".into())
+        }
         if graph.heads.is_disjoint(&moved) {
             return Err(format!("E_EVIDENCE: {c} has no measured prediction-head movement").into());
         }
@@ -1220,6 +1229,15 @@ pub(super) fn admit_checked(
             || !pin(&row["tensor"]["sha256"])
         {
             return Err("E_INTEGRITY: tensor shape, type or original digest changed".into());
+        }
+        if exclusive.as_ref().is_some_and(|keys|!keys.contains(wire.as_str())){
+            let original=&proof["refinementBase"]["parameters"][wire];
+            if row["step"]!=original["step"]||row["acquisition"]!=original["acquisition"]||
+                row["tensor"]["sha256"]!=original["tensorSha256"]||row["first"]["sha256"]!=original["firstSha256"]||
+                row["second"]["sha256"]!=original["secondSha256"]||!pin(&original["firstSha256"])||!pin(&original["secondSha256"]){
+                return Err("E_INTEGRITY: frozen optimizer state or provenance changed".into())
+            }
+            continue
         }
         confirm_refined(
             row,

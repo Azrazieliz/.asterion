@@ -366,6 +366,15 @@ impl<'a> Parameters<'a>{
                 loss+=v;put(&mut gradients,edge.to_owned(),record,b)?;
             }
             if !loss.is_finite(){return Err("E_NUMERIC: combined acquisition loss".into());}
+            if trainable.is_empty(){
+                // Retain a forward observation, discard all scratch adjoints.
+                let digest=hash_value("native-acquisition-objectives",&json!({"graph":stage["graph"],"objectives":stage["objectives"]}),b,c)?;
+                for key in values.keys().cloned().collect::<Vec<_>>(){remove(&mut values,&key,b)?;}
+                for key in gradients.keys().cloned().collect::<Vec<_>>(){remove(&mut gradients,&key,b)?;}
+                self.prune(&values,&gradients,&merged,b,c)?;
+                return Ok(json!({"step":step+1,"stage":field(stage,"name")?,"sample":ordinal,"evidence":sample["evidence"],
+                    "loss":loss,"gradientNorm":0.0,"objective":digest,"optimizerSkipped":true}))
+            }
             // Reverse traversal counts graph nodes, never sampled corpus rows.
             let mut reverse_index=0usize;
             while reverse_index<nodes.len(){

@@ -44,7 +44,12 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     let mut lineage=serde_json::Map::new();
     for(name,row)in rows{
         b.branch()?;
-        lineage.insert(name.clone(),json!({"step":row["step"],"acquisition":row["acquisition"],"tensorSha256":row["tensor"]["sha256"]}));
+        let mut old=json!({"step":row["step"],"acquisition":row["acquisition"],"tensorSha256":row["tensor"]["sha256"]});
+        if checked.recipe.get("exclusiveParameters").is_some(){
+            old["firstSha256"]=row["first"]["sha256"].clone();
+            old["secondSha256"]=row["second"]["sha256"].clone();
+        }
+        lineage.insert(name.clone(),old);
     }
     let base=json!({"schema":"asterion.native-refinement-base/1","requestSha256":format!("{:x}",Sha256::digest(parent.request)),
         "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress)),"signerSha256":key.to_string(),"parameters":lineage});

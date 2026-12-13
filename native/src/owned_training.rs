@@ -471,6 +471,16 @@ pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,input
         let end=start.saturating_add(call_steps).min(steps);
         if warm.is_some()&&!checkpoint.is_null(){return Err("E_STALE: inherited parameters cannot replace a continued checkpoint".into());}
         let parameter_checkpoint=warm.unwrap_or(checkpoint);
+        let mut focused=BTreeSet::new();
+        let updates=if let Some(roster)=recipe.get("exclusiveParameters"){
+            if parameter_checkpoint.is_null(){return Err("E_PERMISSION: focused updates require actual previous state".into())}
+            for item in roster.as_array().ok_or("E_TYPE: exclusive parameter roster")?{
+                let key=item.as_str().ok_or("E_TYPE: exclusive parameter")?;
+                if !trainable.contains(key)||!focused.insert(key.to_owned()){return Err("E_PERMISSION: unknown or repeated focus".into())}
+            }
+            if focused.is_empty()||recipe["refinementFocus"].as_str().is_none(){return Err("E_MODEL: empty component focus".into())}
+            &focused
+        }else{&trainable};
         let mut parameters=BTreeMap::new();
         let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,&needed,&trainable,declarations,parameter_checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
         if disk.is_none(){for name in &needed{
@@ -549,8 +559,11 @@ pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,input
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
             let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).map(Arc::as_ref).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
                 else{&samples[rows[usize::try_from(ordinal)?]]};
+            let frozen=!focused.is_empty()&&stage["corpus"]!=recipe["refinementFocus"];
+            let none=BTreeSet::new();
+            let active=if frozen{&none}else{updates};
             if let Some(disk)=disk.as_mut(){
-                last=disk.step(graph,stage,sample,step,ordinal,&trainable,declarations,source,parse,[rate,decay,beta1,beta2,epsilon,clipping],&mut changed,&mut lineage,b,c)?;
+                last=disk.step(graph,stage,sample,step,ordinal,active,declarations,source,parse,[rate,decay,beta1,beta2,epsilon,clipping],&mut changed,&mut lineage,b,c)?;
                 cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
             }
             let frame=b.live_bytes;let before=lineage.held;
@@ -574,10 +587,15 @@ pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,input
                     let(value,gradient)=objective(prediction,&target,validity.as_ref(),objective_spec,b,c)?;loss+=value;add_gradient(&mut tape,edge,gradient,b)?;
                 }
                 if !loss.is_finite(){return Err("E_NUMERIC: actual combined acquisition loss".into());}
+                if frozen{
+                    let digest=hash_value("native-acquisition-objectives",&json!({"graph":stage["graph"],"objectives":stage["objectives"]}),b,c)?;
+                    return Ok(json!({"step":step+1,"stage":name,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,
+                        "gradientNorm":0.0,"objective":digest,"optimizerSkipped":true}))
+                }
                 reverse(graph,&mut tape,b,c)?;
                 let mut gradients=BTreeMap::<String,Vec<f64>>::new();
                 for(local,descriptor)in graph["parameters"].as_object().ok_or("E_MODEL: graph parameter map")?{
-                    let name=field(descriptor,"acquisitionKey")?;if !trainable.contains(name){continue;}
+                    let name=field(descriptor,"acquisitionKey")?;if !active.contains(name){continue;}
                     if let Some(gradient)=tape.gradients.remove(local){
                         if let Some(existing)=gradients.get_mut(name){for(a,z)in existing.iter_mut().zip(gradient){*a+=z;}}
                         else{gradients.insert(name.to_owned(),gradient);}
