@@ -48,11 +48,21 @@ fn edition_vector(q:&Value,side:&str,b:&mut Budget<'_>)->Result<BTreeMap<String,
     for rule in rules{
         b.charge(2048,0)?;
         let name=format!("{}:{}",operative::field(rule,"profile")?,operative::field(rule,"namespace")?);
-        let role=if pins.contains_key(&name){name}else{format!("parent:{name}")};
-        if !keys.insert(role.clone())||pins.get(&role).map(String::as_str)!=Some(operative::field(rule,"sha256")?){
+        let role=if pins.get(&name).is_some_and(|v|!crate::native_competence::knowledge_absent(&name,v)){name}else{format!("parent:{name}")};
+        if crate::native_competence::knowledge_absent(&role,operative::field(rule,"sha256")?)||!keys.insert(role.clone())||pins.get(&role).map(String::as_str)!=Some(operative::field(rule,"sha256")?){
             return Err("E_STALE: Knowledge projection and transitive pins differ".into())
         }
         decode_hex::<32>(operative::field(rule,"revision")?)?;
+    }
+    let other=if side=="baseline"{"candidate"}else{"baseline"};
+    for (role,sha) in &pins{
+        if crate::native_competence::knowledge_absent(role,sha){
+            let opposite=operative::field(&q["edition"][other]["dependencies"],role)?;
+            if keys.contains(role)||crate::native_competence::knowledge_absent(role,opposite){
+                return Err("E_INTEGRITY: absence cannot supply a rule or occur on both sides".into())
+            }
+            keys.insert(role.clone());
+        }
     }
     if pins.keys().any(|k|k!="E07"&&!keys.contains(k)&&!(q["profile"]=="E06"&&k.starts_with("parent:"))){
         return Err("E_INCOMPLETE: missing projected operator".into())
@@ -469,6 +479,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="0cc0123f9d72760b285b02be659ad6e65d54adc1b48a2a40936bab301c02ade7"&&
             allocation.policy.evaluator_revision!="9fce2ce5182d8ae894cc6b137d05b697e148b232d37c9bedaf8b8200eb25f170"&&
             allocation.policy.evaluator_revision!="6b1b47a454d9aa5f1fec66aff54e3b983a7c5f237e90ad613752da5ce96a9602"&&
             allocation.policy.evaluator_revision!="b482264c2f79c226379da48e6957555512eb73dfe6013c0d1c3880a19531165b"&&

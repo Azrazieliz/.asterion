@@ -44,6 +44,20 @@ fn label(s:&str)->Result<()> {
     if s.is_empty() || s.chars().any(char::is_control) { return Err("E_TYPE: empty or control-bearing competence identity".into()); }
     Ok(())
 }
+// A matched experiment can introduce or retire a Knowledge identity.
+// Absence is an explicit, role-specific comparison state. It is never a
+// package pin, an interpreter or permission to omit a real prior dependency.
+pub(crate) fn knowledge_absent(role:&str,digest:&str)->bool{
+    use sha2::{Digest as _,Sha256};
+    let identity=role.strip_prefix("parent:").unwrap_or(role);
+    let Some((kind,namespace))=identity.split_once(':')else{return false};
+    if !matches!(kind,"K01"|"K02"|"K03"|"K04"|"K05"|"K06"|"K07")||namespace.is_empty(){return false}
+    format!("{:x}",Sha256::digest(format!("asterion.knowledge.absent/1/{role}").as_bytes()))==digest
+}
+fn same_inventory(a:&BTreeMap<String,String>,z:&BTreeMap<String,String>)->bool{
+    let present=|pair:&(&String,&String)|!knowledge_absent(pair.0,pair.1);
+    a.iter().filter(present).eq(z.iter().filter(present))
+}
 impl Contract {
     pub(crate) fn digest(&self)->Result<String>{operative::digest("competence-contract",&serde_json::to_value(self)?)}
     pub(crate) fn dependency_changed(&self)->bool { self.dependencies_before!=self.dependencies_after }
@@ -116,7 +130,10 @@ impl Contract {
     }
     pub(crate) fn preserves_inventory(&self, old:&Contract)->Result<()> {
         if self.baseline!=old.candidate||self.baseline_sha256!=old.candidate_sha256||self.profile!=old.profile||
-            self.baseline_architecture!=old.candidate_architecture||self.dependencies_before!=old.dependencies_after {
+            self.baseline_architecture!=old.candidate_architecture||
+            !(self.dependencies_before==old.dependencies_after||
+                (self.activation=="whole_revision"&&old.activation=="whole_revision"&&matches!(self.profile.as_str(),"E03"|"E06")&&
+                    same_inventory(&self.dependencies_before,&old.dependencies_after))) {
             return Err("E_STALE: competence predecessor identity or dependency vector".into());
         }
         for (id,prior) in &old.capabilities {
