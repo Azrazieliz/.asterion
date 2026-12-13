@@ -7,6 +7,14 @@ use std::{collections::BTreeMap,fs,io::{Read,Write}};
 
 pub(super) struct Parent<'a>{pub request:&'a [u8],pub progress:&'a [u8],pub grant:&'a Grant}
 
+fn same_moment_dynamics(previous:&Value,next:&Value)->bool{
+    // Learning rate, regularization, epsilon and clipping may be refined
+    // within the newly admitted numerical policy. Adam's moments and bias
+    // correction retain their original beta dynamics and cumulative clocks.
+    previous["kind"]==next["kind"]&&[("beta1",0.9),("beta2",0.999)].iter().all(|(name,default)|
+        previous[*name].as_f64().unwrap_or(*default)==next[*name].as_f64().unwrap_or(*default))
+}
+
 pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Checked,
     key:Digest,target:&Work,initial:bool,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let source=parse(parent.request,b)?;
@@ -28,7 +36,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     // No implicit topology migration, parameter truncation or optimizer reset.
     // Rejection preserves the operational revision and its complete journal.
     if prior.parameters!=checked.parameters||prior.graphs!=checked.graphs||
-        prior.program["policy"]["optimizer"]!=checked.program["policy"]["optimizer"]{
+        !same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"]){
         return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
     }
     bootstrap_component_admission::admit(&source,&proof,b)?;
