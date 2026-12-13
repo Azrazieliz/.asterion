@@ -57,6 +57,43 @@ fn semantic_references(v:&Value,out:&mut BTreeSet<String>){match v{
     Value::String(s)=>{if SemanticId::from_str(s).is_ok(){out.insert(s.clone());}},
     Value::Array(a)=>for x in a{semantic_references(x,out);},
     Value::Object(o)=>for x in o.values(){semantic_references(x,out);},_=>{}}}
+// An explicit rebind can move only to a different revision of the same
+// upstream Knowledge. All unchanged operators must remain byte-equivalent
+// in the semantic projection, including any transitive parent.
+fn check_rebind(prev:&Value,next:&Value,deps:&Value)->Result<()>{
+    let before=prev["parents"].as_array().ok_or("E_TYPE: previous Knowledge dependencies")?;
+    let after=next["parents"].as_array().ok_or("E_TYPE: next Knowledge dependencies")?;
+    let pins=deps.as_array().ok_or("E_TYPE: manifest dependencies")?;
+    if before.len()!=after.len()||after.len()!=pins.len()||after.len()>2{
+        return Err("E_CONFLICT: Knowledge dependency arity changed".into())
+    }
+    let mut changes=Vec::new();
+    for (prior,row) in before.iter().zip(after){
+        let pin=pins.iter().find(|p|p["namespace"]==row["namespace"]).ok_or("E_INTEGRITY: missing dependency pin")?;
+        if prior["namespace"]!=row["namespace"]||prior["profile"]!=row["profile"]||
+            pin["class"]!=3||pin["policy"]["embeddedVisualRule"]!=true||pin["policy"]["profile"]!=row["profile"]||
+            pin["revision"]!=row["revision"]||pin["manifestChunk"]!=row["manifestChunk"]||pin["policy"]["sha256"]!=row["sha256"]{
+            return Err("E_INTEGRITY: exact dependency identity, role and representation required".into())
+        }
+        if prior["revision"]==row["revision"]{
+            if prior!=row{return Err("E_CONFLICT: unchanged revision has different mechanisms".into())}
+        }else{
+            if prior["sha256"]==row["sha256"]||prior["manifestChunk"]==row["manifestChunk"]{
+                return Err("E_INTEGRITY: replacement must have independent signed bytes".into())
+            }
+            changes.push(json!({"profile":row["profile"],"namespace":row["namespace"],
+                "from":prior["revision"],"to":row["revision"],"previousSha":prior["sha256"],
+                "previousManifest":prior["manifestChunk"],"sha256":row["sha256"],"manifestChunk":row["manifestChunk"]}));
+        }
+    }
+    let report=&next["evaluation"];
+    if !changes.is_empty()&&(report["dependencyChanges"]!=Value::Array(changes)||
+        !(report["previousComposedChannelMAE"].is_array()&&report["composedChannelMAE"].is_array()||
+          report["previousJointToneDeviation"].is_array()&&report["jointToneDeviation"].is_array())){
+        return Err("E_INCOMPLETE: rebind needs paired chain comparison and previous pins".into())
+    }
+    Ok(())
+}
 fn stored_record(store:&impl ChunkRead,manifest:&RevisionManifest,id:&str,memory:u64)->Result<(String,Value,Digest)>{
     let semantic=SemanticId::from_str(id)?;
     if semantic.namespace!=manifest.namespace{return Err("E_SCOPE: foreign canonical record lookup".into());}
@@ -519,8 +556,9 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                         let next=&record["payload"]["data"]["visualStudy"];
                         let before=prev["originals"].as_array().ok_or("E_INTEGRITY: previous study evidence")?;
                         let after=next["originals"].as_array().ok_or("E_INCOMPLETE: successor evidence")?;
+                        check_rebind(prev,next,&q["dependencies"])?;
                         if prev["written"].as_array().is_some_and(|old|next["written"].as_array().is_none_or(|new|!new.starts_with(old)))||
-                            next["previousRevision"]!=q["expectedRevision"]||!after.starts_with(before)||prev["parents"]!=next["parents"]{
+                            next["previousRevision"]!=q["expectedRevision"]||!after.starts_with(before){
                             return Err("E_CONFLICT: study revision must retain exact originals, operator dependencies and parent".into())
                         }
                     }

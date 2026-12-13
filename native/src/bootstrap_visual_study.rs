@@ -517,6 +517,49 @@ impl NativeSession{
             "strength":{"op":"input","path":"/strength"}}}),report)
         };
 
+        // A rebind is an explicit new candidate. Re-evaluate the *old*
+        // complete chain on the same incoming original, not the output of
+        // the replacement parents. The writer also checks the previous pins.
+        if let Some(old)=q.get("previousParents"){
+            let original=old.as_array().filter(|v|!v.is_empty()&&v.len()==parents.len())
+                .ok_or("E_CONFLICT: dependency arity changed")?;
+            if !matches!(profile,"K02"|"K04")||q["predecessor"].is_null(){
+                return Err("E_TYPE: dependent visual study required".into())
+            }
+            let mut changes=Vec::new();
+            for (prior,next) in original.iter().zip(parents){
+                if prior["profile"]!=next["profile"]||prior["namespace"]!=next["namespace"]||
+                    prior["strength"].as_f64()!=Some(1.0){
+                    return Err("E_CONFLICT: preserve parent roles and namespaces".into())
+                }
+                if prior["revision"]!=next["revision"]{
+                    changes.push(json!({"profile":next["profile"],"namespace":next["namespace"],
+                        "from":prior["revision"],"to":next["revision"],"previousSha":prior["sha256"],
+                        "previousManifest":prior["manifestChunk"],"sha256":next["sha256"],"manifestChunk":next["manifestChunk"]}));
+                }else if prior!=next{return Err("E_CONFLICT: unchanged pin has different program".into())}
+            }
+            if changes.is_empty(){return Err("E_STALE: no changed parent revisions".into())}
+            let mut chain=original.clone();
+            chain.push(q["predecessor"].clone());
+            let i=if profile=="K02"{input.len()-2}else{input.len()-1};
+            let side=if profile=="K02"&&report["detailExtent"]==64{64}else{SIDE};
+            let decode=|i:usize|->Result<Vec<u8>>{
+                if side==SIDE{Ok(rows[i].raw.clone())}
+                else{Ok(crate::native_session::decode_hex::<16384>(nonempty(&input[i],"detailRgba")?)?.to_vec())}
+            };
+            let raw=decode(i)?;
+            let values=(0..4).flat_map(|c|raw.chunks_exact(4).map(move|p|p[c]as f64/127.5-1.)).collect::<Vec<_>>();
+            let t=crate::visual_transfer::apply(json!({"shape":[1,4,side,side],"values":values}),&Value::Array(chain),b)?;
+            let pixels=(0..side*side).map(|j|std::array::from_fn(|c|(t["values"][c*side*side+j].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect::<Vec<Rgb>>();
+            if profile=="K02"{
+                let target=decode(i+1)?.chunks_exact(4).map(|p|std::array::from_fn(|c|p[c]as f64/255.)).collect::<Vec<Rgb>>();
+                report["previousComposedChannelMAE"]=json!(distance(&pixels,&target));
+                report.as_object_mut().ok_or("E_TYPE: comparison")?.remove("previousChannelMAE");
+            }else{
+                report["previousJointToneDeviation"]=json!(distance(&signature(&pixels,profile,33),&signature(&rows[i].pixels,profile,33)));
+            }
+            report["dependencyChanges"]=Value::Array(changes);
+        }
         report["contextWindows"]=json!(coverage);
         let relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
         if !relations.is_null(){
