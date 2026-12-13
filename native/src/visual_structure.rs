@@ -93,6 +93,8 @@ pub(crate) fn paired(before:&[Vec<Rgb>],after:&[Vec<Rgb>],baseline:&[Vec<Rgb>],s
             }
         }
     }
+    let unchanged:Rgb=std::array::from_fn(|c|before[last].iter().zip(&after[last])
+        .map(|(x,y)|(x[c]-y[c]).abs()).sum::<f64>()/(side*side)as f64);
     let mut best=None;let mut alternatives=Vec::new();
     for penalty in [0.,0.00001,0.001,0.1]{
         let mut a=normal;
@@ -122,12 +124,14 @@ pub(crate) fn paired(before:&[Vec<Rgb>],after:&[Vec<Rgb>],baseline:&[Vec<Rgb>],s
             }
         }
         let loss=errors.iter().copied().sum::<f64>();
-        alternatives.push(json!({"ridge":penalty,"channelMAE":errors}));
+        let safe=(0..3).all(|c|errors[c]<=unchanged[c]+1./255.)&&(0..3).any(|c|errors[c]+1./255. < unchanged[c]);
+        alternatives.push(json!({"ridge":penalty,"channelMAE":errors,"preservesChannels":safe}));
+        if !safe{continue}
         if best.as_ref().is_none_or(|(e,_,_) : &(f64,usize,Structure)|loss<*e){
             best=Some((loss,alternatives.len()-1,m))
         }
     }
-    let (_,choice,model)=best.ok_or("E_INCOMPLETE: residual fit")?;
+    let (_,choice,model)=best.ok_or("E_INCONCLUSIVE: paired structural corrections did not improve the preserved channels")?;
     Ok((model,json!({"method":"aligned band residual regression","selected":choice,"alternatives":alternatives,
         "active":choice!=0,"independentQuality":"unevaluated"})))
 }

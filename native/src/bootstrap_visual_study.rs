@@ -103,11 +103,12 @@ fn fit(profile:&str,rows:&[Study],b:&mut Budget<'_>)->Result<(Transfer,Value)>{
     let sum=weights.iter().sum::<f64>();
     for w in &mut weights{*w/=sum;}
     let mut control=None;
-    for variant in 0..3{
+    for variant in 0..(if paired{4}else{3}){
         b.charge((rows.len()*N*320) as u64,0)?;
         let (model,errors)=if paired{
-            let lambda=[0.0001,0.01,0.1][variant];
-            let model=fit_pairs(train,lambda)?;
+            let model=if variant==3{
+                Transfer::Affine{rows:[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]}
+            }else{fit_pairs(train,[0.0001,0.01,0.1][variant])?};
             let prediction=check[0].pixels.iter().map(|p|model.predict(*p,0.,0.,[0.;3]).map(|x|x.clamp(0.,1.))).collect::<Vec<_>>();
             control=Some(distance(&check[0].pixels,&check[1].pixels));
             (model,distance(&prediction,&check[1].pixels))
@@ -128,17 +129,19 @@ fn fit(profile:&str,rows:&[Study],b:&mut Budget<'_>)->Result<(Transfer,Value)>{
                 ((i/8)as f64+0.5)/8.,[i as f64/32.;3])).collect::<Vec<_>>();
             (model,distance(&prediction,&target))
         };
+        if model.validate().is_err()&&paired{
+            report.push(json!({"variant":variant,"state":"unstable"}));
+            continue
+        }
         model.validate()?;
         let worst=errors.iter().copied().fold(0.,f64::max);
         report.push(json!({"variant":variant,"channelMAE":errors,"worstChannel":worst}));
-        choices.push((worst,model,errors));
+        choices.push((variant,(worst,model,errors)));
     }
-    let (index,(_,model,error))=choices.into_iter().enumerate().min_by(|a,z|a.1.0.total_cmp(&z.1.0)).ok_or("E_INCOMPLETE: no operator")?;
-    if let Some(base)=control{
-        if (0..3).any(|c|error[c]>base[c]+1./255.)||!(0..3).any(|c|error[c]+1./255. < base[c]){
-            return Err("E_INCONCLUSIVE: paired mapping did not improve unseen colours while preserving the other channels".into())
-        }
-    }else if error.iter().any(|x|*x>0.25){
+    let (index,(_,model,error))=choices.into_iter().min_by(|a,z|a.1.0.total_cmp(&z.1.0)).ok_or("E_INCOMPLETE: no operator")?;
+    // K02 admission is made after fitting the contextual correction. A
+    // colour-only gate would reject a pure change of edges or line weight.
+    if !paired&&error.iter().any(|x|*x>0.25){
         return Err("E_CONFLICT: independent example disagrees with the visual collection".into())
     }
     Ok((model,json!({"alternatives":report,"selected":index,"identityChannelMAE":control,
@@ -166,7 +169,8 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
         let range=em.object("transfer","native:representation",json!({"title":"Transfer timing to observed target activity",
             "minimumFrames":3,"preserves":["endpoints"],"unknown":["physical scale","joint identity","contact"]}),b)?;
         return Ok((json!({"motion.identity":[id],"motion.loops":[loop_id],"motion.dynamics":[dynamics],
-            "motion.interactions":[links],"motion.variation":[range]}),json!({}),roots))
+            "motion.interactions":[links],"motion.variation":[range]}),
+            json!({"motion":{"drivers":report["motion"]["drivers"],"periodic":false,"timeUnit":"second"}}),roots))
     }
     for row in rows{
         b.charge((N*256) as u64,0)?;
@@ -421,7 +425,32 @@ impl NativeSession{
                 x.push(pair[0].clone());y.push(pair[1].clone());
                 baseline.push(pair[0].iter().map(|p|model.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect());
             }
-            crate::visual_structure::paired(&x,&y,&baseline,side,b)?
+            let (structure,assessment)=crate::visual_structure::paired(&x,&y,&baseline,side,b)?;
+            let index=x.len()-1;
+            let source=&x[index];
+            let truth=&y[index];
+            let mut prediction=baseline[index].clone();
+            crate::visual_structure::render(source,&mut prediction,side,side,&[(structure.clone(),1.)],b)?;
+            let error=distance(&prediction,truth);
+            let unchanged=distance(source,truth);
+            if (0..3).any(|c|error[c]>unchanged[c]+1./255.)||!(0..3).any(|c|error[c]+1./255. < unchanged[c]){
+                return Err("E_INCONCLUSIVE: no transferable paired correction improved the selection pair without channel regression".into())
+            }
+            report["composedChannelMAE"]=json!(error);
+            report["unmodifiedChannelMAE"]=json!(unchanged);
+            if !q["predecessor"].is_null(){
+                let old=&q["predecessor"];
+                let prior:Transfer=serde_json::from_value(old["model"].clone())?;
+                prior.validate()?;
+                let mut control=source.iter().map(|p|prior.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect::<Vec<_>>();
+                if let Some(raw)=old.get("structure"){
+                    let prior:crate::visual_structure::Structure=serde_json::from_value(raw.clone())?;
+                    prior.check("K02")?;
+                    crate::visual_structure::render(source,&mut control,side,side,&[(prior,1.)],b)?;
+                }
+                report["previousComposedChannelMAE"]=json!(distance(&control,truth));
+            }
+            (structure,assessment)
         }else{crate::visual_structure::observe(profile,&images,side,b)?};
         let previous=&q["predecessor"];
         if !previous.is_null(){

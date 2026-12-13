@@ -51,6 +51,40 @@ fn block(a:&[u8],z:&[u8],x:i32,y:i32)->Option<(i32,i32)>{
     }}
     (next>best.0+75 && best.0<75*40).then_some((best.1,best.2))
 }
+// Follow material locations rather than integrating the velocity of an
+// unrelated point that later crosses the same screen cell. Missing matches
+// terminate that trajectory. Never wrap the last frame to the first.
+fn drivers(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<Value>{
+    let mut out=json!({});
+    for k in 0..16{
+        let (mut x,mut y)=(4+8*(k%4),4+8*(k/4));
+        let origin=[x,y];let mut path=vec![[0.;2]];
+        for pair in frames.windows(2){
+            b.charge(2*81*25*15,0)?;
+            let Some((dx,dy))=block(&pair[0],&pair[1],x,y)else{break};
+            let Some((u,v))=block(&pair[1],&pair[0],x+dx,y+dy)else{break};
+            if (dx+u).abs()+(dy+v).abs()>1{break}
+            x+=dx;y+=dy;
+            path.push([(x-origin[0])as f64/32.,(y-origin[1])as f64/32.]);
+        }
+        // Only full-span tracks can drive an independently supplied region.
+        if path.len()!=frames.len(){continue}
+        let mut slopes=Vec::<[f64;2]>::new();
+        for i in 0..path.len(){
+            slopes.push(std::array::from_fn(|axis|{
+                let a=path[i][axis]-path[i.saturating_sub(1)][axis];
+                let z=path[(i+1).min(path.len()-1)][axis]-path[i][axis];
+                if i==0{z}else if i==path.len()-1{a}else if a*z<=0.{0.}else{2.*a*z/(a+z)}
+            }));
+        }
+        let target=format!("screen/{}/{}",k/4,k%4);
+        out[&target]=json!({"basis":"observed-finite-hermite","frame":"normalised-screen-xy-down",
+            "target":target,"effect":"displacement","units":"frame-fraction","originPixels":origin,
+            "controls":path,"slopes":slopes,"samplesPerSecond":fps,"extent":[32,32]});
+    }
+    Ok(out)
+}
+
 pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     let mut tracks=Vec::new();let mut phase=vec![0.];let mut total=0.;
     let mut speeds=Vec::new();let mut uncertain=Vec::new();
@@ -74,19 +108,63 @@ pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<(Moti
     if total<=0.{return Err("E_INCONCLUSIVE: no measurable movement".into())}
     for v in &mut phase{*v/=total;}
     let m=Motion{kind:"Motion".into(),fps,tracks,phase};m.validate()?;
-    let report=json!({"motion":{"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
-        "clockHz":fps,"frame":"normalised screen","scope":"timing only, no inferred anatomical correspondences"},
+    let report=json!({"motion":{"drivers":drivers(frames,fps,b)?,"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
+        "clockHz":fps,"frame":"normalised screen","scope":"regional clocks and complete screen paths, no inferred anatomical correspondences"},
         "independentQuality":"unevaluated"});
     Ok((m,report))
+}
+
+// Match the activity of corresponding screen regions as well as total action.
+// Each regional clock is monotone. Their weighted mean therefore preserves
+// frame order and avoids independently shearing adjacent body regions.
+fn regional_clock(source:&[f64],t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<'_>)->Result<Vec<f64>>{
+    let pixels=w*h;let plane=t*pixels;
+    let mut clock=vec![0.;t];let mut mass=0.;
+    let mut trajectories=vec![[0.;16];t];
+    b.charge(plane as u64*128,0)?;
+    for f in 1..t{
+        b.check()?;
+        let mut increment=[0.;16];
+        for i in 0..pixels{
+            let cell=(4*(i/w)/h)*4+4*(i%w)/w;
+            for c in 0..4{let j=c*plane+f*pixels+i;increment[cell]+=(source[j]-source[j-pixels]).powi(2);}
+        }
+        let previous=trajectories[f-1];
+        for k in 0..16{trajectories[f][k]=previous[k]+libm::sqrt(increment[k]);}
+    }
+    for k in 0..16{
+        b.charge(t as u64*120,0)?;
+        if m.tracks.iter().any(|frame|frame[k].is_none())||trajectories[t-1][k]<=1e-10{continue}
+        let mut phase=vec![0.];let mut length=0.;
+        for frame in &m.tracks{
+            let [x,y]=frame[k].ok_or("E_INCOMPLETE: regional action")?;
+            length+=libm::sqrt(x*x+y*y);phase.push(length);
+        }
+        if length<=0.{continue}
+        let weight=libm::sqrt(length*trajectories[t-1][k]);
+        mass+=weight;
+        for f in 1..t-1{
+            let x=(phase.len()-1)as f64*f as f64/(t-1)as f64;
+            let u=x as usize;let v=x-u as f64;
+            let distance=(phase[u]*(1.-v)+phase[u+1]*v)/length*trajectories[t-1][k];
+            let j=trajectories.partition_point(|r|r[k]<distance).clamp(1,t-1);
+            let fpart=((distance-trajectories[j-1][k])/(trajectories[j][k]-trajectories[j-1][k]).max(1e-12)).clamp(0.,1.);
+            clock[f]+=weight*((j-1)as f64+fpart);
+        }
+    }
+    if mass==0.{return Ok(Vec::new())}
+    for v in &mut clock{*v/=mass;}
+    Ok(clock)
 }
 
 // The target's own action determines which frames correspond to a phase.
 // Match cumulative activity, preserving endpoints and every stationary
 // interval in the source law. Never assume source and target share bones.
-fn retime(values:&mut [Value],pixels:usize,t:usize,m:&Motion,gain:f64,b:&mut Budget<'_>)->Result<()>{
-    let plane=pixels*t;
+fn retime(values:&mut [Value],w:usize,h:usize,t:usize,m:&Motion,gain:f64,b:&mut Budget<'_>)->Result<()>{
+    let pixels=w*h;let plane=pixels*t;
     let mut source=Vec::with_capacity(4*plane);
     for v in values.iter(){source.push(v.as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: animation sample")?);}
+    let local=regional_clock(&source,t,w,h,m,b)?;
     let mut travel=vec![0.];let mut distance=0.;
     for f in 1..t{
         b.check()?;
@@ -105,7 +183,9 @@ fn retime(values:&mut [Value],pixels:usize,t:usize,m:&Motion,gain:f64,b:&mut Bud
         let required=distance*((1.-u)*m.phase[j]+u*m.phase[j+1]);
         let next=travel.partition_point(|&v|v<required).clamp(1,t-1);
         let phase=((required-travel[next-1])/(travel[next]-travel[next-1]).max(1e-12)).clamp(0.,1.);
-        let at=(1.-gain)*f as f64+gain*((next-1)as f64+phase);
+        let global=(next-1)as f64+phase;
+        let desired=if local.is_empty(){global}else{(global+local[f])*0.5};
+        let at=(1.-gain)*f as f64+gain*desired;
         let lo=(at as usize).min(t-2);let frac=at-lo as f64;
         for c in 0..4{for p in 0..pixels{
             let k=c*plane+lo*pixels+p;
@@ -124,7 +204,7 @@ pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Resul
     let plane=t.checked_mul(h).and_then(|x|x.checked_mul(w)).filter(|&n|n<=1<<24).ok_or("E_LIMIT: clip samples")?;
     let values=tensor["values"].as_array_mut().filter(|v|v.len()==plane*4).ok_or("E_SHAPE: animation samples")?;
     let extent=crate::native_program::value_bytes(models,1<<20,0)?;
-    let needed=extent*4+plane as u64*40+(w*h)as u64*320+65536;
+    let needed=extent*4+t as u64*180+plane as u64*40+(w*h)as u64*320+65536;
     if needed>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: clip Knowledge".into())}
     b.charge(plane as u64*160,0)?;
     let mut visual=Vec::new();let mut motion=false;
@@ -134,7 +214,7 @@ pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Resul
             motion=true;
             let m:Motion=serde_json::from_value(row["model"].clone())?;m.validate()?;
             let gain=row["strength"].as_f64().filter(|x|(0.0..=1.0).contains(x)).ok_or("E_RANGE: phase strength")?;
-            if gain>0.{retime(values,w*h,t,&m,gain,b)?;}
+            if gain>0.{retime(values,w,h,t,&m,gain,b)?;}
         }else{visual.push(row.clone());}
     }
     if !visual.is_empty(){
