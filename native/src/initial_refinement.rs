@@ -372,7 +372,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         // Populate the complete warm bank before evidence projection, which
         // may itself execute the expanded graph. Existing spans stay exact.
         let store=crate::native_session::acquisition_storage::Storage::open(&target.root,target.storage,Some(&proof["checkpoint"]),b)?;
-        store.admit_metadata((b.limits.memory_bytes/12).min(8<<20))?;
+        store.admit_metadata(b.limits.memory_bytes/8)?;
         let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);
         store.grant(reads.clone(),target.storage)?;
         let mut numeric=Numeric::new(b.limits.memory_bytes/2,b.limits.work-b.work);
@@ -395,7 +395,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_refined0(
     mut env:JNIEnv,_:JClass,request:JByteArray,previous:JByteArray,key:JByteArray,root:JByteArray,
     maximum:jni::sys::jlong,parent_request:JByteArray,parent_progress:JByteArray,parent_root:JByteArray)->jbyteArray{
     let run=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
-        let admission=host::begin_abi_admission()?;
+        let admission=host::begin_learning_admission()?;
         for(array,low,high)in [(&request,1,REQUEST),(&previous,0,PROGRESS),(&key,32,32),(&root,1,4096),
             (&parent_request,1,REQUEST),(&parent_progress,1,PROGRESS),(&parent_root,1,4096)]{
             let n=env.get_array_length(array)?;if n<low||n as usize>high{return Err("E_LIMIT: cumulative acquisition wire".into());}

@@ -4,7 +4,7 @@
 use super::{
     admit, authorize, bootstrap_authority, bootstrap_component_admission as roles, bootstrap_lower,
     checkpoint, host, json, operative, owned_graph, owned_training, parse, storage, value_bytes,
-    AtomicBool, Budget, Digest, Grant, Hash, Limits, Numeric, Result, Sha256, Value, MEMORY,
+    AtomicBool, Budget, Digest, Grant, Hash, Limits, Numeric, Result, Sha256, Value, learning_memory,
     PROGRESS, REQUEST,
 };
 use crate::native_session::{acquisition_storage::span_path, learning_cycle::Work};
@@ -220,8 +220,7 @@ pub(super) struct Reopened {
 fn budget(memory: u64, c: &AtomicBool) -> Result<Budget<'_>> {
     Ok(Budget::new(
         Limits {
-            memory_bytes: memory
-                .min(MEMORY)
+            memory_bytes: learning_memory(memory)
                 .checked_sub(24 << 20)
                 .filter(|n| *n >= 16 << 20)
                 .ok_or("E_RESOURCE_EXHAUSTED: registry workspace")?,
@@ -447,7 +446,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_genesis0(
     review: JObjectArray,
 ) -> jbyteArray {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
-        let admission = host::begin_abi_admission()?;
+        let admission = host::begin_learning_admission()?;
         let bytes = |a: &JByteArray, lower: usize, upper: usize| -> Result<Vec<u8>> {
             if !(lower..=upper).contains(&(env.get_array_length(a)? as usize)) {
                 return Err("E_LIMIT: first-edition envelope".into());
@@ -685,7 +684,7 @@ fn invoke_pair(
 ) -> jbyteArray {
     use bootstrap_pair_lowering::Journal;
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
-        let admission = host::begin_abi_admission()?;
+        let admission = host::begin_learning_admission()?;
         if pack.as_ref().is_some_and(|p| p.is_null()) || pack.is_some() == review.is_some() {
             return Err("E_PERMISSION: private paired chunk sink required".into());
         }

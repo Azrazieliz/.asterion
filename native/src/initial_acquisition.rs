@@ -48,7 +48,12 @@ use crate::owned_training::CheckpointStorage;
 use storage::Grant;
 const REQUEST: usize = 1 << 20;
 const PROGRESS: usize = 2 << 20;
+// Only legacy in-memory requests and unmetered compatibility hosts retain
+// the former ceiling. A stored Android job always owns an aggregate lease.
 const MEMORY: u64 = 128 << 20;
+fn learning_memory(granted:u64)->u64 {
+    if granted==u64::MAX { MEMORY } else { granted }
+}
 const DOMAIN: &str = "asterion.initial-native-acquisition/1";
 const RECEIPT: &str = "asterion.initial-native-progress/1";
 
@@ -503,8 +508,8 @@ fn advance_with_recovery(
     if prompt.is_some() && (!grant.is_some_and(|g| g.verify) || previous.is_empty()) {
         return Err("E_PERMISSION: private sequence requires read-only signed state".into());
     }
-    let available = memory
-        .min(MEMORY)
+    let resident = if grant.is_some(){learning_memory(memory)}else{memory.min(MEMORY)};
+    let available = resident
         .checked_sub(16 << 20)
         .ok_or("E_RESOURCE_EXHAUSTED: acquisition wire workspace")?;
     let mut b = Budget::new(
@@ -701,7 +706,7 @@ fn advance_with_recovery(
     output["phase"] = json!("private-component-acquisition");
     b.charge(numeric.work, 0)?;
     output["work"] = json!(b.work);
-    output["peakBytes"] = json!(memory.min(MEMORY) - scratch + numeric.peak_bytes);
+    output["peakBytes"] = json!(resident - scratch + numeric.peak_bytes);
     let length = host::count_json(&output, PROGRESS as u64, cancel)?;
     b.charge((length as u64).div_ceil(4), 0)?;
     host::encode_json(&output, length, cancel)
@@ -769,7 +774,7 @@ fn call(
     prompt: Option<JByteArray>,
 ) -> jbyteArray {
     let run = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
-        let admission = host::begin_abi_admission()?;
+        let admission = if stored.is_some(){host::begin_learning_admission()?}else{host::begin_abi_admission()?};
         if admission.memory_limit() < (16 << 20)
             || !(1..=REQUEST as i32).contains(&env.get_array_length(&request)?)
             || !(0..=PROGRESS as i32).contains(&env.get_array_length(&previous)?)

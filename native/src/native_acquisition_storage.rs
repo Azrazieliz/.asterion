@@ -229,15 +229,24 @@ impl Storage{
         drop(history);
         if used>maximum{return Err("E_RESOURCE_EXHAUSTED: actual learning work exceeds retained storage grant".into());}
         let mut references=BTreeMap::new();
+        // Preflight each distinct immutable reference before cloning into the
+        // map; the caller will also apply its narrower persistent index grant.
+        let mut metadata=8192u64;
         if let Some(checkpoint)=checkpoint{
             for row in checkpoint["parameters"].as_object().ok_or("E_INTEGRITY: exact continued parameter set")?.values(){
                 for name in ["tensor","first","second"]{for reference in row[name]["nativeSpans"].as_array().into_iter().flatten(){
                     b.branch()?;span_path(root,reference)?;let sha=operative::field(reference,"sha256")?.to_owned();
-                    if references.insert(sha,reference.clone()).is_some_and(|prior|prior!=*reference){return Err("E_INTEGRITY: inconsistent continued native span identity".into());}
+                    if let Some(prior)=references.get(&sha){
+                        if prior!=reference{return Err("E_INTEGRITY: inconsistent continued native span identity".into());}
+                        continue;
+                    }
+                    metadata=metadata.checked_add(crate::native_program::value_bytes(reference,b.limits.memory_bytes,0)?)
+                        .and_then(|n|n.checked_add(sha.len()as u64+768)).filter(|n|*n<=b.limits.memory_bytes)
+                        .ok_or("E_RESOURCE_EXHAUSTED: actual acquisition span index")?;
+                    references.insert(sha,reference.clone());
                 }}
             }
         }
-        let mut metadata=8192u64;for(key,value)in &references{metadata=metadata.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?+key.len()as u64+768).ok_or("E_LIMIT: actual acquisition span index")?;}
         let pinned=references.keys().cloned().collect();
         Ok(Self{root:root.into(),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeSet::new()),grants:Mutex::new(None),result:Mutex::new(None)})
     }

@@ -247,6 +247,25 @@ pub(crate) fn begin_abi_admission()->Result<AbiAdmission>{
     let allowance=crate::operative::Limits::default().memory_bytes+PROCESS_CONTROL_BYTES;
     Ok(AbiAdmission(capacity.map(|capacity|ProcessReservation::begin(capacity,allowance)).transpose()?))
 }
+/// Private V2 learning is admitted once per synchronous JNI slice. This is
+/// a ceiling, not a byte allocation. It cannot consume the entire remaining
+/// process ledger, bypass an explicit host grant or use storage as RAM.
+pub(crate) fn begin_learning_admission()->Result<AbiAdmission>{
+    let Some(capacity)=start_process_admission()? else{return Ok(AbiAdmission(None))};
+    let remaining=capacity.maximum.saturating_sub(capacity.held.load(Ordering::Acquire));
+    let available=remaining.saturating_sub(remaining/4);
+    #[cfg(target_os="android")]
+    let available={
+        // Reobserve now, not only when the process was first initialized.
+        let (free,total)=android_observed_capacity()?;
+        available.min(android_initial_grant(free,total)?)
+    };
+    // ProcessReservation takes the smaller of this envelope and the live
+    // remainder atomically. Concurrent handles never share a claimed byte.
+    let lease=ProcessReservation::begin(capacity,available)?;
+    if lease.bytes<16<<20{return Err("E_RESOURCE_EXHAUSTED: private learning workspace".into())}
+    Ok(AbiAdmission(Some(lease)))
+}
 /// Public typed host controls join the same process grant as the six C
 /// controls. The caller owns its returned Rust value after the handoff;
 /// the admission here covers this runtime's request, effect and result.

@@ -7,7 +7,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_recovered0(
     mut env:JNIEnv,_:JClass,request:JByteArray,previous:JByteArray,key:JByteArray,
     root:JByteArray,maximum:jni::sys::jlong,recovered:JByteArray)->jbyteArray{
     let result=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
-        let admission=host::begin_abi_admission()?;
+        let admission=host::begin_learning_admission()?;
         if admission.memory_limit()<(16<<20)||
             !(1..=REQUEST as i32).contains(&env.get_array_length(&request)?)||
             !(0..=PROGRESS as i32).contains(&env.get_array_length(&previous)?)||
@@ -37,13 +37,13 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_recovered0(
 pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_expand0(
     mut env:JNIEnv,_:JClass,proposal:JByteArray,plan:JByteArray)->jbyteArray{
     let result=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
-        let admission=host::begin_abi_admission()?;
+        let admission=host::begin_learning_admission()?;
         for value in [&proposal,&plan]{
             if !(1..=REQUEST as i32).contains(&env.get_array_length(value)?){return Err("E_LIMIT: architecture construction input".into());}
         }
         let proposal=env.convert_byte_array(&proposal)?;let plan=env.convert_byte_array(&plan)?;
         let cancel=AtomicBool::new(false);
-        let mut limits=Limits::default();limits.memory_bytes=limits.memory_bytes.min(admission.memory_limit());
+        let mut limits=Limits::default();limits.memory_bytes=learning_memory(admission.memory_limit());
         let mut budget=Budget::new(limits,&cancel);
         budget.charge((proposal.len()+plan.len())as u64,0)?;
         let proposal:StrictValue=serde_json::from_slice(&proposal)?;let plan:StrictValue=serde_json::from_slice(&plan)?;

@@ -218,7 +218,7 @@ impl NativeSession {
                 "tensor":self.recover_tensor(d,&work,&mut footprint,b)?});
         }
         let store=acquisition_storage::Storage::open(&work.root,work.storage,Some(&json!({"parameters":parameters})),b)?;
-        store.admit_metadata((b.limits.memory_bytes/12).min(8<<20))?;
+        store.admit_metadata(b.limits.memory_bytes/8)?;
         let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);store.grant(reads.clone(),work.storage)?;
         let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes/2,b.limits.work-b.work);
         for row in parameters.as_object_mut().ok_or("E_TYPE: recovered parameter bank")?.values_mut(){

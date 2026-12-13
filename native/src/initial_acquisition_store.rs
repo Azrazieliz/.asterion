@@ -447,7 +447,9 @@ impl Window {
             rows,
         };
         let parameter_state=warm.unwrap_or(saved);
-        let metadata = (b.limits.memory_bytes / 12).min(8 << 20);
+        // This reservation covers just the authenticated live index. The
+        // numerical spans and prior generations remain on disk.
+        let metadata = b.limits.memory_bytes / 8;
         let store = Storage::open(
             &work.root,
             work.storage,
