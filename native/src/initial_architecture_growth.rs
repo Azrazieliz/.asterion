@@ -96,7 +96,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
         }else{false};
         if let Some(op)=spec.get("matchResponse"){
             fields.push("matchResponse");
-            if !replace||components.len()!=1||!matches!(op.as_str(),Some("silu"|"tanh"))||
+            if !replace||components.len()!=1||!matches!(op.as_str(),Some("silu"|"tanh"|"relu"|"softplus"|"sigmoid"))||
                 !proposal["acquisition"]["stages"].as_array().is_some_and(|stages|stages.iter().any(|s|s["entry"]==spec["graph"])){
                 return Err("E_INCOMPATIBLE: response matching needs one replacement on a teaching graph".into())
             }
@@ -164,7 +164,7 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             if target_index==0&&spec.get("matchResponse").is_some_and(|op|op!=&old["op"]){
                 return Err("E_INTEGRITY: requested teacher differs from the authenticated predecessor activation".into())
             }
-            if is_spatial||!matches!(old["op"].as_str(),Some("gelu"|"silu"|"tanh"))||
+            if is_spatial||!matches!(old["op"].as_str(),Some("gelu"|"silu"|"tanh"|"relu"|"softplus"|"sigmoid"))||
                 old["inputs"].as_array().is_none_or(|a|a.len()!=1)||
                 (dimensions.len()==3&&heads>0&&!causal){
                 return Err("E_INCOMPATIBLE: replacement requires a pointwise feature or causal sequence".into())

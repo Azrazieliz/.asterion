@@ -11,7 +11,7 @@ impl Parameters<'_>{
         let id=field(spec,"id")?;
         let depth=count(spec,"depth")?;
         let old=field(spec,"matchResponse")?;
-        if !matches!(old,"silu"|"tanh"){return Err("E_MODEL: unsupported local response law".into())}
+        if !matches!(old,"silu"|"tanh"|"relu"|"softplus"|"sigmoid"){return Err("E_MODEL: unsupported local response law".into())}
         // Node ordinals can change during expansion. The insertion's
         // parameter identities survive renaming and are never reused.
         let first=format!("parameter/evolution.{id}.0.norm");
@@ -53,7 +53,14 @@ impl Parameters<'_>{
                 for i in 0..n{
                     if i%4096==0{b.charge(1,c)?;}
                     let value=xs[i]as f64;
-                    let predicted=if old=="silu"{value/(1.0+libm::exp(-value))}else{libm::tanh(value)};
+                    let predicted=match old{
+                        "silu"=>value/(1.0+libm::exp(-value)),
+                        "tanh"=>libm::tanh(value),
+                        "relu"=>value.max(0.0),
+                        "softplus"=>if value>20.0{value}else{libm::log1p(libm::exp(value))},
+                        "sigmoid"=>1.0/(1.0+libm::exp(-value)),
+                        _=>return Err("E_MODEL: unknown local teacher".into()),
+                    };
                     // The retired operator's public edge was f32.
                     let difference=ys[i]as f64-(predicted as f32)as f64;
                     loss+=weight*difference*difference;

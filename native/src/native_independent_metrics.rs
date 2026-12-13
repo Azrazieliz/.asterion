@@ -7,6 +7,12 @@ use std::collections::BTreeSet;
 #[path="native_independent_review.rs"]mod owner_review;
 
 #[path="native_independent_audio.rs"]mod audio;
+// Share the signal estimator only. Producer-side readback has no
+// independent truth, evaluator identity or measurement authority.
+pub(crate) fn vocal_period(samples:&[f64],rate:u64,b:&mut Budget<'_>)->Result<Option<f64>>{
+    audio::period(samples,rate,&json!({"minimumHz":65.0,"maximumHz":1200.0,
+        "minimumVariance":1e-8,"differenceThreshold":0.15}),b)
+}
 #[path="native_independent_writing.rs"]mod writing;
 #[path="native_independent_structure.rs"]mod structure;
 #[path="native_independent_recognition.rs"]mod recognition;

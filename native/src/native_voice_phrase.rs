@@ -112,9 +112,54 @@ impl NativeSession{
             let frames=s["end"].as_u64().unwrap_or(0)-s["start"].as_u64().unwrap_or(0);
             libm::sqrt(x/(frames as f64*channels as f64))
         }).collect::<Vec<_>>();
+        let pitches=observe_notes(&pcm,rate,channels,segments,notes,b)?;
         let output=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,
+            "noteObservations":pitches,
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
         b.output(&output)?;Ok(output)
     }
+}
+
+// Observe a fixed central window independently of the intended frequency.
+// Abstain on short segments, silence, irregular periods and exhausted work.
+// A correct pitch cannot certify the lyric or the singer.
+fn observe_notes(pcm:&[i32],rate:usize,channels:usize,segments:&[Value],notes:&[Value],b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let mut report=Vec::new();
+    if notes.is_empty(){return Ok(report)}
+    let start_work=b.work;
+    let allowance=b.limits.work.saturating_sub(start_work)/4;
+    for (segment,note) in segments.iter().zip(notes){
+        b.charge(96,0)?;
+        let target=note["frequency_hz"].as_f64().ok_or("E_TYPE: requested note")?;
+        let start=usize::try_from(segment["start"].as_u64().ok_or("E_TYPE: initial frame")?)?;
+        let end=usize::try_from(segment["end"].as_u64().ok_or("E_TYPE: final frame")?)?;
+        let n=(end-start).min(rate.saturating_mul(60)/1000);
+        let offset=start+(end-start-n)/2;
+        let mut row=json!({"targetHz":target,"start":offset,"frames":n,"observedHz":null,"errorCents":null});
+        let needed=64u64.saturating_mul(n as u64).saturating_add((rate as u64/65).saturating_mul(4*n as u64+12));
+        if !(8000..=48000).contains(&rate)||!(65.0..=1200.0).contains(&target){
+            row["state"]=json!("outside-search-range");
+        }else if n/2<=rate/65{
+            row["state"]=json!("too-short");
+        }else if b.work.saturating_sub(start_work).saturating_add(needed)>allowance{
+            row["state"]=json!("insufficient-work");
+        }else{
+            b.charge(n as u64*(4*channels as u64+6),0)?;
+            let window=&pcm[offset*channels..(offset+n)*channels];
+            let mut energy=[0f64;8];
+            for frame in window.chunks_exact(channels){
+                for (i,sample) in frame.iter().enumerate(){energy[i]+=(*sample as f64).powi(2);}
+            }
+            let ch=(0..channels).max_by(|a,z|energy[*a].total_cmp(&energy[*z])).ok_or("E_TYPE: Voice channel")?;
+            let samples=window.chunks_exact(channels).map(|frame|frame[ch]as f64/8388608.).collect::<Vec<_>>();
+            row["channel"]=json!(ch);
+            if let Some(hz)=crate::native_independent_metrics::vocal_period(&samples,rate as u64,b)?{
+                row["state"]=json!("periodic");row["observedHz"]=json!(hz);
+                row["errorCents"]=json!(1200.*libm::log2(hz/target));
+            }else{row["state"]=json!("no-clear-period");}
+        }
+        report.push(row);
+    }
+    Ok(report)
 }

@@ -153,7 +153,7 @@ pub(super) fn arrivals(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)
 }
 
 
-fn period(samples:&[f64],rate:u64,spec:&Value,b:&mut Budget<'_>)->Result<Option<f64>>{
+pub(super) fn period(samples:&[f64],rate:u64,spec:&Value,b:&mut Budget<'_>)->Result<Option<f64>>{
     let low=positive(&spec["minimumHz"])?;let high=positive(&spec["maximumHz"])?;
     if !(low<high&&high<(rate as f64)/2.){return Err("E_RANGE: frozen phonetic clock search".into());}
     let first=(rate as f64/high).ceil().max(2.)as usize;
