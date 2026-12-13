@@ -94,6 +94,13 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
             if mode!="replace-activation/1"{return Err("E_TYPE: unsupported representation correspondence".into())}
             fields.push("representation");replaced=true;true
         }else{false};
+        if let Some(op)=spec.get("matchResponse"){
+            fields.push("matchResponse");
+            if !replace||components.len()!=1||!matches!(op.as_str(),Some("silu"|"tanh"))||
+                !proposal["acquisition"]["stages"].as_array().is_some_and(|stages|stages.iter().any(|s|s["entry"]==spec["graph"])){
+                return Err("E_INCOMPATIBLE: response matching needs one replacement on a teaching graph".into())
+            }
+        }
         if spec.get("mirrors").is_some(){fields.push("mirrors");}
         if spec.get("spatialKernel").is_some(){fields.push("spatialKernel");}exact(spec,&fields)?;
         let id=name(spec,"id")?;
@@ -154,6 +161,9 @@ pub(super) fn construct(proposal:&Value,plan:&Value,b:&mut Budget<'_>)->Result<V
         let mut last=if replace{
             let i=position.ok_or("E_INCOMPATIBLE: replacement needs an existing nonlinear edge")?;
             let old=&nodes[i];
+            if target_index==0&&spec.get("matchResponse").is_some_and(|op|op!=&old["op"]){
+                return Err("E_INTEGRITY: requested teacher differs from the authenticated predecessor activation".into())
+            }
             if is_spatial||!matches!(old["op"].as_str(),Some("gelu"|"silu"|"tanh"))||
                 old["inputs"].as_array().is_none_or(|a|a.len()!=1)||
                 (dimensions.len()==3&&heads>0&&!causal){

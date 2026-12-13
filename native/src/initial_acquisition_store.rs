@@ -125,6 +125,8 @@ fn check_last_sample(receipt: &Value, request: &Value, step: u64) -> Result<()> 
             .and_then(|w| sum.checked_add(w))
             .ok_or("E_MODEL: positive bounded schedule weights")
     })?;
+    let teacher=crate::owned_training::response_spec(&receipt["refinementBase"]["capacityMigration"]);
+    let mut matched=0u64;
     let mut start = 0;
     let last = &receipt["last"];
     for (i, stage) in stages.iter().enumerate() {
@@ -135,6 +137,12 @@ fn check_last_sample(receipt: &Value, request: &Value, step: u64) -> Result<()> 
         let consumed = (step / total) * weight + (step % total).saturating_sub(start).min(weight);
         if cursors.get(&name).and_then(Value::as_u64) != Some(consumed) {
             return Err("E_STALE: stage cursor disagrees with signed curriculum".into());
+        }
+        if teacher.is_some_and(|t|t["graph"]==stage["entry"]){
+            let cadence=request["proposal"]["acquisition"]["checkpoint_every"].as_u64().filter(|v|*v>0)
+                .ok_or("E_INTEGRITY: missing transfer cadence")?;
+            let prior=((step-1)/cadence)*cadence;
+            matched+=consumed-((prior/total)*weight+(prior%total).saturating_sub(start).min(weight));
         }
         let end = start + weight;
         if (start..end).contains(&((step - 1) % total)) {
@@ -159,6 +167,17 @@ fn check_last_sample(receipt: &Value, request: &Value, step: u64) -> Result<()> 
             }
         }
         start = end;
+    }
+    if let Some(spec)=teacher{
+        let record=&receipt["responseTransfer"];
+        if record["schema"]!="asterion.activation-replay/1"||record["observations"]!=matched||
+            record["operator"]!=spec["matchResponse"]||record["component"]!=spec["id"]||
+            record["graph"]!=spec["graph"]||record["preservationEstablished"]!=false||
+            record["sumWeightedLoss"].as_f64().is_none_or(|v|!v.is_finite()||v<0.0||matched==0&&v!=0.0){
+            return Err("E_INTEGRITY: response observation differs from the signed teaching window".into())
+        }
+    }else if receipt.get("responseTransfer").is_some(){
+        return Err("E_PERMISSION: unexpected response replay".into())
     }
     Ok(())
 }

@@ -1028,7 +1028,7 @@ fn observed<'a>(
     if evidence.is_empty() {
         return Err("E_EVIDENCE: required component has no consumed evidence".into());
     }
-    let id = json!({"graph":stage["graph"],"objectives":stage["objectives"]});
+    let id = crate::owned_training::objective_identity(stage,crate::owned_training::response_spec(&proof["refinementBase"]["capacityMigration"]));
     let digest =
         operative::digest_metered("native-acquisition-objectives", &id, &mut |n| b.charge(n, 0))?;
     Ok(Record {

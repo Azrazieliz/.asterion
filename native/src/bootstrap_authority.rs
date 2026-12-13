@@ -277,7 +277,7 @@ fn stages(
         // This projection is temporary, never a second copy of the complete recipe.
         let extent = value_bytes(&stage["objectives"], b.limits.memory_bytes / 3, 0)?;
         b.charge(extent.div_ceil(16), 0)?;
-        let objective = json!({"graph":stage["graph"],"objectives":stage["objectives"]});
+        let objective = crate::owned_training::objective_identity(stage,crate::owned_training::response_spec(&proof["refinementBase"]["capacityMigration"]));
         let digest: Digest = hash("native-acquisition-objectives", &objective, b)?.parse()?;
         scope.insert(id, (cursor, &graph["parameters"], digest, BTreeSet::new()));
         counts.insert(id, 0u64);

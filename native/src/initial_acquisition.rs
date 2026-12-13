@@ -624,9 +624,6 @@ fn advance_with_recovery(
     } else {
         request["samples"].take()
     };
-    if let Some(mode)=request["authority"].get("optimizerInvestigation"){
-        inputs["optimizerInvestigation"]=mode.clone();
-    }
     inputs["recipe"] = checked.recipe;
     inputs["checkpoint"] = saved;
     let mut numeric = Numeric::new(scratch, b.limits.work - b.work);
@@ -653,6 +650,8 @@ fn advance_with_recovery(
         disk,
         private.as_ref().map(|w| &w.samples),
         warm.as_ref(),
+        owned_training::response_spec(&base["capacityMigration"]),
+        request["authority"]["optimizerInvestigation"]=="paired-step/1",
     )?;
     if let Some(window) = &private {
         window.store.verify_result(&output, &mut b)?;

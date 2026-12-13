@@ -101,6 +101,22 @@ pub(crate) struct AcquisitionContext{
     pub slice:AcquisitionSlice,
 }
 
+// Only the freshly reconstructed migration can authorize response
+// matching. The same graph in a later ordinary refinement has no teacher.
+pub(crate) fn response_spec(migration:&Value)->Option<&Value>{
+    let rows=migration["plan"]["components"].as_array()?;
+    if rows.len()==1&&rows[0].get("matchResponse").is_some(){Some(&rows[0])}else{None}
+}
+
+pub(crate) fn objective_identity(stage:&Value,transfer:Option<&Value>)->Value{
+    let mut id=json!({"graph":stage["graph"],"objectives":stage["objectives"]});
+    if let Some(spec)=transfer.filter(|v|v["graph"]==stage["graph"]){
+        id["responseTransfer"]=json!({"scheme":"detached-activation-mse/1","weight":0.1,
+            "component":spec["id"],"oldEdge":spec["edge"],"operator":spec["matchResponse"],"depth":spec["depth"]});
+    }
+    id
+}
+
 fn field<'a>(v:&'a Value,key:&str)->Result<&'a str>{v[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("E_MODEL: acquisition {key}").into())}
 fn count(v:&Value,key:&str)->Result<u64>{v[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_MODEL: positive acquisition {key}").into())}
 fn bytes(n:usize,width:u64)->Result<u64>{u64::try_from(n)?.checked_mul(width).ok_or_else(||"E_LIMIT: acquisition storage extent".into())}
@@ -484,15 +500,15 @@ fn reverse(program:&Value,tape:&mut Tape,b:&mut Budget,c:&AtomicBool)->Result<()
 /// moments from descriptive counters or accepting an unrelated cursor is refused.
 pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
     parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>)->Result<Value>{
-    acquire_seeded(program,graphs,inputs,source,b,c,parse,storage,batch,None)
+    acquire_seeded(program,graphs,inputs,source,b,c,parse,storage,batch,None,None,false)
 }
 
 /// Only an authenticated host acquisition boundary may supply an inherited
 /// parameter bank. A new evidence schedule starts at zero while each owned
 /// parameter retains its exact tensor, optimizer moments, clock and lineage.
 pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
-    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>)->Result<Value>{
-    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,batch,warm,None)
+    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>,transfer:Option<&Value>,paired:bool)->Result<Value>{
+    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,batch,warm,None,transfer,paired)
 }
 
 /// The generic corpus route may shorten a call when the current host grant
@@ -501,11 +517,11 @@ pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,input
 pub(crate) fn acquire_windowed(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
     parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:&SampleBatch,slice:&AcquisitionSlice)->Result<Value>{
     if storage.is_none(){return Err("E_PERMISSION: adaptive acquisition requires authenticated checkpoint storage".into());}
-    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,Some(batch),None,Some(slice))
+    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,Some(batch),None,Some(slice),None,false)
 }
 
 fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
-    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>,slice:Option<&AcquisitionSlice>)->Result<Value>{
+    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>,slice:Option<&AcquisitionSlice>,transfer:Option<&Value>,paired:bool)->Result<Value>{
     if program["schema"]!="asterion.native-acquisition/1"||program["origin"]!="asterion-developed"{
         return Err("E_MODEL: independently owned native acquisition program".into());
     }
@@ -552,7 +568,14 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             &focused
         }else{&trainable};
         let mut parameters=BTreeMap::new();
-        let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,&needed,&trainable,declarations,parameter_checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
+        if let Some(spec)=transfer{
+            if storage.is_none()||batch.is_none()||!focused.is_empty()||
+                !stages.iter().any(|s|s["graph"]==spec["graph"]){
+                return Err("E_PERMISSION: private whole migration with exact teaching graph required".into())
+            }
+            b.reserve(8192)?;
+        }
+        let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,transfer,&needed,&trainable,declarations,parameter_checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
         if disk.is_none(){for name in &needed{
             let descriptor=declarations.get(name).ok_or("E_INCOMPLETE: actual selected parameter descriptor")?;
             b.charge(1,c)?;let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;
@@ -623,8 +646,8 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let actual=samples.iter().chain(batch.into_iter().flat_map(|bank|bank.rows.values().map(Arc::as_ref)));
         let last_memory=actual.map(|sample|crate::native_program::value_bytes(&sample["evidence"],b.max_bytes,0)).collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0);
         b.reserve(last_memory.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained actual acquisition observation")?)?;
-        let mut experiment=Value::Null;
-        let investigate=inputs["optimizerInvestigation"]=="paired-step/1"&&batch.is_some()&&storage.is_some();
+        let mut experiment=Value::Null;let mut response_loss=0.0f64;let mut matched=0u64;
+        let investigate=paired&&batch.is_some()&&storage.is_some();
         if investigate{b.reserve(8192)?;}
         let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
         for step in start..end{
@@ -666,6 +689,10 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 }
                 let mut updated=BTreeSet::new();
                 last=disk.step(graph,stage,sample,step,ordinal,active,declarations,source,parse,policy,&mut updated,&mut lineage,b,c)?;
+                if let Some(value)=last.get("responseLoss"){
+                    response_loss+=value.as_f64().ok_or("E_NUMERIC: matched activation loss")?;
+                    matched+=1;
+                }
                 if let Some(roots)=consulted{
                     for name in &updated{
                         let delta=lineage.rows.get_mut(name).ok_or("E_INVARIANT: experiment lineage")?;
@@ -766,6 +793,12 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
             "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
         output["checkpoint"]=checkpoint;
+        if let Some(spec)=transfer{
+            if !response_loss.is_finite(){return Err("E_NUMERIC: activation transfer total".into())}
+            output["responseTransfer"]=json!({"schema":"asterion.activation-replay/1","graph":spec["graph"],
+                "component":spec["id"],"operator":spec["matchResponse"],"observations":matched,
+                "sumWeightedLoss":response_loss,"preservationEstablished":false});
+        }
         if investigate{
             output["optimizerObservation"]=if experiment.is_null(){json!({"outcome":"no-active-stage","independentQualification":false})}else{experiment};
         }

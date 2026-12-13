@@ -73,9 +73,9 @@ fn lineage(row:&Value)->Result<()>{
     let a=&row["acquisition"];
     if row["step"].as_u64().is_none()||a["updates"].as_u64().is_none()||!a["evidence"].is_array()||!a["objectives"].is_array(){return Err("E_INTEGRITY: actual streamed acquisition lineage".into());}Ok(())
 }
-pub(super) struct Parameters<'a>{store:&'a dyn CheckpointStorage,rows:Rows,held:u64,protected:Option<&'a Rows>}
+pub(super) struct Parameters<'a>{store:&'a dyn CheckpointStorage,rows:Rows,held:u64,protected:Option<&'a Rows>,transfer:Option<&'a Value>}
 impl<'a> Parameters<'a>{
-    pub(super) fn open(store:&'a dyn CheckpointStorage,needed:&BTreeSet<String>,trainable:&BTreeSet<String>,catalog:&Rows,checkpoint:&Value,seed:&Value,source:&dyn ParameterSource,parse:&Parse<'_>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    pub(super) fn open(store:&'a dyn CheckpointStorage,transfer:Option<&'a Value>,needed:&BTreeSet<String>,trainable:&BTreeSet<String>,catalog:&Rows,checkpoint:&Value,seed:&Value,source:&dyn ParameterSource,parse:&Parse<'_>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let mut rows=Rows::new();let mut held=0u64;
         for name in needed{
             b.charge(1,c)?;let d=catalog.get(name).ok_or("E_INCOMPLETE: actual selected parameter descriptor")?;
@@ -131,7 +131,7 @@ impl<'a> Parameters<'a>{
             })?;
             let m=meta(&row,b)?;b.reserve(m)?;held=held.checked_add(m).ok_or("E_LIMIT: streamed checkpoint metadata")?;rows.insert(name.clone(),row);
         }
-        Ok(Self{store,rows,held,protected:None})
+        Ok(Self{store,rows,held,protected:None,transfer})
     }
     pub(super) fn step_count(&self,name:&str)->u64{self.rows.get(name).and_then(|v|v["step"].as_u64()).unwrap_or(0)}
     pub(super) fn into_rows(self)->Rows{self.rows}
@@ -365,10 +365,14 @@ impl<'a> Parameters<'a>{
                 })?};
                 loss+=v;put(&mut gradients,edge.to_owned(),record,b)?;
             }
+            let response=if let Some(spec)=self.transfer.filter(|v|v["graph"]==stage["graph"]){
+                let penalty=self.match_response(spec,nodes,&mut values,&mut gradients,locals,catalog,source,b,c)?;
+                loss+=penalty;Some(penalty)
+            }else{None};
             if !loss.is_finite(){return Err("E_NUMERIC: combined acquisition loss".into());}
             if trainable.is_empty(){
                 // Retain a forward observation, discard all scratch adjoints.
-                let digest=hash_value("native-acquisition-objectives",&json!({"graph":stage["graph"],"objectives":stage["objectives"]}),b,c)?;
+                let digest=hash_value("native-acquisition-objectives",&objective_identity(stage,self.transfer),b,c)?;
                 for key in values.keys().cloned().collect::<Vec<_>>(){remove(&mut values,&key,b)?;}
                 for key in gradients.keys().cloned().collect::<Vec<_>>(){remove(&mut gradients,&key,b)?;}
                 self.prune(&values,&gradients,&merged,b,c)?;
@@ -451,7 +455,7 @@ impl<'a> Parameters<'a>{
             let norm=libm::sqrt(sum);if !norm.is_finite(){return Err("E_NUMERIC: finite observed gradient norm required".into());}
             let [rate,decay,beta1,beta2,epsilon,clipping]=controls;
             let scale=(clipping/(norm+1e-6)).min(1.0);
-            let digest=hash_value("native-acquisition-objectives",&json!({"graph":stage["graph"],"objectives":stage["objectives"]}),b,c)?;
+            let digest=hash_value("native-acquisition-objectives",&objective_identity(stage,self.transfer),b,c)?;
             // All adjoints and the global clipping scale are now frozen. Each
             // update consumes the same pre-step parameter generation. No later
             // derivative can observe a partially updated parameter.
@@ -471,7 +475,9 @@ impl<'a> Parameters<'a>{
                 changed.insert(name.clone());remove(&mut merged,&name,b)?;
             }
             self.prune(&values,&gradients,&merged,b,c)?;
-            Ok(json!({"step":step+1,"stage":field(stage,"name")?,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":digest}))
+            let mut observed=json!({"step":step+1,"stage":field(stage,"name")?,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":digest});
+            if let Some(value)=response{observed["responseLoss"]=json!(value);}
+            Ok(observed)
         })();
         // On error the caller aborts the invocation; no output checkpoint is
         // published. The signed input generation remains intact.
@@ -485,3 +491,6 @@ impl<'a> Parameters<'a>{
 
 #[path="owned_learning_experiment.rs"]
 mod experiment;
+
+#[path="owned_response_transfer.rs"]
+mod response_transfer;
