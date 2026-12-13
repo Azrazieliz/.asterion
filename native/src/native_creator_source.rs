@@ -659,9 +659,16 @@ impl NativeSession{
             }
             let prior_digest=if previous.is_null(){Value::Null}else{json!(operative::digest("native-mechanism-search-checkpoint/1",&previous)?)};
             let checkpoint_digest=operative::digest("native-mechanism-search-checkpoint/1",checkpoint)?;
-            let receipt=json!({"mechanism":identity,"previousCheckpoint":prior_digest,"checkpoint":checkpoint_digest,
+            let mut receipt=json!({"mechanism":identity,"previousCheckpoint":prior_digest,"checkpoint":checkpoint_digest,
                 "completedFields":new.len(),"outcome":discovery["state"],"invocation":result["receipt"],
                 "resultDigest":operative::digest("native-creator-discovery-result",discovery)?});
+            if !failed{
+                if let Some(summary)=new.last().map(|row|&row["witness"]["segmentedResponse"]).filter(|v|v.is_object()){
+                    receipt["segmentedResponse"]=json!({"splitFits":summary["splitFits"].as_u64(),
+                        "fitAlternatives":summary["fitAlternatives"].as_u64(),"missingBranchCoverage":summary["missingBranchCoverage"].as_u64(),
+                        "boundedEarly":summary["boundedEarly"].as_bool(),"trueBoundaryIdentified":false});
+                }
+            }
             let entries=state["mechanismSearch"]["entries"].as_object_mut().ok_or("E_INTEGRITY: durable discovery catalog")?;
             let entry=entries.entry(identity.clone()).or_insert_with(||json!({"receipts":[]}));
             entry["checkpoint"]=checkpoint.clone();
