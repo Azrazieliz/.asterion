@@ -8,8 +8,16 @@ use std::io::Read;
 
 const SCHEMA:&str="asterion.consumed-corpus-slice/1";
 
+#[cfg(test)]
 fn completed_occurrences<'a>(
     recipe:&Value,batch:&'a SampleBatch,before:&Value,result:&Value,b:&mut Budget<'_>,
+    visit:impl FnMut(&str,u64,u64,u64,&'a Value,&mut Budget<'_>)->Result<()>,
+)->Result<(u64,u64)>{
+    completed_occurrences_admitted(recipe,batch,before,result,b,None,visit)
+}
+fn completed_occurrences_admitted<'a>(
+    recipe:&Value,batch:&'a SampleBatch,before:&Value,result:&Value,b:&mut Budget<'_>,
+    admission:Option<&crate::owned_training::AcquisitionSlice>,
     mut visit:impl FnMut(&str,u64,u64,u64,&'a Value,&mut Budget<'_>)->Result<()>,
 )->Result<(u64,u64)>{
     let after=&result["checkpoint"];
@@ -17,7 +25,10 @@ fn completed_occurrences<'a>(
     let end=after["step"].as_u64().ok_or("E_INTEGRITY: committed numerical step")?;
     let limit=recipe["steps"].as_u64().ok_or("E_MODEL: exact corpus training duration")?;
     let slice=recipe["stepsPerCheckpoint"].as_u64().filter(|n|*n>0).ok_or("E_MODEL: exact corpus training checkpoint span")?;
-    if end<=start||end!=start.saturating_add(slice).min(limit)||result["acquisitionPerformed"]!=true||
+    let expected=if let Some(admission)=admission{
+        admission.verify_result(result)?;admission.end(recipe,before)?
+    }else{start.saturating_add(slice).min(limit)};
+    if end<=start||end!=expected||result["acquisitionPerformed"]!=true||
         result["complete"]!=(end==limit)||after["schema"]!="asterion.native-acquisition-checkpoint/1"{
         return Err("E_INTEGRITY: optimizer did not commit the admitted numerical span".into());
     }
@@ -125,11 +136,11 @@ fn read_page(session:&NativeSession,work:&Work,state:&Value,reference:&Value,b:&
     Ok((page,resident))
 }
 
-pub(super) fn stage(session:&NativeSession,work:&Work,state:&Value,recipe:&Value,batch:&SampleBatch,
-    result:&Value,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,recipe:&Value,batch:&SampleBatch,
+    admission:&crate::owned_training::AcquisitionSlice,result:&Value,b:&mut Budget<'_>)->Result<Value>{
     let before=&state["acquisitionCheckpoint"];let previous=&state["consumedCorpus"];
     let mut records=Vec::new();let mut reservations=Vec::new();let mut projected=0u64;
-    let (start,end)=completed_occurrences(recipe,batch,before,result,b,|name,cursor,ordinal,step,sample,b|{
+    let (start,end)=completed_occurrences_admitted(recipe,batch,before,result,b,Some(admission),|name,cursor,ordinal,step,sample,b|{
         exact_hex(sample,"sampleDigest")?;
         let groups=sample["groups"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INTEGRITY: consumed source work groups")?;
         let roots=sample["evidence"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INTEGRITY: consumed source roots")?;
@@ -149,7 +160,7 @@ pub(super) fn stage(session:&NativeSession,work:&Work,state:&Value,recipe:&Value
             .and_then(|n|n.checked_add(corpus.len() as u64+name.len() as u64+2048))
             .ok_or("E_LIMIT: exact consumed source projection")?;
         projected=projected.checked_add(size).filter(|n|*n<=b.limits.memory_bytes/16)
-            .ok_or("E_RESOURCE_EXHAUSTED: reduce acquisition slice to retain exact consumed evidence")?;
+            .ok_or("E_RESOURCE_EXHAUSTED: the admitted prefix's consumed evidence exceeds its exact retained page grant")?;
         reservations.push(session.reserve_external(size)?);
         records.push(json!({"step":step,"stage":name,"cursor":cursor,"corpus":corpus,"ordinal":ordinal,
             "sampleDigest":sample["sampleDigest"],"roots":sample["evidence"],"groups":sample["groups"]}));
@@ -169,7 +180,7 @@ pub(super) fn stage(session:&NativeSession,work:&Work,state:&Value,recipe:&Value
     // retained exactly, but the omitted history must never count as complete.
     let page=json!({"schema":SCHEMA,"job":state["id"],"scope":state["scope"],"requestDigest":state["requestDigest"],
         "sourceRevision":cp["sourceRevision"],"program":cp["program"],"recipe":cp["recipe"],"samples":cp["samples"],
-        "checkpointDigest":checkpoint_digest,"startStep":start,"endStep":end,"firstStep":first,
+        "checkpointDigest":checkpoint_digest,"startStep":start,"endStep":end,"firstStep":first,"admittedSlice":admission.receipt(),
         "previous":previous,"occurrences":records});
     let (scratch,encoded)=crate::native_program::canonical_extent(&page,b.limits.memory_bytes,0)?;
     let _encoding=session.reserve_external(scratch.checked_mul(2).and_then(|n|n.checked_add(encoded)).ok_or("E_LIMIT: consumed corpus page encoding")?)?;

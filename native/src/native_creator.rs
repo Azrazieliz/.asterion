@@ -9,6 +9,7 @@ use super::learning_cycle::Work;
 #[path="native_creator_verify.rs"]mod verify;
 #[path="native_creator_correspondence.rs"]mod correspondence;
 #[path="native_creator_successor.rs"]mod successor;
+#[path="native_creator_downstream.rs"]mod downstream;
 #[path="native_creator_action.rs"]mod action;
 #[path="native_creator_retained.rs"]mod retained;
 #[path="native_creator_voice.rs"]mod voice;
@@ -159,6 +160,7 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
             }
         }
     }
+    downstream::require_admission(state,witnesses)?;
     if state["request"]["derivative"]=="E09"{successor::validate_successor_admission(state)?;}
     Ok(())
 }
@@ -516,7 +518,8 @@ impl NativeSession{
             let request=resolved.as_ref().unwrap_or(request);
             let(plan,plan_digest)=self.creator_plan(&configuration,request,b)?;
             let mut initial=json!({"schema":"asterion.native-creator/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,
-                "request":request,"requestDigest":digest,"planDigest":plan_digest,"plan":plan,"phase":if target["reuseCandidate"].is_object(){"retained"}else{"construction"},"sequence":0,"observations":[],"inspection":[],"attempt":0});
+                "request":request,"requestDigest":digest,"planDigest":plan_digest,"plan":plan,"qualificationProtocol":downstream::PROTOCOL,
+                "phase":if target["reuseCandidate"].is_object(){"retained"}else{"construction"},"sequence":0,"observations":[],"inspection":[],"attempt":0});
             self.creator_experience_assign(configuration,&mut initial,b)?;initial
         }else{current.ok_or("E_UNAVAILABLE: actual durable Creator job")?};
         let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual Creator state retention")?;
@@ -852,7 +855,7 @@ impl NativeSession{
             "review"=>{
                 self.creator_review(configuration,state,b,cancel)?;
                 if admitted(state,&configuration["evaluator"]).is_ok(){state["phase"]=json!("publication");}
-                else if state["retainedCandidate"]==true{
+                else if state["retainedCandidate"]==true&&state["downstreamCaseExposure"].as_object().is_none_or(|rows|rows.is_empty()){
                     // Reuse is an independently measured proposal, never a
                     // trusted old status. A failed current obligation starts
                     // actual selective repair with the already observed

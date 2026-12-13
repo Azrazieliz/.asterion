@@ -499,6 +499,10 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
             task["operation"].as_str().and_then(|op|exports.get(op)).is_some_and(|export|export["object"]==mechanism))
             .collect::<Vec<_>>();
         if exercises.is_empty(){return Err("E_PENDING: independently frozen measured exercise of the actual induced operation is required".into());}
+        if state["qualificationProtocol"]==super::downstream::PROTOCOL&&(!exercises.iter().any(|task|task.get("downstream").is_some())||
+            state["plan"]["obligations"].as_array().is_none_or(|rows|!rows.iter().any(|v|v=="downstream_mechanism_utility"))){
+            return Err("E_PENDING: newly induced native operations need independently frozen actual consumer utility comparisons".into());
+        }
         let scope=&witness["measurementScope"];
         if !scope["inputs"].is_array()||!scope["outputs"].is_array()||
             witness["constructionReplays"].as_array().is_none_or(|rows|rows.iter().any(|row|row["actualInputDigest"].as_str().is_none())){

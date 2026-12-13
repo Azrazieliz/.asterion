@@ -1,7 +1,12 @@
 // Evidence is the decoded raster, never the requested layout. A named part
 // is grounded by a user swatch and a contiguous support, not its spelling.
 use super::{Budget,Result,Value,json};
+use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,BTreeSet};
+pub(super) const FIXED_BYTES:u64=65536;
+pub(super) const SCENE_PIXEL_BYTES:u64=128;
+pub(super) const SCENE_ITEM_BYTES:u64=4096;
+pub(super) const RASTER_PIXEL_BYTES:u64=32;
 type Rgb=[f64;3];
 fn distance(a:Rgb,z:Rgb)->f64{
     libm::sqrt((0..3).map(|k|(a[k]-z[k]).powi(2)).sum())
@@ -29,10 +34,15 @@ pub(super) fn workspace(q:&Value)->Result<u64>{
     let links=q["scene"]["links"].as_array().ok_or("E_TYPE: scene links")?.len()as u64;
     // Includes both decoded originals, labels, connected-component queues,
     // scratch visitation, per-part observations and returned region records.
-    pixels.checked_mul(128).and_then(|v|v.checked_add(parts.checked_add(links)?.checked_mul(4096)?))
-        .and_then(|v|v.checked_add(65536)).ok_or_else(||"E_LIMIT: complete scene review allocation".into())
+    pixels.checked_mul(SCENE_PIXEL_BYTES).and_then(|v|v.checked_add(parts.checked_add(links)?.checked_mul(SCENE_ITEM_BYTES)?))
+        .and_then(|v|v.checked_add(FIXED_BYTES)).ok_or_else(||"E_LIMIT: complete scene review allocation".into())
 }
-fn regime_observation(q:&Value,actual:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn raster_workspace(q:&Value)->Result<u64>{
+    let dimension=|key:&str|q[key].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: raster review resolution");
+    dimension("width")?.checked_mul(dimension("height")?).and_then(|n|n.checked_mul(RASTER_PIXEL_BYTES))
+        .and_then(|n|n.checked_add(FIXED_BYTES)).ok_or_else(||"E_LIMIT: exact raster review allocation".into())
+}
+fn regime_observation(q:&Value,actual:&[u8],w:usize,h:usize,coverage:&str,b:&mut Budget<'_>)->Result<Value>{
     let regime=match q.get("regime"){
         None=>"original-creation",Some(v)=>v.as_str().ok_or("E_TYPE: explicit artistic evaluation regime")?,
     };
@@ -60,12 +70,12 @@ fn regime_observation(q:&Value,actual:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->
             bounds[0]=bounds[0].min(i%w);bounds[1]=bounds[1].min(i/w);bounds[2]=bounds[2].max(i%w+1);bounds[3]=bounds[3].max(i/w+1);}}
         else{edited+=1;edited_change+=pixel;}
     }
-    if regime=="selective-transformation"&&(protected==0||edited==0){
-        return Err("E_SCOPE: selective transformation requires both editable and protected support".into())
+    if regime=="selective-transformation"&&coverage=="provided-raster"&&edited==0{
+        return Err("E_SCOPE: selective transformation requires observed editable support".into())
     }
     let mut scales=Vec::new();let mut radius=1usize;
     while radius<w.max(h){
-        let mut horizontal=0.;let mut vertical=0.;let mut pairs=0usize;
+        let mut horizontal=0.;let mut vertical=0.;let mut horizontal_pairs=0usize;let mut vertical_pairs=0usize;
         for y in 0..h{b.check()?;for x in 0..w{
             let i=y*w+x;
             if edit.as_ref().is_some_and(|mask|mask[i]!=0){continue}
@@ -76,21 +86,54 @@ fn regime_observation(q:&Value,actual:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->
                 b.charge(24,0)?;let mut error=0.;
                 for c in 0..3{let a=actual[4*i+c]as f64-actual[4*j+c]as f64;
                     let r=reference[4*i+c]as f64-reference[4*j+c]as f64;error+=(a-r).abs()/765.;}
-                if dx>0{horizontal+=error}else{vertical+=error}pairs+=1;
+                if dx>0{horizontal+=error;horizontal_pairs+=1}else{vertical+=error;vertical_pairs+=1}
             }
         }}
-        scales.push(json!({"radiusPixels":radius,"horizontalDifference":horizontal,"verticalDifference":vertical,"observedPairs":pairs}));
+        scales.push(json!({"radiusPixels":radius,"horizontalDifference":horizontal,"verticalDifference":vertical,
+            "horizontalPairs":horizontal_pairs,"verticalPairs":vertical_pairs,"observedPairs":horizontal_pairs+vertical_pairs}));
         let Some(next)=radius.checked_mul(2)else{break};radius=next;
     }
     Ok(json!({"kind":regime,"referenceFidelityUsed":true,"protectedPixels":protected,"changedProtectedPixels":changed,
-        "channelMAE":mae.map(|v|v/protected.max(1)as f64),"maximumProtectedError":maximum,
+        "channelMAE":if protected>0{json!(mae.map(|v|v/protected as f64))}else{Value::Null},
+        "maximumProtectedError":if protected>0{Some(maximum)}else{None},
+        "protectedSupportObserved":protected>0,"editableSupportObserved":edited>0,"coverage":coverage,
+        "actualWindowSha256":format!("{:x}",Sha256::digest(actual)),"referenceWindowSha256":format!("{:x}",Sha256::digest(&reference)),
+        "editableMaskSha256":edit.as_ref().map(|mask|format!("{:x}",Sha256::digest(mask))),
         "changedProtectedBounds":if changed>0{json!(bounds)}else{Value::Null},
         "editablePixels":edited,"meanEditableChange":if edited>0{Some(edited_change/edited as f64)}else{None},
-        "spatialDifferenceScales":scales,"scope":"exact decoded raster preservation and multiscale finite differences",
+        "spatialDifferenceScales":scales,"scope":"aligned supplied raster preservation and within-observation finite differences",
         "requestedTransformationStatus":"requires-independent-observation","artisticExcellenceEstablished":false}))
 }
+/// Disjoint exact windows let the host observe every original pixel without
+/// projecting a large source into one JSON envelope. Each result names only
+/// its own support; the caller must establish disjoint complete coverage.
+pub(super) fn inspect_raster(q:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if !matches!(q["regime"].as_str(),Some("reconstruction"|"selective-transformation")){
+        return Err("E_TYPE: exact raster preservation regime".into())
+    }
+    let maximum=usize::try_from(b.limits.memory_bytes/RASTER_PIXEL_BYTES)?;
+    let (w,h)=(super::axis(&q["width"],maximum)?,super::axis(&q["height"],maximum)?);
+    let n=w.checked_mul(h).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: exact raster review extent")?;
+    if raster_workspace(q)?>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact raster review workspace".into())}
+    let window=&q["window"];
+    let number=|key:&str|window[key].as_u64().ok_or("E_TYPE: exact raster window coordinates");
+    let (x,y,cw,ch)=(number("x")?,number("y")?,number("canvasWidth")?,number("canvasHeight")?);
+    if x.checked_add(w as u64).is_none_or(|end|end>cw)||y.checked_add(h as u64).is_none_or(|end|end>ch){
+        return Err("E_SCOPE: exact raster window outside original frame".into())
+    }
+    for key in ["sourceSha256","referenceRasterSha256"]{
+        if q[key].as_str().is_none_or(|v|v.len()!=64||!v.bytes().all(|c|c.is_ascii_hexdigit())||v.bytes().all(|c|c==b'0')){
+            return Err("E_EVIDENCE: exact original and decoded reference identity required".into())
+        }
+    }
+    let actual=super::bytes(q["rgba"].as_str().ok_or("E_TYPE: exact raster pixels")?,n.checked_mul(4).ok_or("E_LIMIT: exact raster pixels")?)?;
+    let mut observation=regime_observation(q,&actual,w,h,"exact-window",b)?;
+    observation["window"]=window.clone();observation["observedResolution"]=json!([w,h]);
+    observation["sourceSha256"]=q["sourceSha256"].clone();observation["referenceRasterSha256"]=q["referenceRasterSha256"].clone();
+    Ok(json!({"regime":observation,"qualityAccepted":false}))
+}
 pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let maximum=usize::try_from(b.limits.memory_bytes/128)?;
+    let maximum=usize::try_from(b.limits.memory_bytes/SCENE_PIXEL_BYTES)?;
     let (w,h)=(super::axis(&q["width"],maximum)?,super::axis(&q["height"],maximum)?);
     let n=w.checked_mul(h).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: scene original-resolution workspace")?;
     let bytes=super::bytes(q["rgba"].as_str().ok_or("E_TYPE: scene pixels")?,n.checked_mul(4).ok_or("E_LIMIT: scene pixels")?)?;
@@ -281,7 +324,17 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         }
     }
     let hierarchy=cells.iter().map(|v|(v[0]/energy[0].max(1e-8)-v[2]/energy[2].max(1e-8)).abs()).sum::<f64>()*0.5;
-    let regime=regime_observation(q,&bytes,w,h,b)?;
+    let sampling=q.get("observationSampling").map(|v|v.as_str().ok_or("E_TYPE: canvas observation sampling")).transpose()?;
+    let coverage=match sampling{
+        None|Some("original-pixels")=>"provided-raster",
+        Some("bilinear-projection")=>{
+            let source=q["sourceResolution"].as_array().filter(|v|v.len()==2&&v.iter().all(|n|n.as_u64().is_some_and(|n|n>0)))
+                .ok_or("E_SHAPE: projected observation source resolution")?;
+            if source[0]==json!(w)&&source[1]==json!(h){return Err("E_SCOPE: unchanged resolution is an original-pixel observation".into())}
+            "projected-raster"
+        },_=>return Err("E_TYPE: canvas observation sampling".into()),
+    };
+    let regime=regime_observation(q,&bytes,w,h,coverage,b)?;
     let mut corrections=Vec::new();
     for (k,part) in observed.iter().enumerate(){
         let mut causes=Vec::new();
@@ -295,5 +348,6 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         "bridges":chains,"contacts":contacts,"scales":energy.map(|v|v/n as f64),
         "detailRedistribution":hierarchy,"mirrorDifference":mirror/n as f64,"regime":regime,
         "correctionRegions":corrections,"observedResolution":[w,h],
+        "scaleRadiiPixels":[1,(w.min(h)/12).max(2),(w.min(h)/4).max(3)],
         "saturationBoundary":clipping as f64/n as f64,"qualityAccepted":false}))
 }

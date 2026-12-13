@@ -569,6 +569,7 @@ pub struct NativeSession {
     inference_scratch:Option<Arc<acquisition_storage::InferenceScratchGrant>>,
     projection_cache:Option<Arc<candidate_postings::ProjectionCache>>,
     learning_recovery:Option<Arc<learning_origin::RecoveryGrant>>,
+    competence_authorities:Option<Arc<TrustedKeys>>,
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
 impl NativeSession {
@@ -611,6 +612,13 @@ impl NativeSession {
         let learning_recovery=options.get("learningRecovery").filter(|v|!v.is_null()).map(|value|{
             if inspect||options["compute"]!=true{return Err("E_AUTHORITY: embedded learning recovery belongs to the trusted opening host".into());}
             learning_origin::RecoveryGrant::new(value).map(Arc::new)
+        }).transpose()?;
+        // These roots are selected independently by the opening host and are
+        // usable only for qualification statements, never package admission,
+        // source reads, execution, publication or file-owned imports.
+        let competence_authorities=options.get("competenceAuthorities").filter(|v|!v.is_null()).map(|value|{
+            if inspect||options["compute"]!=true{return Err("E_AUTHORITY: qualification roots belong to the trusted opening host".into());}
+            crate::native_construct::trust(value).map(Arc::new)
         }).transpose()?;
         let task_runtime=if let Some(configuration)=options.get("taskRuntime").filter(|value|!value.is_null()){
             if inspect||!configuration.is_object(){return Err("E_AUTHORITY: durable task configuration belongs to a trusted opening host".into());}
@@ -715,7 +723,7 @@ impl NativeSession {
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
             registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
-            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,embedded_library:None,
+            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,competence_authorities,embedded_library:None,
             continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
@@ -1237,14 +1245,22 @@ impl NativeSession {
                 use sha2::{Digest,Sha256};
                 let mut file=std::fs::File::open(&self.path)?;
                 let before=file.metadata()?;let mut digest=Sha256::new();let mut bytes=0u64;let mut block=[0u8;65536];
-                loop {
-                    b.check()?;let n=file.read(&mut block)?;if n==0{break;}
-                    b.charge(n as u64,n as u64)?;digest.update(&block[..n]);
+                while bytes<before.len(){
+                    b.check()?;let extent=usize::try_from((before.len()-bytes).min(block.len()as u64))?;
+                    b.charge(extent as u64,extent as u64)?;
+                    let n=file.read(&mut block[..extent])?;if n==0{return Err("E_IO: producer shortened during qualification verification".into());}
+                    digest.update(&block[..n]);
                     bytes=bytes.checked_add(n as u64).ok_or("E_LIMIT: producer bytes")?;
                 }
-                if bytes!=before.len()||file.metadata()?.modified()?!=before.modified()? {return Err("E_STALE: producer changed during qualification verification".into());}
+                let after=file.metadata()?;
+                if bytes!=before.len()||after.len()!=before.len()||after.modified()?!=before.modified()? {return Err("E_STALE: producer changed during qualification verification".into());}
+                let key=decode_hex::<32>(operative::field(&q["certificate"]["proof"],"publicKey")?)?;
+                let owner:NamespaceId=self.source.namespace().parse()?;
+                if self.trust.keys.get(&owner).is_some_and(|keys|keys.contains(&key)){
+                    return Err("E_AUTHORITY: producer signing key cannot certify its own competence".into());
+                }
                 crate::native_competence::verify_certificate(&q["certificate"],self.source.namespace(),self.source.revision(),
-                    &format!("{:x}",digest.finalize()),&self.trust,&mut b)
+                    &format!("{:x}",digest.finalize()),self.competence_authorities.as_deref().unwrap_or(&self.trust),&mut b)
             }
             "nativeCharacterEnvelope"=>self.character_envelope(&q,&mut b,cancel.clone()),
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
@@ -1801,7 +1817,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn result_consumption(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){

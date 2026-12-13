@@ -23,6 +23,8 @@ struct Allocation{
     id:String,release:String,trial:u64,weight:f64,policy:ReleasePolicy,policy_digest:String,
     partition_digest:String,namespace:String,candidate:String,baseline:String,scope:BTreeSet<String>,
     independent_groups:BTreeSet<String>,evidence_ids:BTreeSet<String>,state:String,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    evidence_groups:BTreeMap<String,String>,
     batch_digest:Option<String>,review_digest:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none",rename="initialComparison")]
     initial_comparison:Option<InitialComparison>,
@@ -333,9 +335,11 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 let id=operative::field(q,"allocation")?.to_owned();
                 if state.allocations.contains_key(&id){return Err("E_EVALUATION: allocation identity already used".into());}
                 let(evidence_ids,independent_groups,keys)=evidence_groups(q,&partition,budget)?;
+                let evidence_groups=evidence_ids.iter().map(|id|Ok((id.clone(),
+                    operative::field(&q["independentGroups"],id)?.to_owned()))).collect::<Result<BTreeMap<_,_>>>()?;
                 let(trial,weight)=state.sealed.allocate(&policy.id,&id,keys)?;
                 let allocation=Allocation{id:id.clone(),release:policy.id.clone(),trial,weight,policy,policy_digest,partition_digest:operative::digest("evidence-partition",&partition_value)?,
-                    namespace,candidate,baseline,scope,independent_groups,evidence_ids,initial_comparison,competence,competence_profile:None,exposure_digest:None,
+                    namespace,candidate,baseline,scope,independent_groups,evidence_ids,evidence_groups,initial_comparison,competence,competence_profile:None,exposure_digest:None,
                     state:"allocated".into(),batch_digest:None,review_digest:None};
                 let receipt=authority.envelope("sealed-allocation",&serde_json::to_value(&allocation)?)?;
                 state.allocations.insert(id,allocation);authority.store(&mut state,parent,budget)?;
@@ -382,7 +386,8 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                     let value=&q["competenceObservation"];
                     verify_statement(&authority.trust,&authority.namespace,"competence-observation",value,&q["competenceObservationProof"])?;
                     let observed:crate::native_competence::Observation=serde_json::from_value(value.clone())?;
-                    Some(crate::native_competence::observe(contract,&observed,&allocation.policy,&batch,&allocation.evidence_ids,&allocation.independent_groups,budget)?)
+                    Some(crate::native_competence::observe(contract,&observed,&allocation.policy,&batch,&allocation.evidence_ids,
+                        &allocation.independent_groups,&allocation.evidence_groups,budget)?)
                 }else{None};
                 for observation in &batch.observations{
                     budget.charge(1,0)?;

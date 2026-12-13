@@ -22,7 +22,7 @@ fn public_candidate(candidate:&Value)->Value{
     if let Some(studies)=candidate.get("clinicalStudies"){value["clinicalStudies"]=studies.clone();}
     value
 }
-fn nonfatal(error:&dyn std::error::Error)->bool{
+pub(super) fn nonfatal(error:&dyn std::error::Error)->bool{
     let text=error.to_string();!["E_CANCELLED","E_RESOURCE_EXHAUSTED","E_LIMIT","E_PENDING","E_REVOKED"].iter().any(|prefix|text.starts_with(prefix))
 }
 
@@ -417,7 +417,7 @@ impl NativeSession{
     /// Load the sealed measurement from the actual independently owned signed
     /// package only after the private candidate is materialized. Neither the
     /// constructor nor its discovery provider receives the held-out answer.
-    fn creator_independent_measurement(&self,configuration:&Value,state:&Value,task:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    pub(super) fn creator_independent_measurement(&self,configuration:&Value,state:&Value,task:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
         let requirement=state["inductionRequirements"].as_array().into_iter().flatten().find(|r|r["task"]==task["id"]);
         if task.get("independentMeasurement").is_none(){
             if requirement.is_some(){return Err("E_EVALUATION: measured exercise is missing its frozen independent reference".into());}
@@ -474,6 +474,7 @@ fn validate_tasks(tasks:&[Value],request:&Value,configuration:&Value,b:&mut Budg
                 return Err("E_EVALUATION: each frozen construction task needs its own actual operation, derivative, seed and input".into());
             }
             independent_measurement_binding(task)?;
+            super::downstream::validate_task(task,configuration,b)?;
             for bound in ["maximumWork","memoryBytes","maximumDepth","maximumBranches"]{
                 if task[bound].as_u64().is_none_or(|value|value==0){return Err("E_RESOURCE: frozen construction task bounds must be explicit and positive".into());}
             }
@@ -676,6 +677,7 @@ impl NativeSession{
             }else{original_plan(&plan,b)?;}
         }
         validate_tasks(tasks,request,configuration,b)?;
+        super::downstream::validate_plan(&plan,request)?;
         let mut ids=BTreeSet::new();
         for inspection in plan["inspections"].as_array().ok_or("E_EVALUATION: actual candidate inspection plan")?{
             if !ids.insert(operative::field(inspection,"id")?)||inspection["maximumPages"].as_u64().is_none_or(|value|value==0||value>4096)||!inspection["query"].is_object(){
@@ -736,6 +738,14 @@ impl NativeSession{
     pub(super) fn creator_task(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let completed=state["observations"].as_array().ok_or("E_INTEGRITY: actual task observation checkpoint")?.len();
         let tasks=effective_plan(state)["tasks"].as_array().ok_or("E_EVALUATION: actual frozen native tasks")?;
+        if completed>0{
+            let previous=tasks.get(completed-1).ok_or("E_INTEGRITY: actual downstream task cursor")?;
+            let observation=&state["observations"][completed-1];
+            if previous.get("downstream").is_some()&&observation["completed"]==true&&observation["downstream"]["complete"]!=true{
+                let task=previous.clone();
+                return self.creator_downstream_step(configuration,state,&task,completed-1,b,cancel);
+            }
+        }
         if completed==tasks.len(){state["phase"]=json!(if state["request"]["derivative"]=="E09"{"succession"}else{"review"});return Ok(());}
         let task=tasks.get(completed).ok_or("E_INTEGRITY: actual native test cursor")?;let candidate=&state["candidate"];
         let independent=self.creator_independent_measurement(configuration,state,task,b)?;
@@ -747,6 +757,9 @@ impl NativeSession{
         let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual independently tested mechanism absent")?;
         let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
         if !contract.effects.is_empty()||export.object.namespace.to_string()!=child.source.namespace(){return Err("E_EVALUATION: independent construction tasks must exercise an actually owned pure candidate operation".into());}
+        let downstream_operator=if task.get("downstream").is_some(){
+            super::downstream::operator_scope(&child,operative::field(task,"operation")?,b)?
+        }else{Value::Null};
         let original=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction");
         let profile=if task["inputBindings"].as_object().is_some_and(|m|m.values().any(|v|v.as_str().is_some_and(|p|p.starts_with("/candidateProfile/")))){
             let export=child.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: candidate profile")?;
@@ -773,14 +786,11 @@ impl NativeSession{
         if independent.is_some()&&inputs.as_object().is_none_or(|m|m.keys().collect::<BTreeSet<_>>()!=contract.inputs.keys().collect::<BTreeSet<_>>()){
             return Err("E_EVIDENCE: held-out observation must exercise the full actual operation input contract".into());
         }
-        let mut call_configuration=configuration.clone();let mut limits:Limits=serde_json::from_value(configuration["perCallBudget"].clone())?;
-        limits.work=limits.work.min(task["maximumWork"].as_u64().ok_or("E_RESOURCE: actual task work")?);
-        limits.memory_bytes=limits.memory_bytes.min(task["memoryBytes"].as_u64().ok_or("E_RESOURCE: actual task memory")?);
-        limits.depth=limits.depth.min(u32::try_from(task["maximumDepth"].as_u64().ok_or("E_RESOURCE: actual task depth")?)?);
-        limits.branches=limits.branches.min(task["maximumBranches"].as_u64().ok_or("E_RESOURCE: actual task branches")?);call_configuration["perCallBudget"]=serde_json::to_value(limits)?;
+        let call_configuration=super::downstream::call_configuration(configuration,task)?;
+        let downstream_input=if task.get("downstream").is_some(){json!(operative::digest("native-downstream-matched-inputs/1",&inputs)?)}else{Value::Null};
         let clock=operative::tasks::StageClock::start()?;
         let invocation=self.creator_call(&child,&json!({"operation":task["operation"],"revision":candidate["revision"],"inputs":inputs,"seed":task["seed"]}),&call_configuration,b,cancel);
-        let observation=match invocation{
+        let mut observation=match invocation{
             Ok(result)=>{
                 let measured=if let Some(reference)=independent.as_ref(){
                     let actual=&result["result"];
@@ -797,6 +807,11 @@ impl NativeSession{
             Err(error)=>return Err(error),
         };
         if child.source.revision()!=candidate["revision"]{return Err("E_INTEGRITY: independent observation adapted the candidate".into());}
+        if task.get("downstream").is_some(){
+            if observation["completed"]==true{child.check_output_retention(&observation["result"]["dependencies"],"local",cancel)?;}
+            observation["downstreamCandidateOperator"]=downstream_operator;
+            observation["downstreamCandidateInputDigest"]=downstream_input;
+        }
         if crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?>configuration["maximumInspectionBytes"].as_u64().unwrap_or(0){return Err("E_RESOURCE_EXHAUSTED: actual task observation retention".into());}
         state["observations"].as_array_mut().ok_or("E_INTEGRITY: actual task journal")?.push(observation);Ok(())
     }
@@ -861,8 +876,9 @@ impl NativeSession{
         }
         let verdicts=review["witnesses"].as_object().ok_or("E_EVALUATION: actual independently issued obligation witnesses")?.iter()
             .map(|(name,witness)|(name.clone(),json!({"verdict":witness["verdict"]}))).collect::<serde_json::Map<_,_>>();
+        let downstream=super::downstream::review_summary(state,b)?;
         state["reviewSummary"]=json!({"verifierNamespace":evaluator["namespace"],"verifierRevision":evaluator["revision"],"candidateRevision":candidate["revision"],
-            "candidateSha256":candidate["candidateSha256"],"witnesses":verdicts,"independent":true,"actualExecution":true});
+            "candidateSha256":candidate["candidateSha256"],"witnesses":verdicts,"independent":true,"actualExecution":true,"downstream":downstream});
         state["originalPreservation"]=preservation;state["review"]=review;state["reviewReceipt"]=result["receipt"].clone();Ok(())
     }
 }

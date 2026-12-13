@@ -717,7 +717,7 @@ impl NativeSession{
         let result=index_status_receipt(name,declared,&state,digest);b.output(&result)?;Ok(result)
     }
 
-    fn nexus_needed(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let profile=self.corpus_profile(b)?;let mut selected=BTreeSet::new();
+    fn nexus_needed(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Option<Value>)>{let profile=self.corpus_profile(b)?;let mut selected=BTreeSet::new();let mut acquisition_slice=None;
         match state["phase"].as_str(){
             Some("proposal")=>{for row in state["request"]["evidence"].as_array().ok_or("E_TYPE: actual architecture source selections")?{selected.insert((operative::field(row,"corpus")?.to_owned(),row["ordinal"].as_u64().ok_or("E_TYPE: original source ordinal")?));}},
             Some("acquisition")=>{let(_,enrollment)=self.corpus_enrollment(&profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;let proposal=&state["proposal"]["result"]["architectureProposal"];let checked=self.admit_corpus_proposal(configuration,&profile,&enrollment,proposal,b)?;
@@ -725,9 +725,12 @@ impl NativeSession{
                     let actual=self.corpus_info(configuration,corpus,b,cancel)?;
                     actual["count"].as_u64().ok_or_else(||"E_TYPE: acquired curriculum corpus extent".into())
                 },b)?;
-                for(stage,ordinal)in expected_window(&checked.recipe,&state["acquisitionCheckpoint"],&counts)?{selected.insert((corpora[&stage].clone(),ordinal));}},
-            Some("fitting"|"assembly")=>{return Ok(state.get("proposalOriginals").cloned().unwrap_or_else(||json!({})));},
-            _=>return Ok(json!({})),
+                let maximum=proposal["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: admitted original-window sample extent")?;
+                let slice=scheduling::plan(&checked.recipe,&state["acquisitionCheckpoint"],&state["progress"],maximum,scheduling::capture_ceiling(state)?,b)?;
+                for(stage,ordinal)in expected_window_admitted(&checked.recipe,&state["acquisitionCheckpoint"],&counts,Some(&slice))?{selected.insert((corpora[&stage].clone(),ordinal));}
+                acquisition_slice=Some(slice.receipt().clone());},
+            Some("fitting"|"assembly")=>{return Ok((state.get("proposalOriginals").cloned().unwrap_or_else(||json!({})),None));},
+            _=>return Ok((json!({}),None)),
         }
         let mut result=serde_json::Map::new();let mut retained=0u64;
         let mut index=IndexRead::default();
@@ -751,11 +754,12 @@ impl NativeSession{
                     .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: exact original window and occurrences")?;
                 add_original_requirement(&mut result,key,requirement,b)?;
             }
-        }Ok(Value::Object(result))
+        }Ok((Value::Object(result),acquisition_slice))
     }
-    pub(super) fn nexus_requirements(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let required=self.nexus_needed(configuration,state,b,cancel)?;
+    pub(super) fn nexus_requirements(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let (required,slice)=self.nexus_needed(configuration,state,b,cancel)?;
         state["requiredOriginals"]=required.clone();state["requiredOriginalsPhase"]=state["phase"].clone();state["requiredOriginalsStep"]=state["acquisitionCheckpoint"]["step"].clone();
-        let result=json!({"protocol":"asterion.nexus-acquisition-window/1","job":state["id"],"phase":state["phase"],"sources":required,"sourceRevision":self.source.revision(),"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)
+        state["requiredAcquisitionSlice"]=slice.unwrap_or(Value::Null);
+        let result=json!({"protocol":"asterion.nexus-acquisition-window/1","job":state["id"],"phase":state["phase"],"sources":required,"acquisitionSlice":state["requiredAcquisitionSlice"],"sourceRevision":self.source.revision(),"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)
     }
     fn link_sibling_nexus_capture(&self,configuration:&Value,state:&Value,id:&str,key:&str,required:&Value,
         path:&std::path::Path,available:u64,expected:Option<&str>,now:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Option<String>>{
@@ -857,7 +861,7 @@ impl NativeSession{
         Ok(json!({"protocol":"asterion.nexus-acquisition-bound-original/1","job":state["id"],"key":key,"handle":captured["handle"],"expires":captured["expires"],"retainedNativeBytes":captured["retainedNativeBytes"],"originalPayloadBytesRead":result["originalPayloadBytesRead"],
             "nativeInputPackageBuilt":result["nativeInputPackageBuilt"],"reusedFromAuthenticatedJob":reused.is_some(),"canonicalWrite":false}))
     }
-    pub(super) fn nexus_runtime_configuration(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let required=self.nexus_needed(configuration,state,b,cancel)?;
+    pub(super) fn nexus_runtime_configuration(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let (required,_slice)=self.nexus_needed(configuration,state,b,cancel)?;
         let current=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();for(key,pin)in required.as_object().ok_or("E_TYPE: exact live source window")?{
             admit_live_original_occurrences(configuration,pin,current,b)?;
             let captured=&state["capturedOriginals"][key];if captured["pin"]!=pin["pin"]||captured["nativeIdentity"]!=pin["nativeIdentity"]||captured["expires"].as_u64().is_none_or(|v|v<=current){return Err("E_PENDING: acquire or renew the exact Nexus source window before native continuation".into());}

@@ -262,6 +262,18 @@ fn studies(request: &Value) -> Result<Value> {
 // Admission of training stages does not imply admission of an inference
 // graph. Its actual output must depend on every exercised language slot
 // and declared port, including the request context and its padding mask.
+fn shared_taught_extension(arch:&Value,graph:&Value,key:&str)->bool{
+    let Some(owned)=key.strip_prefix("parameter/evolution.")else{return false;};
+    if owned.is_empty()||arch["source"]["parameterNames"][key].as_str()!=key.strip_prefix("parameter/"){
+        return false;
+    }
+    let Some(descriptor)=graph["parameters"].get(key)else{return false;};
+    // Every non-serving graph in an admitted E07 belongs to its complete
+    // supervised curriculum. A mirror is additional acquired computation
+    // only when it shares that exact canonical parameter representation.
+    arch["programs"].as_object().is_some_and(|programs|programs.iter().any(|(name,taught)|
+        !matches!(name.as_str(),"request-encoder"|"request-decoder")&&taught["parameters"].get(key)==Some(descriptor)))
+}
 fn decoder_path(arch: &Value, graph: &Value, output: &str, intent: bool) -> Result<()> {
     let realization = arch["programs"]
         .as_object()
@@ -269,7 +281,7 @@ fn decoder_path(arch: &Value, graph: &Value, output: &str, intent: bool) -> Resu
         .ok_or("E_MODEL: direct language acquisition program")?;
     let inputs = object(graph, "inputs")?;
     let params = object(graph, "parameters")?;
-    let targets = object(realization, "parameters")?
+    let mut targets = object(realization, "parameters")?
         .keys()
         .filter(|key| {
             if intent {
@@ -286,6 +298,10 @@ fn decoder_path(arch: &Value, graph: &Value, output: &str, intent: bool) -> Resu
             }
         })
         .collect::<BTreeSet<_>>();
+    for key in params.keys().filter(|key|key.starts_with("parameter/evolution.")){
+        if !shared_taught_extension(arch,graph,key){return Err("E_MODEL: request extension has no exact acquired teaching path".into());}
+        targets.insert(key);
+    }
     if graph["owned_architecture"] != realization["owned_architecture"]
         || params.keys().collect::<BTreeSet<_>>() != targets
     {
@@ -364,7 +380,7 @@ fn selectors(request: &Value) -> Result<(u64, u64, u64)> {
         || out(forward, "logits")? != json!([1, tokens, vocabulary])
         || object(encoder, "parameters")?
             .keys()
-            .any(|k| !k.starts_with("parameter/intent."))
+            .any(|k| !k.starts_with("parameter/intent.")&&!shared_taught_extension(arch,encoder,k))
         || object(forward, "parameters")?.keys().any(|k| {
             ![
                 "parameter/tokens.",
@@ -374,6 +390,7 @@ fn selectors(request: &Value) -> Result<(u64, u64, u64)> {
             ]
             .iter()
             .any(|p| k.starts_with(p))
+            &&!shared_taught_extension(arch,forward,k)
         })
         || encoder["parameters"]
             .get("parameter/intent.tokens.weight")

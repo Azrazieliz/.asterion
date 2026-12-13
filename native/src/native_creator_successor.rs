@@ -209,6 +209,11 @@ fn parent_lineage(state:&Value,b:&mut Budget<'_>)->Result<OriginalLineage>{
             if row[key].as_str().is_some_and(|root|Digest::from_str(root).is_ok()){parent.root(&row[key],b)?;}
         }
         parent.absorb_source(row,b)?;
+        if row["epistemic"]=="retained-signed-native-source"&&row["native"]["payload"]["induction"]["schema"]=="asterion.induced-mechanism/1"{
+            let(roots,groups)=crate::native_program::mechanism_induction::reused_source_lineage(row,b)?;
+            for root in roots{parent.root(&json!(root),b)?;}
+            for group in groups{parent.group(&json!(group),b)?;}
+        }
     }
     if let Some(media)=state["mediaAssets"].as_object(){
         for asset in media.values().filter(|asset|asset["origin"]=="observed-input"){
@@ -217,7 +222,16 @@ fn parent_lineage(state:&Value,b:&mut Budget<'_>)->Result<OriginalLineage>{
             parent.absorb_source(&asset["lineage"],b)?;
         }
     }
+    for requirement in state["inductionRequirements"].as_array().into_iter().flatten(){
+        for key in ["sourceRoots","measurementSourceRoots","reusedOriginalSourceClosure"]{
+            if let Some(roots)=requirement[key].as_array(){for root in roots{parent.root(root,b)?;}}
+        }
+        parent.group_list(&requirement["constructionGroups"],b)?;
+    }
     Ok(parent)
+}
+pub(super) fn construction_lineage(state:&Value,b:&mut Budget<'_>)->Result<(BTreeSet<String>,BTreeSet<String>)>{
+    let lineage=parent_lineage(state,b)?;Ok((lineage.roots,lineage.groups))
 }
 fn require_protected_lineage(lineage:&OriginalLineage,protected:&[Value],b:&mut Budget<'_>)->Result<()>{
     if lineage.groups.is_empty(){return Err("E_EVIDENCE: exact held-out work provenance is required".into());}
@@ -368,6 +382,15 @@ pub(super) fn validate_successor_admission(state:&Value)->Result<()>{
     for(id,request)in requests{
         let trial=trials.get(&id).ok_or("E_INCOMPLETE: actual independently reviewed successor trial")?;
         checked_trial(trial,candidate,&id,&request,&partition)?;
+        if state["qualificationProtocol"]==super::downstream::PROTOCOL&&matches!(Profile::parse(operative::field(&request,"derivative")?)?,Profile::Knowledge(_)){
+            let downstream=&trial["independentReview"]["downstream"];let produced=&trial["produced"];
+            if downstream["protocol"]!=super::downstream::PROTOCOL||downstream["complete"]!=true||
+                downstream["candidate"]["namespace"]!=produced["namespace"]||downstream["candidate"]["revision"]!=produced["revision"]||
+                downstream["candidate"]["sha256"]!=produced["sha256"]||downstream["cases"].as_array().is_none_or(Vec::is_empty)||
+                trial["independentReview"]["witnesses"]["downstream_mechanism_utility"]["verdict"]!="true"{
+                return Err("E_INCOMPLETE: new Creator succession requires its produced Knowledge to pass actual downstream consumer qualification".into());
+            }
+        }
         retained_successor_lineage(trial,&protected,independent,&mut groups,&mut roots)?;
         if !targets.insert(operative::field(&trial["produced"],"namespace")?){return Err("E_INTEGRITY: successor trials reuse a target identity".into());}
     }

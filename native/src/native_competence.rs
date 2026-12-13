@@ -148,9 +148,14 @@ pub(crate) struct Observation {
 /// outputs. Signed scalar summaries cannot silently omit failed cases, resource
 /// overruns, seeds, changed dependencies or cross-combination observations.
 pub(crate) fn observe(contract:&Contract, observation:&Observation, policy:&ReleasePolicy,
-    batch:&EvaluationBatch, evidence:&BTreeSet<String>, groups:&BTreeSet<String>, b:&mut Budget<'_>)->Result<Value> {
+    batch:&EvaluationBatch, evidence:&BTreeSet<String>, groups:&BTreeSet<String>,
+    evidence_groups:&BTreeMap<String,String>, b:&mut Budget<'_>)->Result<Value> {
     if observation.contract_digest!=contract.digest()?||observation.allocation!=batch.allocation {
         return Err("E_EVALUATION: observations not bound to the exact competence allocation".into());
+    }
+    if evidence_groups.keys().collect::<BTreeSet<_>>()!=evidence.iter().collect()||
+        evidence_groups.values().collect::<BTreeSet<_>>()!=groups.iter().collect(){
+        return Err("E_INCOMPLETE: frozen evidence-to-independent-group allocation required".into());
     }
     let names:Vec<&str>=if contract.dependency_changed(){vec!["previous/previous","previous/candidate","candidate/previous","candidate/candidate"]}
         else{vec!["previous/previous","candidate/candidate"]};
@@ -172,7 +177,7 @@ pub(crate) fn observe(contract:&Contract, observation:&Observation, policy:&Rele
         for (id,row) in &cell.trials {
             b.charge(1,0)?;label(id)?;
             let old=&before.trials[id];
-            if !evidence.contains(&row.evidence)||!groups.contains(&row.independent_group)||row.evidence!=old.evidence||
+            if !evidence.contains(&row.evidence)||evidence_groups.get(&row.evidence)!=Some(&row.independent_group)||row.evidence!=old.evidence||
                 row.independent_group!=old.independent_group||row.stratum!=old.stratum||row.input_digest!=old.input_digest||
                 row.seed!=old.seed||row.budget!=old.budget||row.budget!=contract.resource_ceilings {
                 return Err("E_EVIDENCE: unmatched inputs, source family, seed or resource grant".into());

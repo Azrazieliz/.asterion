@@ -9,6 +9,7 @@ use super::learning_cycle::Work;
 #[path="native_nexus_corpus.rs"]mod nexus;
 #[path="native_corpus_prepared_cache.rs"]mod prepared_cache;
 #[path="native_corpus_consumption.rs"]mod consumption;
+#[path="native_acquisition_schedule.rs"]mod scheduling;
 
 // A pause is a private journal decision, not a phase or an altered curriculum.
 fn acquisition_status(state:&Value)->Result<&'static str>{
@@ -140,6 +141,9 @@ fn current_corpus_time(session:&NativeSession)->Result<u64>{
     Ok(session.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))
 }
 pub(super) fn expected_window(recipe:&Value,checkpoint:&Value,counts:&BTreeMap<String,u64>)->Result<Vec<(String,u64)>>{
+    expected_window_admitted(recipe,checkpoint,counts,None)
+}
+fn expected_window_admitted(recipe:&Value,checkpoint:&Value,counts:&BTreeMap<String,u64>,admission:Option<&crate::owned_training::AcquisitionSlice>)->Result<Vec<(String,u64)>>{
     let stages=recipe["stages"].as_array().ok_or("E_TYPE: actual curriculum stages")?;let mut schedule=Vec::new();let mut total=0u64;let mut cursors=BTreeMap::new();
     for stage in stages{
         let name=operative::field(stage,"name")?;let weight=stage["weight"].as_u64().filter(|n|*n>0).ok_or("E_MODEL: positive curriculum schedule weight")?;
@@ -148,7 +152,8 @@ pub(super) fn expected_window(recipe:&Value,checkpoint:&Value,counts:&BTreeMap<S
     }
     let start=if checkpoint.is_null(){0}else{checkpoint["step"].as_u64().ok_or("E_INTEGRITY: exact acquired step")?};
     let steps=recipe["steps"].as_u64().ok_or("E_MODEL: actual acquisition steps")?;let slice=recipe["stepsPerCheckpoint"].as_u64().ok_or("E_MODEL: actual bounded acquisition slice")?;
-    let end=start.saturating_add(slice).min(steps);if start>=end||total==0{return Err("E_STALE: exhausted actual acquisition continuation".into());}
+    let end=if let Some(admission)=admission{admission.end(recipe,checkpoint)?}else{start.saturating_add(slice).min(steps)};
+    if start>=end||total==0{return Err("E_STALE: exhausted actual acquisition continuation".into());}
     let mut requested=BTreeSet::new();
     for step in start..end{let name=schedule.iter().find(|(limit,_)|step%total<*limit).ok_or("E_INVARIANT: curriculum stage schedule")?.1;
         let count=*counts.get(name).filter(|n|**n>0).ok_or("E_EVIDENCE: actual pinned corpus stage count")?;let cursor=cursors.get_mut(name).ok_or("E_INVARIANT: stage cursor")?;
@@ -1559,6 +1564,7 @@ impl NativeSession{
                 state["proposal"]=outcome;state["evidence"]=json!(evidence);state["initialEvidenceBindings"]=json!(bindings);state["proposalCorpora"]=Value::Object(observed);state["mediaAssets"]=Value::Object(media);state["phase"]=json!("acquisition");
             }
             "acquisition"=>{
+                let resource_start=scheduling::counters(b);
                 let(operation,enrollment)=self.corpus_enrollment(&profile,operative::field(request,"acquisitionOperation")?,b)?;
                 let architecture_operation=operative::field(request,"architectureOperation")?;
                 if enrollment["architectureProviders"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|name|name==architecture_operation)){
@@ -1572,12 +1578,14 @@ impl NativeSession{
                     let name=operative::field(stage,"name")?;counts.insert(name.to_owned(),banks[corpus]["count"].as_u64().ok_or("E_TYPE: actual corpus stage extent")?);stage_corpora.insert(name.to_owned(),corpus.to_owned());
                 }
                 let identity=json!({"schema":"asterion.immutable-acquisition-corpus/1","preparationOwner":{"namespace":self.source.namespace(),"revision":self.source.revision()},"corpora":banks});
-                let checkpoint=&state["acquisitionCheckpoint"];let requested=expected_window(&checked.recipe,checkpoint,&counts)?;
+                let checkpoint=&state["acquisitionCheckpoint"];
+                let maximum_sample_bytes=state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"]
+                    .as_u64().ok_or("E_MODEL: actual owned sample extent")?;
+                let slice=scheduling::plan(&checked.recipe,checkpoint,&state["progress"],maximum_sample_bytes,scheduling::capture_ceiling(state)?,b)?;
+                let requested=expected_window_admitted(&checked.recipe,checkpoint,&counts,Some(&slice))?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
                 let mut prepared=BTreeMap::<(&str,u64),Arc<Value>>::new();
                 let mut preparation_cache=prepared_cache::Cache::open(work,configuration,state,b)?;
-                let maximum_sample_bytes=state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"]
-                    .as_u64().ok_or("E_MODEL: actual owned sample extent")?;
                 for(name,ordinal)in requested{
                     let corpus=stage_corpora.get(&name).ok_or("E_INTEGRITY: exact stage corpus authority")?.as_str();
                     let declaration=&configuration["corpora"][corpus];
@@ -1588,7 +1596,7 @@ impl NativeSession{
                     // purpose, work-item scope, or a fresh lease boundary.
                     let alias_bytes=u64::try_from(name.len())?.checked_add(256).ok_or("E_LIMIT: actual acquisition sample alias")?;
                     held=held.checked_add(alias_bytes).filter(|n|*n<=b.limits.memory_bytes/8)
-                        .ok_or("E_RESOURCE_EXHAUSTED: reduce the acquisition checkpoint slice to fit actual stage aliases")?;
+                        .ok_or("E_RESOURCE_EXHAUSTED: the admitted acquisition prefix exceeds actual stage-alias residency")?;
                     sample_memory.push(self.reserve_external(alias_bytes)?);
                     let actual=if let Some(row)=prepared.get(&(corpus,ordinal)){
                         Arc::clone(row)
@@ -1600,7 +1608,7 @@ impl NativeSession{
                         }
                         let resident=sample_bytes.checked_add(256).ok_or("E_LIMIT: exact admitted native corpus sample")?;
                         held=held.checked_add(resident).filter(|n|*n<=b.limits.memory_bytes/8)
-                            .ok_or("E_RESOURCE_EXHAUSTED: reduce the owned acquisition checkpoint slice to fit the actual source window")?;
+                            .ok_or("E_RESOURCE_EXHAUSTED: the next actual prepared example exceeds the host-admitted acquisition window")?;
                         sample_memory.push(self.reserve_external(resident)?);
                         let sample=Arc::new(sample);
                         prepared.insert((corpus,ordinal),Arc::clone(&sample));
@@ -1618,7 +1626,7 @@ impl NativeSession{
                 let storage=Arc::new(acquisition_storage::Storage::open(&work.root,work.storage,(!checkpoint.is_null()).then_some(checkpoint),b)?);
                 let metadata=b.limits.memory_bytes/16;let _storage=self.reserve_external(metadata)?;storage.admit_metadata(metadata)?;
                 let context=Arc::new(AcquisitionContext{enrollment:operative::digest("native-acquisition-enrollment",&enrollment)?,program:checked.program,graphs:checked.graphs,
-                    recipe:checked.recipe.clone(),batch:SampleBatch{identity,counts,rows}});
+                    recipe:checked.recipe.clone(),batch:SampleBatch{identity,counts,rows},slice});
                 let inputs=json!({"recipe":checked.recipe,"samples":[],"checkpoint":checkpoint,"revision":self.source.revision()});
                 let outcome=self.invoke_architecture_wire(&json!({"operation":request["acquisitionOperation"],"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),
                     &operation,storage.clone(),Arc::clone(&context),b,cancel.clone())?;
@@ -1631,20 +1639,22 @@ impl NativeSession{
                     }
                 }
                 storage.verify_result(&outcome["result"],b)?;
+                context.slice.verify_result(&outcome["result"])?;
                 if outcome["result"]["sourceRevision"]!=self.source.revision()||outcome["result"]["canonicalWrite"]!=false||outcome["result"]["sealedTruthConsumed"]!=false||outcome["result"]["acquisitionPerformed"]!=true{
                     return Err("E_INTEGRITY: actual numerical acquisition changed source or release authority".into());
                 }
                 // The exact numerical result, its consumed corpus root, and
                 // the window retirement roster share one signed CURRENT.
                 // A failed save cannot expose a prepared or orphaned page.
-                if derivative=="E08"{
-                    let consumed=consumption::stage(self,work,state,&context.recipe,&context.batch,&outcome["result"],b)?;
-                    state["consumedCorpus"]=consumed;
-                }
+                let consumed=consumption::stage_admitted(self,work,state,&context.recipe,&context.batch,&context.slice,&outcome["result"],b)?;
+                state["consumedCorpus"]=consumed;
                 if outcome["result"]["complete"]!=true{
                     nexus::stage_adjacent_capture_overlap(self,state,&context.recipe,&outcome["result"]["checkpoint"],&context.batch.counts,&stage_corpora,b)?;
                 }
-                state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"sampleCursors":outcome["result"]["checkpoint"]["cursors"],"last":outcome["result"]["last"],"dispatch":outcome["result"]["dispatch"],"receipt":outcome["receipt"]});
+                let coverage=scheduling::coverage(&context.recipe,&outcome["result"]["checkpoint"],&context.batch.counts,b)?;
+                let observation=scheduling::observation(&context.slice,&outcome["result"],resource_start,b)?;
+                state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"sampleCursors":outcome["result"]["checkpoint"]["cursors"],"last":outcome["result"]["last"],"dispatch":outcome["result"]["dispatch"],"receipt":outcome["receipt"],
+                    "admittedSlice":context.slice.receipt(),"resourceObservation":observation,"coverage":coverage,"consumedEvidence":state["consumedCorpus"]});
                 state["corpora"]=json!(banks);
                 state["preparedObservationCache"]=prepared_index;
                 if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}

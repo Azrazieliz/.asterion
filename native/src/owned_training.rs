@@ -60,12 +60,45 @@ pub struct SampleBatch{
     // Different stages can own different objectives over the same source.
     pub rows:BTreeMap<(String,u64),Arc<Value>>,
 }
+/// A narrowing decision made by the admitted corpus host, outside the
+/// immutable numerical recipe. It carries no path, source-selection or new
+/// optimizer authority. A document cannot supply this capability through its
+/// input object; the native router carries it with the verified sample bank.
+pub(crate) struct AcquisitionSlice{start:u64,end:u64,receipt:Value}
+impl AcquisitionSlice{
+    pub(crate) fn admit(recipe:&Value,checkpoint:&Value,steps:u64,resources:Value)->Result<Self>{
+        let start=if checkpoint.is_null(){0}else{checkpoint["step"].as_u64().ok_or("E_INTEGRITY: resource-admitted acquisition start")?};
+        let total=count(recipe,"steps")?;let maximum=count(recipe,"stepsPerCheckpoint")?;
+        let declared_end=start.saturating_add(maximum).min(total);
+        let end=start.checked_add(steps).filter(|end|steps>0&&*end<=declared_end)
+            .ok_or("E_PERMISSION: a host acquisition slice may only narrow its exact recipe")?;
+        Ok(Self{start,end,receipt:json!({"schema":"asterion.host-acquisition-slice/1","startStep":start,
+            "endStep":end,"declaredEndStep":declared_end,"steps":steps,"resources":resources})})
+    }
+    pub(crate) fn end(&self,recipe:&Value,checkpoint:&Value)->Result<u64>{
+        let start=if checkpoint.is_null(){0}else{checkpoint["step"].as_u64().ok_or("E_INTEGRITY: continued acquisition slice start")?};
+        let maximum=start.saturating_add(count(recipe,"stepsPerCheckpoint")?).min(count(recipe,"steps")?);
+        if self.start!=start||self.end<=start||self.end>maximum{
+            return Err("E_STALE: admitted acquisition prefix changed its sampler position or signed extent".into());
+        }
+        Ok(self.end)
+    }
+    pub(crate) fn steps(&self)->u64{self.end-self.start}
+    pub(crate) fn receipt(&self)->&Value{&self.receipt}
+    pub(crate) fn verify_result(&self,result:&Value)->Result<()>{
+        if result["admittedSlice"]!=self.receipt||result["checkpoint"]["step"]!=self.end||result["acquisitionPerformed"]!=true{
+            return Err("E_INTEGRITY: numerical acquisition did not commit the exact host-admitted prefix".into());
+        }
+        Ok(())
+    }
+}
 pub(crate) struct AcquisitionContext{
     pub enrollment:String,
     pub program:Value,
     pub graphs:BTreeMap<String,Value>,
     pub recipe:Value,
     pub batch:SampleBatch,
+    pub slice:AcquisitionSlice,
 }
 
 fn field<'a>(v:&'a Value,key:&str)->Result<&'a str>{v[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("E_MODEL: acquisition {key}").into())}
@@ -459,6 +492,20 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
 /// parameter retains its exact tensor, optimizer moments, clock and lineage.
 pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
     parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>)->Result<Value>{
+    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,batch,warm,None)
+}
+
+/// The generic corpus route may shorten a call when the current host grant
+/// cannot retain its declared maximum window. The signed program/recipe,
+/// bank digest and cumulative sampling history remain exactly the same.
+pub(crate) fn acquire_windowed(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
+    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:&SampleBatch,slice:&AcquisitionSlice)->Result<Value>{
+    if storage.is_none(){return Err("E_PERMISSION: adaptive acquisition requires authenticated checkpoint storage".into());}
+    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,Some(batch),None,Some(slice))
+}
+
+fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
+    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>,warm:Option<&Value>,slice:Option<&AcquisitionSlice>)->Result<Value>{
     if program["schema"]!="asterion.native-acquisition/1"||program["origin"]!="asterion-developed"{
         return Err("E_MODEL: independently owned native acquisition program".into());
     }
@@ -491,7 +538,7 @@ pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,input
         }
         let start=if checkpoint.is_null(){0}else{checkpoint["step"].as_u64().ok_or("E_INTEGRITY: actual acquisition step")?};
         if start>=steps{return Err("E_STALE: acquisition checkpoint already exhausted its exact recipe".into());}
-        let end=start.saturating_add(call_steps).min(steps);
+        let end=if let Some(slice)=slice{slice.end(recipe,checkpoint)?}else{start.saturating_add(call_steps).min(steps)};
         if warm.is_some()&&!checkpoint.is_null(){return Err("E_STALE: inherited parameters cannot replace a continued checkpoint".into());}
         let parameter_checkpoint=warm.unwrap_or(checkpoint);
         let mut focused=BTreeSet::new();
@@ -677,6 +724,7 @@ pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,input
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
             "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
         output["checkpoint"]=checkpoint;
+        if let Some(slice)=slice{output["admittedSlice"]=slice.receipt().clone();slice.verify_result(&output)?;}
         if let Some(storage)=storage{storage.observed_result(&output,b,c)?;}Ok(output)
     })();b.live_bytes=baseline;outcome
 }

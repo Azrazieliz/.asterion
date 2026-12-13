@@ -55,8 +55,21 @@ impl NativeSession{
         if !matches!(channels,3|4)||w.min(h)<8||w*h>65536||lc*lh*lw>1048576||dim*slots>1048576{
             return Err("E_CAPACITY: regional flow needs a usable 8+ pixel learned grid and bounded working set".into())
         }
-        let config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision()});
+        let config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision(),
+            "reviewResources":{"schema":"asterion.canvas-review-resources/1",
+                "maximumWorkingBytes":self.available_memory()?.min(b.limits.memory_bytes)/2,
+                "maximumWork":b.limits.work.saturating_sub(b.work)/2,
+                "fixedBytes":scene_review::FIXED_BYTES,"sceneBytesPerPixel":scene_review::SCENE_PIXEL_BYTES,
+                "sceneBytesPerItem":scene_review::SCENE_ITEM_BYTES,"rasterBytesPerPixel":scene_review::RASTER_PIXEL_BYTES,
+                "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
         if q["mode"]=="inspect"{return Ok(config)}
+        if q["mode"]=="reviewRaster"{
+            let workspace=scene_review::raster_workspace(q)?;
+            if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact raster window review grant".into())}
+            let _held=self.reserve_external(workspace)?;
+            let mut answer=scene_review::inspect_raster(q,b)?;
+            answer["revision"]=json!(self.source.revision());b.output(&answer)?;return Ok(answer)
+        }
         if q["mode"]=="review"{
             let workspace=scene_review::workspace(q)?;
             if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: original-resolution scene review grant".into())}
