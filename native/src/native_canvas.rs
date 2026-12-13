@@ -81,7 +81,18 @@ impl NativeSession{
         let stage=q["mode"].as_str().ok_or("E_TYPE: canvas mode")?;
         let overview=matches!(stage,"layout"|"contextProbe"|"flowProbe"|"decodeProbe");
         if !overview&&q["mode"]!="refine"{return Err("E_TYPE: canvas mode".into())}
-        let (cw,ch)=(axis(&q["width"],8192)?,axis(&q["height"],8192)?);
+        // An extended frame only describes global coordinates. It cannot
+        // change the acquired tensor grid, output buffer or compute meter.
+        let (cw,ch)=if let Some(frame)=q.get("progressiveFrame"){
+            if !matches!(stage,"layout"|"refine")||frame["schema"]!="asterion.progressive-frame/1"||
+                frame["window"]!=json!([w,h])||frame["revision"]!=self.source.revision(){
+                return Err("E_SCOPE: progressive frame requires exact tile and producer".into())
+            }
+            let limit=i32::MAX as usize/4;
+            let (fw,fh)=(axis(&frame["width"],limit)?,axis(&frame["height"],limit)?);
+            if fw.checked_mul(fh).is_none_or(|v|v>limit){return Err("E_LIMIT: decoded RGBA address extent".into())}
+            (axis(&q["width"],fw)?,axis(&q["height"],fh)?)
+        }else{(axis(&q["width"],8192)?,axis(&q["height"],8192)?)};
         let x=q["x"].as_u64().filter(|n|*n<cw as u64).ok_or("E_FRAME: window x")? as usize;
         let y=q["y"].as_u64().filter(|n|*n<ch as u64).ok_or("E_FRAME: window y")? as usize;
         let n=w*h;
@@ -134,11 +145,16 @@ impl NativeSession{
         // Coordinates use numerator units of the latent lattice, including
         // origins between cells. Bilinear noise is variance-normalized.
         let mut noise=Vec::with_capacity(lc*lh*lw);
-        let fx=(x*lw%w)as f64/w as f64;let fy=(y*lh%h)as f64/h as f64;
+        let (sx,sy)=(x as u64*lw as u64,y as u64*lh as u64);
+        let fx=(sx%w as u64)as f64/w as f64;let fy=(sy%h as u64)as f64/h as f64;
+        let (ox,oy)=(usize::try_from(sx/w as u64)?,usize::try_from(sy/h as u64)?);
+        if ox.checked_add(lw).is_none()||oy.checked_add(lh).is_none(){
+            return Err("E_LIMIT: latent lattice coordinate extent".into())
+        }
         for c in 0..lc{for j in 0..lh{
             b.check()?;
             for i in 0..lw{
-                let u=x*lw/w+i;let v=y*lh/h+j;
+                let u=ox+i;let v=oy+j;
                 let mut a=0.;let mut z=0.;
                 for (dx,s) in [(0,1.-fx),(1,fx)]{for (dy,r) in [(0,1.-fy),(1,fy)]{
                     if s*r>0.{a+=s*r*gaussian(&key,c,u+dx,v+dy);z+=(s*r).powi(2);}
