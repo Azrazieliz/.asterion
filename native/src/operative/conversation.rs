@@ -131,11 +131,22 @@ fn verify_query_target(query:&Value,referents:&BTreeSet<String>,namespace:&str,r
         None=>"get",
         Some(value)=>value.as_str().ok_or("E_TYPE: resolved query operation")?,
     };
-    if matches!(operation,"get"|"traverse") {
-        let target=super::field(query,"id")?;
-        if !referents.contains(target) {
-            return Err("E_CONTEXT: resolved query address is not a grounded referent".into());
+    match operation {
+        "get"|"traverse"=>{
+            let target=super::field(query,"id")?;
+            if !referents.contains(target) {
+                return Err("E_CONTEXT: resolved query address is not a grounded referent".into());
+            }
         }
+        "scan"=>{},
+        _=>return Err("E_UNSUPPORTED: interpretation names no admitted query operation".into()),
+    }
+    let kind=match query.get("kind"){
+        None=>"objects",
+        Some(value)=>value.as_str().ok_or("E_TYPE: resolved query record kind")?,
+    };
+    if !matches!(kind,"objects"|"assertions"|"relations"|"mechanisms"){
+        return Err("E_TYPE: resolved query record kind".into());
     }
     Ok(())
 }
@@ -197,7 +208,8 @@ pub(crate) fn ground(i:&Interpretation,c:&Context,s:&dyn Snapshot,l:&Lease,b:&mu
                 return Err("E_PERMISSION: construction interpretation differs from its actual signed action, exact request or host-granted semantic choices".into());
             }
         }
-        _=>{},
+        // Keep grounding exhaustive: an added interpretation must acquire
+        // an explicit authorization rule here before it can resolve.
     }
     Ok(())
 }
@@ -317,6 +329,15 @@ pub fn stage_patch(snapshot:&Value,patch:&Patch,authority:&dyn EditAuthority,bud
 #[cfg(test)]
 mod future_resolved_query_footprints {
     use super::*;
+
+    #[test]
+    fn accepts_only_supported_typed_query_operations() -> Result<()> {
+        let grounded=BTreeSet::new();
+        verify_query_target(&json!({"operation":"scan","kind":"relations"}),&grounded,"owner","R")?;
+        assert!(verify_query_target(&json!({"operation":"not_an_operation"}),&grounded,"owner","R").is_err());
+        assert!(verify_query_target(&json!({"operation":"scan","kind":null}),&grounded,"owner","R").is_err());
+        Ok(())
+    }
 
     #[test]
     fn rejects_address_and_revision_substitution_before_query() -> Result<()> {

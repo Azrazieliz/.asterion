@@ -437,10 +437,11 @@ pub fn query(source:&dyn Snapshot, request:&Value, lease:&leases::Lease,
                 if depth>=max_depth { continue; }
                 for relation in source.related(&id,request["role"].as_str(),budget)? {
                     let rid=field(&relation,"id")?.to_owned();
-                    if relations.contains(&rid) { continue; }
+                    if relations.contains(&rid)||lease.select(&rid,"").is_err() { continue; }
                     let ports=relation["ports"].as_object().ok_or("E_TYPE: relation named ports")?;
-                    // A relation cannot reveal an object outside the lease.
-                    if ports.values().filter_map(Value::as_str).any(|p|lease.select(p,"").is_err()) { continue; }
+                    // Both the complete relation record and each endpoint
+                    // must be within the same active selector footprint.
+                    if ports.values().any(|p|p.as_str().is_none_or(|id|id.is_empty()||lease.select(id,"").is_err())) { continue; }
                     for p in ports.values().filter_map(Value::as_str) {
                         if seen.insert(p.to_owned()) { frontier.push_back((p.to_owned(),depth+1)); }
                     }
