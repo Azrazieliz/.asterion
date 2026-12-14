@@ -216,7 +216,16 @@ impl NativeSession{
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
         if q["mode"]=="movie"{return self.animation_movie(q,w,h,result,b)}
         if q["mode"]=="inspect"{b.output(&result)?;return Ok(result)}
-        if q["mode"]=="project"{return camera::window(q,w,h,frames,result,b)}
+        if q["mode"]=="project"{
+            let _stage=if q.get("layers").is_some(){
+                let extra=camera::staging::reserve(q,stride)?;
+                if reserve.checked_add(extra).is_none_or(|n|n>b.limits.memory_bytes){
+                    return Err("E_RESOURCE_EXHAUSTED: E04 staged artwork and motion keys".into())
+                }
+                Some(self.reserve_external(extra)?)
+            }else{None};
+            return camera::window(q,w,h,frames,result,b)
+        }
         if q["mode"]!="generate"{return Err("E_TYPE: E04 sequence window operation".into())}
         let prompt=operative::field(q,"instruction")?;
         if prompt.trim().is_empty(){return Err("E_TYPE: an Animation brief is required".into())}

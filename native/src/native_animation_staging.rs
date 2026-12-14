@@ -1,0 +1,156 @@
+//! Optional E04 depth tracks. Each plate is positioned independently of the
+//! moving camera in the same plane coordinates as the acquired background.
+//! This projects authored motion; it does not infer a rig or hidden surfaces.
+use super::*;
+use sha2::Digest as _;
+
+fn rows(q:&Value)->Result<&Vec<Value>>{
+    q["layers"].as_array().filter(|v|!v.is_empty()).ok_or_else(||"E_SHAPE: E04 stage tracks".into())
+}
+fn path(layer:&Value)->Result<&Vec<Value>>{
+    layer["path"].as_array().filter(|v|!v.is_empty()).ok_or_else(||"E_SHAPE: timed E04 poses".into())
+}
+
+pub(in super::super) fn reserve(q:&Value,stride:usize)->Result<u64>{
+    let items=rows(q)?;
+    let mut bytes=product(&[items.len(),stride.checked_add(4096).ok_or("E_LIMIT: E04 stage extent")?])?;
+    for row in items{
+        bytes=bytes.checked_add(product(&[path(row)?.len(),96])?).ok_or("E_LIMIT: E04 motion keys")?;
+    }
+    Ok(u64::try_from(bytes)?)
+}
+
+#[derive(Clone,Copy)]
+struct Key{at:usize,channels:[f64;6]}
+struct Plane{
+    index:usize,id:String,digest:String,art:Vec<u8>,light:bool,ease:bool,path:Vec<Key>,
+    center:[f64;3],scale:f64,cos:f64,sin:f64,gain:f64,
+    sampled:u64,unblocked:u64,first:Option<usize>,last:Option<usize>,
+}
+impl Plane{
+    fn read(index:usize,row:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
+        let id=operative::field(row,"id")?;
+        if id.len()!=36||!id.bytes().enumerate().all(|(i,c)|match i{
+            8|13|18|23=>c==b'-',_=>c.is_ascii_hexdigit()&&!c.is_ascii_uppercase()
+        }){return Err("E_TYPE: E04 stable entity identifier".into())}
+        let light=match operative::field(row,"blend")?{
+            "over"=>false,"screen"=>true,_=>return Err("E_TYPE: E04 layer compositing".into())
+        };
+        let ease=row["ease"].as_bool().ok_or("E_TYPE: E04 path interpolation")?;
+        let source=path(row)?;
+        if source.len()>duration{return Err("E_CLOCK: redundant E04 object keys".into())}
+        let mut keys=Vec::new();keys.try_reserve_exact(source.len())?;
+        for sample in source{
+            b.charge(320,0)?;b.check()?;
+            let v=sample.as_array().filter(|v|v.len()==7).ok_or("E_SHAPE: E04 key frame, x y z, height, roll, opacity")?;
+            let at=usize::try_from(v[0].as_u64().ok_or("E_CLOCK: E04 entity key")?)?;
+            if at>=duration||keys.last().is_some_and(|k:&Key|k.at>=at){
+                return Err("E_CLOCK: out-of-order E04 entity key".into())
+            }
+            let mut channels=[0.;6];
+            for (a,field) in channels.iter_mut().zip(&v[1..]){*a=finite(field)?;}
+            if channels[2]<=-nearest||channels[2]>0.||channels[3]<=0.||!(0.0..=1.0).contains(&channels[5]){
+                return Err("E_GEOMETRY: stage must lie between eye and backdrop, with positive height and valid alpha".into())
+            }
+            keys.push(Key{at,channels});
+        }
+        if keys[0].at!=0{return Err("E_CLOCK: missing initial object pose".into())}
+        b.charge(stride as u64*24,0)?;b.check()?;
+        let art=super::super::super::canvas::bytes(operative::field(row,"rgba")?,stride)?;
+        let digest=format!("{:x}",Sha256::digest(&art));
+        if operative::field(row,"sha256")?!=digest{return Err("E_IDENTITY: staged plate changed".into())}
+        Ok(Self{index,id:id.to_owned(),digest,art,light,ease,path:keys,
+            center:[0.;3],scale:1.,cos:1.,sin:0.,gain:1.,sampled:0,unblocked:0,first:None,last:None})
+    }
+
+    fn pose(&mut self,frame:usize)->Result<()>{
+        let next=self.path.partition_point(|k|k.at<=frame);
+        let a=self.path[next-1];
+        let z=self.path.get(next).copied().unwrap_or(a);
+        let t=if a.at==z.at{0.}else{(frame-a.at)as f64/(z.at-a.at)as f64};
+        let f=if self.ease{t*t*(3.-2.*t)}else{t};
+        let values:[f64;6]=std::array::from_fn(|i|a.channels[i]*(1.-f)+z.channels[i]*f);
+        if values.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: animated object pose".into())}
+        let [x,y,z,size,angle,gain]=values;
+        self.center=[x,y,z];self.scale=size;self.gain=gain;
+        self.cos=libm::cos(angle.to_radians());self.sin=libm::sin(angle.to_radians());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Stage{layers:Vec<Plane>,frame:usize}
+impl Stage{
+    pub(super) fn read(q:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
+        if q.get("layers").is_none(){return Ok(Self::default())}
+        let items=rows(q)?;
+        let mut used=std::collections::BTreeSet::new();
+        let mut layers=Vec::new();layers.try_reserve_exact(items.len())?;
+        for (index,row) in items.iter().enumerate(){
+            let layer=Plane::read(index,row,stride,duration,nearest,b)?;
+            if !used.insert(layer.id.clone()){return Err("E_IDENTITY: repeated E04 entity in a shot".into())}
+            layers.push(layer);
+        }
+        Ok(Self{layers,frame:0})
+    }
+    pub(super) fn len(&self)->usize{self.layers.len()}
+    pub(super) fn frame(&mut self,at:usize,b:&mut Budget<'_>)->Result<()>{
+        if self.layers.is_empty(){return Ok(())}
+        b.charge(self.layers.len()as u64*1024,0)?;
+        self.frame=at;
+        for plane in &mut self.layers{plane.pose(at)?;}
+        // A stable tie uses the explicit stack order (later is nearer).
+        self.layers.sort_unstable_by(|a,z|a.center[2].total_cmp(&z.center[2]).then(z.index.cmp(&a.index)));
+        Ok(())
+    }
+    pub(super) fn compose(&mut self,origin:[f64;3],slope:[f64;2],w:usize,h:usize,base:[u8;4])->[u8;4]{
+        let aspect=w as f64/h as f64;
+        let mut emission=[0.;3];
+        let mut remaining=[1.;3];
+        let mut trans=1.;
+        let mut changed=false;
+        for plane in &mut self.layers{
+            if plane.gain==0.{continue}
+            let depth=origin[2]+plane.center[2];
+            let dx=origin[0]+depth*slope[0]-plane.center[0];
+            let dy=origin[1]+depth*slope[1]-plane.center[1];
+            let u=(dx*plane.cos+dy*plane.sin)/(plane.scale*aspect)+0.5;
+            let v=(dy*plane.cos-dx*plane.sin)/plane.scale+0.5;
+            if !(0.0..1.0).contains(&u)||!(0.0..1.0).contains(&v){continue}
+            let sx=(u*w as f64-0.5).clamp(0.,(w-1)as f64);
+            let sy=(v*h as f64-0.5).clamp(0.,(h-1)as f64);
+            let p=pixel(&plane.art,w,h,sx,sy);
+            if p[3]==0{continue}
+            plane.sampled+=1;
+            let alpha=plane.gain*p[3]as f64/255.;
+            // Geometric attenuation, not evidence of recognition or quality.
+            if remaining.iter().all(|a|*a*alpha*255. < 0.5){continue}
+            changed=true;
+            plane.unblocked+=1;
+            if plane.first.is_none(){plane.first=Some(self.frame)}
+            plane.last=Some(self.frame);
+            for k in 0..3{
+                let value=p[k]as f64/255.*alpha;
+                emission[k]+=remaining[k]*value;
+                remaining[k]*=1.-(if plane.light{value}else{alpha});
+            }
+            trans*=1.-alpha;
+        }
+        if !changed{return base}
+        let back=base[3]as f64/255.;
+        let alpha=1.-trans*(1.-back);
+        let mut result=[0;4];
+        if alpha>0.{
+            for k in 0..3{
+                result[k]=((emission[k]*255.+remaining[k]*base[k]as f64*back)/alpha).round().clamp(0.,255.)as u8;
+            }
+            result[3]=(alpha*255.).round().clamp(0.,255.)as u8;
+        }
+        result
+    }
+    pub(super) fn evidence(mut self)->Value{
+        self.layers.sort_unstable_by_key(|v|v.index);
+        Value::Array(self.layers.into_iter().map(|v|json!({"id":v.id,"sha256":v.digest,"sampled":v.sampled,
+            "unblocked":v.unblocked,"first":v.first,"last":v.last})).collect())
+    }
+}

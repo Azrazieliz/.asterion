@@ -389,6 +389,30 @@ def exercise(handle, request, spans, plan, limits, revision):
     assert projected['orderedRgba'] == (camera(pixels[:128], 0, tilt)['orderedRgba'] +
                                         camera(pixels[128:], 2, tilt)['orderedRgba'])
     assert projected['orderedRgba'][:128] == pixels[:64].hex()
+    def layer(token, color, z):
+        rgba = bytes(color)*16
+        return dict(id=token, blend='over', ease=False, path=[[0,0,0,z,2,0,1]],
+                    rgba=rgba.hex(), sha256=sha256(rgba).hexdigest())
+    back = layer('20636d93-569f-4596-9de9-26779c3817a1', [0,0,255,255], -0.1)
+    front = layer('49621036-6fe8-4528-a2fc-e89204d9f741', [255,0,0,255], -0.5)
+    front['path'].append([3,2,0,-0.5,2,0,1])
+    def stage(raw, offset, *layers):
+        return window(mode='project', plates=raw.hex(), offset=offset, count=len(raw)//64,
+                      duration=4, interpolation='linear', to=pose, layers=list(layers), **{'from':pose})
+    staged = stage(pixels, 0, front, back)
+    assert staged['projection'] == 'perspective-staged-planes/1'
+    assert staged['orderedRgba'][:128] == front['rgba'] and staged['orderedRgba'][-128:] == back['rgba']
+    assert staged['stageEvidence'][1]['sampled'] == 64 and staged['stageEvidence'][1]['unblocked'] < 64
+    assert staged['orderedRgba'] == (stage(pixels[:128], 0, front, back)['orderedRgba'] +
+                                     stage(pixels[128:], 2, front, back)['orderedRgba'])
+    for invalid in [front, dict(back, sha256='00'*32), dict(back, path=[[0,0,0,-1,2,0,1]]),
+                    dict(back, path=[[1,0,0,0,2,0,1]]), dict(back, blend='unknown')]:
+        try:
+            stage(pixels, 0, front, invalid)
+        except Fault:
+            pass
+        else:
+            raise AssertionError('Invalid E04 staging accepted')
     prior = pixels[-128:].hex()
     cut = window(anchor=pixels[:64].hex())
     assert cut['sourceConditioned'] and cut['splice'] == 0 and not cut['qualityAccepted']

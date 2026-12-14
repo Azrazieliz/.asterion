@@ -2,6 +2,7 @@
 //! focal plane (in half-image-height units), not inferred 3D geometry.
 //! Unsupported sight lines have transparent coverage, never invented pixels.
 use super::*;
+#[path="native_animation_staging.rs"]pub(super) mod staging;
 
 fn unit(v:[f64;3])->Result<[f64;3]>{
     let norm=libm::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
@@ -36,9 +37,10 @@ fn pixel(plate:&[u8],w:usize,h:usize,x:f64,y:f64)->[u8;4]{
     }
     result
 }
-fn project(plate:&[u8],w:usize,h:usize,p:[f64;7],b:&mut Budget<'_>)->Result<(Vec<u8>,usize)>{
+fn project(plate:&[u8],w:usize,h:usize,p:[f64;7],stage:&mut staging::Stage,b:&mut Budget<'_>)->Result<(Vec<u8>,usize)>{
     if w==0||h==0||plate.len()!=product(&[w,h,4])?{return Err("E_SHAPE: camera plate".into())}
-    if p==[0.,0.,1.,0.,0.,0.,90.]{
+    let neutral=p==[0.,0.,1.,0.,0.,0.,90.];
+    if neutral&&stage.len()==0{
         b.charge(plate.len()as u64,0)?;
         return Ok((plate.to_vec(),0))
     }
@@ -50,8 +52,9 @@ fn project(plate:&[u8],w:usize,h:usize,p:[f64;7],b:&mut Budget<'_>)->Result<(Vec
     let c=libm::cos(roll.to_radians());let s=libm::sin(roll.to_radians());
     let aspect=w as f64/h as f64;
     let mut out=Vec::new();out.try_reserve_exact(plate.len())?;let mut outside=0usize;
+    let row_cost=u64::try_from(product(&[w,stage.len().checked_add(1).ok_or("E_LIMIT: E04 tracks")?,384])?)?;
     for row in 0..h{
-        b.charge(w as u64*256,0)?;b.check()?;
+        b.charge(if stage.len()==0{w as u64*256}else{row_cost},0)?;b.check()?;
         let dv=((row as f64+0.5)*2./h as f64-1.)*tangent;
         for col in 0..w{
             let du=((col as f64+0.5)*2./w as f64-1.)*tangent*aspect;
@@ -59,13 +62,19 @@ fn project(plate:&[u8],w:usize,h:usize,p:[f64;7],b:&mut Budget<'_>)->Result<(Vec
             let rz=ray(2);
             let u=((x+depth*ray(0)/rz)/aspect+1.)*0.5;
             let v=(y+depth*ray(1)/rz+1.)*0.5;
-            if rz<=0.||!(0.0..1.0).contains(&u)||!(0.0..1.0).contains(&v){
-                outside+=1;out.extend_from_slice(&[0;4]);
+            if rz<=0.{outside+=1;out.extend_from_slice(&[0;4]);continue}
+            let beyond=!(0.0..1.0).contains(&u)||!(0.0..1.0).contains(&v);
+            let mut color=if beyond{[0;4]}else if neutral{
+                let start=(row*w+col)*4;
+                plate[start..start+4].try_into()?
             }else{
                 let sx=(u*w as f64-0.5).clamp(0.,(w-1)as f64);
                 let sy=(v*h as f64-0.5).clamp(0.,(h-1)as f64);
-                out.extend_from_slice(&pixel(plate,w,h,sx,sy));
-            }
+                pixel(plate,w,h,sx,sy)
+            };
+            if stage.len()!=0{color=stage.compose([x,y,depth],[ray(0)/rz,ray(1)/rz],w,h,color);}
+            outside+=usize::from(beyond&&color[3]==0);
+            out.extend_from_slice(&color);
         }
     }
     if outside==w*h{return Err("E_GEOMETRY: Animation camera misses the entire source plate".into())}
@@ -82,6 +91,7 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
     }
     let stride=product(&[w,h,4])?;
     let planes=super::super::canvas::bytes(operative::field(q,"plates")?,product(&[stride,count])?)?;
+    let mut stage=staging::Stage::read(q,stride,total,a[2].min(z[2]),b)?;
     let mut pixels=Vec::new();pixels.try_reserve_exact(planes.len())?;
     let mut holes=Vec::new();holes.try_reserve_exact(count)?;
     for (i,frame) in planes.chunks_exact(stride).enumerate(){
@@ -91,11 +101,17 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
             _=>return Err("E_TYPE: camera interpolation".into())
         };
         let camera=std::array::from_fn(|j|a[j]*(1.-fraction)+z[j]*fraction);
-        let (rgba,unseen)=project(frame,w,h,camera,b)?;
+        stage.frame(offset+i,b)?;
+        let (rgba,unseen)=project(frame,w,h,camera,&mut stage,b)?;
         pixels.extend_from_slice(&rgba);holes.push(unseen);
     }
     b.charge(pixels.len()as u64*12,0)?;b.check()?;
-    result["projection"]=json!("perspective-z0-plane/1");
+    if stage.len()>0{
+        result["projection"]=json!("perspective-staged-planes/1");
+        result["stageEvidence"]=stage.evidence();
+    }else{
+        result["projection"]=json!("perspective-z0-plane/1");
+    }
     result["unobservedPixels"]=json!(holes);
     result["orderedRgba"]=json!(encode(&pixels));
     result["sha256"]=json!(format!("{:x}",Sha256::digest(&pixels)));
