@@ -4,6 +4,7 @@
 //! host can sequence windows but cannot supply a graph or replace weights.
 use super::*;
 use sha2::{Digest as _, Sha256};
+#[path="native_animation_camera.rs"]mod camera;
 
 fn positive(v:&Value)->Result<usize>{
     Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
@@ -116,6 +117,7 @@ impl NativeSession{
         let mut result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
         if q["mode"]=="inspect"{b.output(&result)?;return Ok(result)}
+        if q["mode"]=="project"{return camera::window(q,w,h,frames,result,b)}
         if q["mode"]!="generate"{return Err("E_TYPE: E04 sequence window operation".into())}
         let prompt=operative::field(q,"instruction")?;
         if prompt.trim().is_empty(){return Err("E_TYPE: an Animation brief is required".into())}

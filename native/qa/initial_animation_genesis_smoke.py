@@ -371,6 +371,16 @@ def exercise(handle, request, spans, plan, limits, revision):
     assert first_window == window() and not first_window['sourceConditioned']
     pixels = bytes.fromhex(first_window['orderedRgba'])
     assert len(pixels) == 4*4*4*4 and first_window['sha256'] == sha256(pixels).hexdigest()
+    pose = [0, 0, 1, 0, 0, 0, 90]
+    tilt = [0, 0, 1, 0.1, 0, 8, 60]
+    def camera(raw, offset, end):
+        return window(mode='project', plates=raw.hex(), offset=offset, count=len(raw)//64,
+                      duration=4, interpolation='ease', to=end, **{'from': pose})
+    assert camera(pixels, 0, pose)['orderedRgba'] == pixels.hex()
+    projected = camera(pixels, 0, tilt)
+    assert projected['orderedRgba'] == (camera(pixels[:128], 0, tilt)['orderedRgba'] +
+                                        camera(pixels[128:], 2, tilt)['orderedRgba'])
+    assert projected['orderedRgba'][:128] == pixels[:64].hex()
     prior = pixels[-128:].hex()
     cut = window(anchor=pixels[:64].hex())
     assert cut['sourceConditioned'] and cut['splice'] == 0 and not cut['qualityAccepted']
