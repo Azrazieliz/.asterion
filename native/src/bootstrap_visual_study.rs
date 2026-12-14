@@ -154,14 +154,19 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
     mechanism:&str,b:&mut Budget<'_>)->Result<(Value,Value,BTreeSet<String>)>{
     let mut examples=Vec::new();let mut roots=BTreeSet::new();
     if profile=="K06"{
-        let frames=rows.iter().map(|row|row.raw.clone()).collect::<Vec<_>>();
-        let durations=Value::Array(rows.iter().map(|_|json!({"numerator":1,"denominator":report["motion"]["clockHz"]})).collect());
+        // A repeated closing observation is evidence at precisely T. Do not
+        // play it twice at T and T + 1/fps, or loop an open capture.
+        let closed=report["motion"]["cycle"]["sameSourceEndpoint"]==true;
+        let span=rows.len()-usize::from(closed);
+        let frames=rows[..span].iter().map(|row|row.raw.clone()).collect::<Vec<_>>();
+        let durations=Value::Array(frames.iter().map(|_|json!({"numerator":1,"denominator":report["motion"]["clockHz"]})).collect());
         b.charge((frames.len()*N*256) as u64,0)?;
-        let bytes=crate::owned_codec::animation(&frames,SIDE,SIDE,&durations,0)?;
+        let bytes=crate::owned_codec::animation(&frames,SIDE,SIDE,&durations,if closed{0}else{1})?;
         let chunk=em.chunk(&bytes,b)?;
         roots.insert(nonempty(&chunk,"chunk")?.to_owned());
         let res=em.object("sequence","native:resource",json!({"chunks":[chunk],"size":bytes.len(),"mime":"image/apng","sha256":hash(&bytes)}),b)?;
-        let loop_id=em.object("loop","native:representation",json!({"title":"Observed motion","resource":res,"durations":durations}),b)?;
+        let loop_id=em.object("loop","native:representation",json!({"title":"Observed motion","resource":res,"durations":durations,
+            "periodic":closed,"sourceFrames":rows.len(),"duplicateEndpointFrame":false}),b)?;
         let id=em.object("identity","native:representation",json!({"title":brief,"purpose":brief,"mechanism":mechanism}),b)?;
         let dynamics=em.object("dynamics","native:representation",json!({"title":"Action phase","motion":report["motion"],"mechanism":mechanism}),b)?;
         let links=em.object("tracked","native:representation",json!({"title":"Reversible local displacements","grid":[4,4],
@@ -171,7 +176,7 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
             "minimumFrames":3,"preserves":["endpoints"],"unknown":["physical scale","joint identity","contact"]}),b)?;
         return Ok((json!({"motion.identity":[id],"motion.loops":[loop_id],"motion.dynamics":[dynamics],
             "motion.interactions":[links],"motion.variation":[range]}),
-            json!({"motion":{"drivers":report["motion"]["drivers"],"periodic":false,"timeUnit":"second"}}),roots))
+            json!({"motion":{"drivers":report["motion"]["drivers"],"periodic":report["motion"]["cycle"]["allDriversPeriodic"],"timeUnit":"second"}}),roots))
     }
     for row in rows{
         b.charge((N*256) as u64,0)?;
@@ -497,7 +502,8 @@ impl NativeSession{
              json!({"artist":assessment,"comparisons":pairs,"briefAffinity":affinity,"independentQuality":"unevaluated"}))
         }else if profile=="K06"{
             let fps=q["fps"].as_u64().filter(|n|(1..=240).contains(n)).ok_or("E_RANGE: original frame rate")? as u32;
-            let (law,report)=crate::knowledge_media::observe(&rows.iter().map(|r|r.raw.clone()).collect::<Vec<_>>(),fps,b)?;
+            let endpoint_identity=rows.first().zip(rows.last()).is_some_and(|(first,last)|first.root==last.root);
+            let (law,report)=crate::knowledge_media::observe(&rows.iter().map(|r|r.raw.clone()).collect::<Vec<_>>(),fps,endpoint_identity,b)?;
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{
         let (model,mut report)=fit(profile,&rows,b)?;

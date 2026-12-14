@@ -43,8 +43,9 @@ impl Motion{
 #[path="knowledge_motion_match.rs"]mod motion_match;
 // Follow material locations rather than integrating the velocity of an
 // unrelated point that later crosses the same screen cell. Missing matches
-// terminate that trajectory. Never wrap the last frame to the first.
-fn drivers(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<Value>{
+// terminate that trajectory. A selected, repeated source endpoint and
+// an exactly closed, full-span trajectory are both required for a cycle.
+fn drivers(frames:&[Vec<u8>],fps:u32,closed:bool,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({});
     for k in 0..16{
         let origin=[4+8*(k%4),4+8*(k/4)];
@@ -58,23 +59,38 @@ fn drivers(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<Value>{
         }
         // Only full-span tracks can drive an independently supplied region.
         if path.len()!=frames.len(){continue}
-        let mut slopes=Vec::<[f64;2]>::new();
-        for i in 0..path.len(){
-            slopes.push(std::array::from_fn(|axis|{
-                let a=path[i][axis]-path[i.saturating_sub(1)][axis];
-                let z=path[(i+1).min(path.len()-1)][axis]-path[i][axis];
-                if i==0{z}else if i==path.len()-1{a}else if a*z<=0.{0.}else{2.*a*z/(a+z)}
-            }));
-        }
         let target=format!("screen/{}/{}",k/4,k%4);
-        out[&target]=json!({"basis":"observed-finite-hermite","frame":"normalised-screen-xy-down",
-            "target":target,"effect":"displacement","units":"frame-fraction","originPixels":origin,
-            "controls":path,"slopes":slopes,"samplesPerSecond":fps,"extent":[32,32]});
+        out[&target]=path_driver(&target,origin,&path,fps,closed);
     }
     Ok(out)
 }
 
-pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+fn path_driver(target:&str,origin:[i32;2],path:&[[f64;2]],fps:u32,closed:bool)->Value{
+    let last=path.len()-1;
+    // A repeated image alone says nothing about a tracked patch that
+    // accumulated drift. Keep it finite rather than forcing its closure.
+    let cyclic=closed&&path.first()==path.last();
+    let mut slopes=Vec::<[f64;2]>::new();
+    for i in 0..path.len(){
+        let left=if i==0&&cyclic{last-1}else{i.saturating_sub(1)};
+        let right=if i==last&&cyclic{1}else{(i+1).min(last)};
+        slopes.push(std::array::from_fn(|axis|{
+            let a=path[i][axis]-path[left][axis];
+            let z=path[right][axis]-path[i][axis];
+            if i==0&&!cyclic{z}else if i==last&&!cyclic{a}else if a*z<=0.{0.}else{2.*a*z/(a+z)}
+        }));
+    }
+    let mut driver=json!({"basis":"observed-finite-hermite","frame":"normalised-screen-xy-down",
+        "target":target,"effect":"displacement","units":"frame-fraction","originPixels":origin,
+        "controls":path,"slopes":slopes,"samplesPerSecond":fps,"extent":[32,32]});
+    if cyclic{
+        driver["basis"]=json!("observed-periodic-hermite");
+        driver["period"]=json!([last,fps]);
+    }
+    driver
+}
+
+pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     let mut tracks=Vec::new();let mut phase=vec![0.];let mut total=0.;
     if !(4..=16).contains(&frames.len())||frames.iter().any(|v|v.len()!=4096){return Err("E_SHAPE: motion projections".into())}
     let mut coordination=Vec::new();
@@ -100,7 +116,15 @@ pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<(Moti
     for v in &mut phase{*v/=total;}
     let m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1)};m.validate()?;
     let events=events::describe(&m,b)?;
-    let report=json!({"motion":{"activity":events,"drivers":drivers(frames,fps,b)?,"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
+    let closed=endpoint_identity&&frames.first()==frames.last();
+    let tracks=drivers(frames,fps,closed,b)?;
+    let rows=tracks.as_object().ok_or("E_INTEGRITY: observed motion drivers")?;
+    let cyclic=rows.values().filter(|r|r["basis"]=="observed-periodic-hermite").count();
+    let complete=!rows.is_empty()&&cyclic==rows.len();
+    let report=json!({"motion":{"activity":events,"drivers":tracks,"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
+        "cycle":{"sameSourceEndpoint":closed,"periodicDrivers":cyclic,"allDriversPeriodic":complete,
+            "observedFrames":frames.len(),"playedFrames":frames.len()-usize::from(closed),
+            "seam":"matching controls and first derivatives required","physicalContact":"unknown"},
         "coordination":coordination,"clockHz":fps,"frame":"normalised screen","scope":"regional clocks and complete screen paths, no inferred anatomical correspondences"},
         "independentQuality":"unevaluated"});
     Ok((m,report))
@@ -292,4 +316,48 @@ pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Resul
         }
     }
     Ok(tensor)
+}
+
+#[cfg(test)]
+mod observed_cycle_tests{
+    use super::*;
+    use crate::knowledge_native::{motion_evaluate,motion_compose};
+
+    fn capture(closed:bool)->Value{
+        let path=[[0.,0.],[0.125,0.],[0.,0.125],[-0.125,0.],[0.,0.]];
+        let driver=path_driver("screen/0/0",[4,4],&path,8,closed);
+        json!({"namespace":"fixture","revision":"exact","motion":{"drivers":{"screen/0/0":driver}}})
+    }
+    #[test]
+    fn closure_requires_repeated_source_and_an_exact_path_and_clock(){
+        let mut s=capture(true);
+        let at=|s:&Value,t:f64|motion_evaluate(s,&json!({"time":t}));
+        let first=at(&s,0.).unwrap();let end=at(&s,0.5).unwrap();
+        assert_eq!(first["drivers"],end["drivers"]);
+        assert_eq!(first["drivers"][0]["derivative"][0].as_f64(),Some(1.));
+        assert_eq!(at(&s,0.125).unwrap()["drivers"],at(&s,1.125).unwrap()["drivers"]);
+        assert!(at(&capture(false),0.625).is_err());
+        let drift=[[0.,0.],[0.125,0.],[0.,0.125],[0.0001,0.]];
+        assert_eq!(path_driver("screen/0/0",[4,4],&drift,8,true)["basis"],"observed-finite-hermite");
+        s["motion"]["drivers"]["screen/0/0"]["period"]=json!([5,8]);
+        assert!(at(&s,0.4).is_err());
+        let mut s=capture(true);
+        s["motion"]["drivers"]["screen/0/0"]["slopes"][4][0]=json!(0.2);
+        assert!(at(&s,0.1).is_err());
+    }
+    #[test]
+    fn exact_observed_cycle_composes_without_an_extra_frame_and_requires_compatible_regions(){
+        let s=capture(true);
+        let composed=motion_compose(&s,&json!({"maximumDuration":1,"framesPerSecond":[8,1],
+            "motions":[{"source":{"namespace":"fixture","revision":"exact"},"drivers":s["motion"]["drivers"]}]})).unwrap();
+        assert_eq!(composed["frameCount"],4);
+        assert_eq!(composed["state"],"kinematic-loop-constructed");
+        assert_eq!(composed["duplicateEndpointFrame"],false);
+        let mut q=json!({"time":0.125,"native":{"regions":[{"id":"screen/0/0","frame":"metres","units":"frame-fraction",
+            "points":[{"position":[0.25,0.25],"weight":0.5}]}]}});
+        assert!(motion_evaluate(&s,&q).is_err());
+        q["native"]["regions"][0]["frame"]=json!("normalised-screen-xy-down");
+        let retargeted=motion_evaluate(&s,&q).unwrap();
+        assert_eq!(retargeted["native"]["regions"][0]["points"][0]["position"][0].as_f64(),Some(0.3125));
+    }
 }

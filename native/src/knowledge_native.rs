@@ -970,13 +970,23 @@ fn rational(v:&Value)->Result<Rational>{
     let d=a[1].as_u64().filter(|v|*v>0).ok_or("E_RANGE: positive period denominator")?;let g=gcd(n,d);Ok(Rational{n:n/g,d:d/g})
 }
 fn driver_at(driver:&Value,time:f64)->Result<(Vec<f64>,Vec<f64>)>{
-    if driver["basis"]=="observed-finite-hermite"{
+    let periodic=driver["basis"]=="observed-periodic-hermite";
+    if periodic||driver["basis"]=="observed-finite-hermite"{
         let points=array(&driver["controls"])?;let slopes=array(&driver["slopes"])?;
         let fps=driver["samplesPerSecond"].as_u64().filter(|v|(1..=240).contains(v)).ok_or("E_TYPE: observed frame rate")? as f64;
-        if !(4..=16).contains(&points.len())||points.len()!=slopes.len()||time<0.||time>(points.len()-1)as f64/fps||
+        if !(4..=16).contains(&points.len())||points.len()!=slopes.len()||!time.is_finite()||time<0.||
+            (!periodic&&time>(points.len()-1)as f64/fps)||
             driver["frame"]!="normalised-screen-xy-down"||driver["units"]!="frame-fraction"{
             return Err("E_RANGE: finite motion has no evidence outside its observed interval and frame".into())
         }
+        let time=if periodic{
+            let last=points.len()-1;
+            if points.first()!=points.last()||slopes.first()!=slopes.last()||
+                driver["period"]!=json!([last,fps as u64])||driver["effect"]!="displacement"{
+                return Err("E_TIMING: observed cycle needs matched position, slope and clock".into())
+            }
+            time.rem_euclid(last as f64/fps)
+        }else{time};
         let x=time*fps;let j=(x as usize).min(points.len()-2);let u=(x-j as f64).clamp(0.,1.);
         let mut position=Vec::new();let mut velocity=Vec::new();
         for k in 0..2{
@@ -1029,7 +1039,8 @@ pub fn motion_evaluate(snapshot:&Value,q:&Value)->Result<Value>{
         if effect=="displacement"&&transformed.is_object(){
             if let Some(regions)=transformed["regions"].as_array_mut(){for region in regions{
                 if region["id"]!=target{continue;}
-                if driver["basis"]=="observed-finite-hermite"&&(region["frame"]!=driver["frame"]||region["units"]!=driver["units"]){
+                if matches!(driver["basis"].as_str(),Some("observed-finite-hermite"|"observed-periodic-hermite"))&&
+                    (region["frame"]!=driver["frame"]||region["units"]!=driver["units"]){
                     return Err("E_FRAME: observed movement requires explicit compatible screen coordinates".into())
                 }
                 let points=region["points"].as_array_mut().ok_or("E_TYPE: native Motion points")?;
