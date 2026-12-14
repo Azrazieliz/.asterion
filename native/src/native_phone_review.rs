@@ -657,6 +657,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="99b164681ef8c3c50b1b6bc17d8d01205e90bebdd7f7b4accf99a845e371dd77"&&
             allocation.policy.evaluator_revision!="b4fbc1cbdd25a79776ec4d8040ed7d094bc5c3cbb619f341a185acb85ec9b8b3"&&
             allocation.policy.evaluator_revision!="a3fa8bf6fc946a9c63255cef9690a17a8a6ebbb20eb55ca01970ac464153dde6"&&
             !(allocation.policy.evaluator_revision=="1a3c215bbd3ff939279606e61ee9565772388f35c4d21fbd0f578938933649a6"&&

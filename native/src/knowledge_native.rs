@@ -974,7 +974,7 @@ fn driver_at(driver:&Value,time:f64)->Result<(Vec<f64>,Vec<f64>)>{
     if periodic||driver["basis"]=="observed-finite-hermite"{
         let points=array(&driver["controls"])?;let slopes=array(&driver["slopes"])?;
         let fps=driver["samplesPerSecond"].as_u64().filter(|v|(1..=240).contains(v)).ok_or("E_TYPE: observed frame rate")? as f64;
-        if !(4..=16).contains(&points.len())||points.len()!=slopes.len()||!time.is_finite()||time<0.||
+        if points.len()<4||points.len()!=slopes.len()||!time.is_finite()||time<0.||
             (!periodic&&time>(points.len()-1)as f64/fps)||
             driver["frame"]!="normalised-screen-xy-down"||driver["units"]!="frame-fraction"{
             return Err("E_RANGE: finite motion has no evidence outside its observed interval and frame".into())

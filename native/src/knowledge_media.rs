@@ -33,7 +33,7 @@ pub(crate) struct Motion{
 }
 impl Motion{
     fn validate(&self)->Result<()>{
-        if self.correspondence.is_some_and(|x|x!=1)||self.kind!="Motion"||!(1..=240).contains(&self.fps)||!(3..=15).contains(&self.tracks.len())||
+        if self.correspondence.is_some_and(|x|x!=1)||self.kind!="Motion"||!(1..=240).contains(&self.fps)||self.tracks.len()<3||
             self.tracks.iter().any(|frame|frame.len()!=16||frame.iter().all(Option::is_none)||
                 frame.iter().flatten().flatten().any(|v|!v.is_finite()||v.abs()>0.25))||
             self.phase.len()!=self.tracks.len()+1||self.phase[0]!=0.||self.phase.last()!=Some(&1.)||
@@ -49,15 +49,21 @@ impl Motion{
 // unrelated point that later crosses the same screen cell. Missing matches
 // terminate that trajectory. A selected, repeated source endpoint and
 // an exactly closed, full-span trajectory are both required for a cycle.
-fn drivers(frames:&[Vec<u8>],fps:u32,closed:bool,regions:u16,b:&mut Budget<'_>)->Result<Value>{
+fn drivers(frames:&[Vec<u8>],grid:&[Vec<Option<[f64;2]>>],fps:u32,closed:bool,regions:u16,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({});
     for k in 0..16{
         if regions&(1u16<<k)==0{continue}
         let origin=[4+8*(k%4),4+8*(k/4)];
         let mut point=origin.map(|v|v as f64);
         let mut path=vec![[0.;2]];
-        for pair in frames.windows(2){
-            let Some((step,_))=motion_match::reciprocal(&pair[0],&pair[1],point[0].round()as i32,point[1].round()as i32,b)?else{break};
+        for (i,pair) in frames.windows(2).enumerate(){
+            b.charge(128,0)?;
+            let [x,y]=point.map(|v|v.round()as i32);
+            // Reuse the exact reciprocal observation, including an unknown
+            // result, when the tracked patch still samples its grid centre.
+            let measured=if [x,y]==origin{grid[i][k as usize].map(|v|v.map(|x|x*32.))}
+                else{motion_match::reciprocal(&pair[0],&pair[1],x,y,b)?.map(|v|v.0)};
+            let Some(step)=measured else{break};
             for axis in 0..2{point[axis]+=step[axis];}
             if point.iter().any(|v|!(2.0..=29.0).contains(v)){break}
             path.push(std::array::from_fn(|axis|(point[axis]-origin[axis]as f64)/32.));
@@ -97,7 +103,7 @@ fn path_driver(target:&str,origin:[i32;2],path:&[[f64;2]],fps:u32,closed:bool)->
 
 pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     let mut tracks=Vec::new();let mut phase=vec![0.];let mut total=0.;
-    if regions==0||!(4..=16).contains(&frames.len())||frames.iter().any(|v|v.len()!=4096){return Err("E_SHAPE: motion projections".into())}
+    if regions==0||frames.len()<4||frames.iter().any(|v|v.len()!=4096){return Err("E_SHAPE: motion projections".into())}
     let mut coordination=Vec::new();
     let mut speeds=Vec::new();let mut uncertain=Vec::new();
     for pair in frames.windows(2){
@@ -127,7 +133,7 @@ pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,regions:u
     let mut m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1),cycle:None};m.validate()?;
     let events=events::describe(&m,b)?;
     let closed=endpoint_identity&&frames.first()==frames.last();
-    let tracks=drivers(frames,fps,closed,regions,b)?;
+    let tracks=drivers(frames,&m.tracks,fps,closed,regions,b)?;
     let rows=tracks.as_object().ok_or("E_INTEGRITY: observed motion drivers")?;
     let cyclic=rows.values().filter(|r|r["basis"]=="observed-periodic-hermite").count();
     let complete=!rows.is_empty()&&cyclic==rows.len();
@@ -160,7 +166,7 @@ fn regional_clock(source:&[f64],t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<
         for k in 0..16{trajectories[f][k]=previous[k]+libm::sqrt(increment[k]);}
     }
     for k in 0..16{
-        b.charge(t as u64*120,0)?;
+        b.charge(t as u64*120+m.tracks.len()as u64*32,0)?;
         if m.tracks.iter().any(|frame|frame[k].is_none())||trajectories[t-1][k]<=1e-10{continue}
         let mut phase=vec![0.];let mut length=0.;
         for frame in &m.tracks{
@@ -172,7 +178,7 @@ fn regional_clock(source:&[f64],t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<
         mass+=weight;
         for f in 1..t-1{
             let x=(phase.len()-1)as f64*f as f64/(t-1)as f64;
-            let u=x as usize;let v=x-u as f64;
+            let u=(x as usize).min(phase.len()-2);let v=x-u as f64;
             let distance=(phase[u]*(1.-v)+phase[u+1]*v)/length*trajectories[t-1][k];
             let j=trajectories.partition_point(|r|r[k]<distance).clamp(1,t-1);
             let fpart=((distance-trajectories[j-1][k])/(trajectories[j][k]-trajectories[j-1][k]).max(1e-12)).clamp(0.,1.);
@@ -394,6 +400,15 @@ mod observed_cycle_tests{
         let path=[[0.,0.],[0.125,0.],[0.,0.125],[-0.125,0.],[0.,0.]];
         let driver=path_driver("screen/0/0",[4,4],&path,8,closed);
         json!({"namespace":"fixture","revision":"exact","motion":{"drivers":{"screen/0/0":driver}}})
+    }
+    #[test]
+    fn a_full_second_at_sixty_fps_is_not_cut_at_the_sixteenth_sample(){
+        let path=(0..=60).map(|i|[i as f64/256.,0.]).collect::<Vec<_>>();
+        let driver=path_driver("screen/0/0",[4,4],&path,60,false);
+        let s=json!({"namespace":"fixture","revision":"exact","motion":{"drivers":{"screen/0/0":driver}}});
+        let end=motion_evaluate(&s,&json!({"time":1.})).unwrap();
+        assert_eq!(end["drivers"][0]["value"][0].as_f64(),Some(60./256.));
+        assert!(motion_evaluate(&s,&json!({"time":1.01})).is_err());
     }
     #[test]
     fn closure_requires_repeated_source_and_an_exact_path_and_clock(){

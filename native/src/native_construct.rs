@@ -314,7 +314,12 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                 return Err("E_PERMISSION: caller cannot forge container indexes or manifests".into());
             }
             writer.budget.get_mut().branch()?;
-            let data=if let Some(source)=&mut pack{source.read(descriptor,limits,writer.budget.get_mut())?}
+            let data=if descriptor.get("motionHex").is_some(){
+                if profile!=Profile::Knowledge(6)||chunk_kind!=ChunkKind::NATIVE||pack.is_some(){
+                    return Err("E_PERMISSION: compact Motion payloads require direct K06 construction".into())
+                }
+                preserved_study::motion_bytes(descriptor,limits,writer.budget.get_mut())?
+            }else if let Some(source)=&mut pack{source.read(descriptor,limits,writer.budget.get_mut())?}
                 else{source_chunk(descriptor,limits,writer.budget.get_mut())?};
             let digest=writer.put(chunk_kind,&data)?;
             if descriptor.get("expectedDigest").is_some_and(|v|v.as_str()!=Some(digest.to_string().as_str())){return Err("E_INTEGRITY: native digest mismatch".into());}

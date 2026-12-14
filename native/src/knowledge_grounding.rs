@@ -42,7 +42,10 @@ pub(crate) fn attach(relations:&mut Value,request:&Value,profile:&str,spatial:&V
         b.charge(rgba.len()as u64,0)?;
         operative::digest("study-projection/1",&json!([index,roots[index],rgba]))
     }).collect::<Result<Vec<_>>>()?;
-    let scope=operative::digest("study-grounding/1",&json!([profile,request["target"],projections,request["fps"]]))?;
+    let scope=if profile=="K06"&&request.get("motionRegions").is_some(){
+        operative::digest("study-grounding/motion-regions/1",&json!([profile,request["target"],projections,
+            request["fps"],request["motionRegions"]]))?
+    }else{operative::digest("study-grounding/1",&json!([profile,request["target"],projections,request["fps"]]))?};
     let mut g=Grounding{scope,signatures:Map::new(),facts:Vec::new(),hypotheses:0,held:0};
     if let Some(regions)=spatial["regions"].as_array(){
         for (i,region) in regions.iter().enumerate(){

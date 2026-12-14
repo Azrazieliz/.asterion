@@ -3,6 +3,31 @@
 //! there at exactly the same recording identities after every extension.
 use super::*;
 
+// Compact, in-band only. No locator, run, path, offset or host capability
+// can be smuggled in this form. The writer also checks the typed digest of
+// the materialized chunk against the expectedDigest below.
+pub(super) fn motion_bytes(q:&Value,limits:ReadLimits,budget:&mut operative::Budget<'_>)->Result<Vec<u8>>{
+    let text=operative::field(q,"motionHex")?.as_bytes();
+    let expected=operative::field(q,"expectedSha256")?;
+    let _:Digest=operative::field(q,"expectedDigest")?.parse()?;
+    let length=text.len()/2;
+    if q.as_object().is_none_or(|r|r.len()!=4)||q["kind"]!=6||length==0||text.len()%2!=0||
+        length as u64>limits.raw_record_bytes||length as u64>budget.limits.memory_bytes/8{
+        return Err("E_LIMIT: exact inline Motion descriptor extent".into())
+    }
+    let digit=|v:u8|match v{b'0'..=b'9'=>Ok(v-b'0'),b'a'..=b'f'=>Ok(v-b'a'+10),_=>Err("E_TYPE: lowercase Motion octet")};
+    let mut data=Vec::new();data.try_reserve_exact(length)?;
+    let mut hash=Sha256::new();
+    for page in text.chunks(65536){
+        budget.charge(page.len()as u64*5,0)?;
+        let start=data.len();
+        for pair in page.chunks_exact(2){data.push((digit(pair[0])?<<4)|digit(pair[1])?);}
+        hash.update(&data[start..]);
+    }
+    if format!("{:x}",hash.finalize())!=expected{return Err("E_INTEGRITY: Motion bytes changed".into())}
+    Ok(data)
+}
+
 pub(super) fn originals(profile:Profile,prev:&Value,next:&Value,before:&[Value],after:&[Value],
                         budget:&mut operative::Budget<'_>)->Result<bool>{
     if profile==Profile::Knowledge(6){
@@ -72,6 +97,22 @@ pub(super) fn originals(profile:Profile,prev:&Value,next:&Value,before:&[Value],
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn compact_motion_is_exact_and_cannot_switch_to_a_host_path(){
+        let cancel=AtomicBool::new(false);let mut b=operative::Budget::new(operative::Limits::default(),&cancel);
+        let raw=[0,0,1,255,191,7];
+        let mut q=json!({"kind":6,"expectedDigest":Digest::chunk(ChunkKind::NATIVE,&raw).to_string(),
+            "expectedSha256":format!("{:x}",Sha256::digest(raw)),"motionHex":"000001ffbf07"});
+        assert_eq!(motion_bytes(&q,ReadLimits::default(),&mut b).unwrap(),raw);
+        q["path"]=json!("not-an-authorized-location");
+        assert!(motion_bytes(&q,ReadLimits::default(),&mut b).is_err());
+        q.as_object_mut().unwrap().remove("path");
+        q["motionHex"]=json!("000001ffbf08");
+        assert!(motion_bytes(&q,ReadLimits::default(),&mut b).is_err());
+        q["motionHex"]=json!("000001ffbf0");
+        assert!(motion_bytes(&q,ReadLimits::default(),&mut b).is_err());
+    }
+
     fn study(rows:&[Value])->Value{
         let n=rows.len();
         json!({"schema":"asterion.artist-contrast/1","evaluation":{"artist":{"selectionSha256":[

@@ -406,6 +406,34 @@ impl NativeSession{
     // production session can materialize and retain a deliverable. This port
     // never accepts a target, a different seed or extra Knowledge.
     pub(super) fn scoped_production(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q.get("rules").is_some(){return Err("E_PERMISSION: isolated operation excludes Knowledge".into())}
+        self.fixed_production(q,None,b,cancel)
+    }
+    // Only the host's current exact joint certificate can select this UI
+    // route. This native port is a producer, NOT an evaluator, certificate
+    // issuer or independent source of authority.
+    pub(super) fn measured_geometry(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q["profile"]!="E03"||q["namespace"]!=self.source.namespace()||
+            !self.source.reader.preserved_sha256().is_some_and(|sha|q["producerSha256"]==sha.to_string()){
+            return Err("E_STALE: measured Geometry producer and revision".into())
+        }
+        let rules=q["rules"].as_array().filter(|v|v.len()<=6).ok_or("E_TYPE: measured Geometry Knowledge")?;
+        for rule in rules{
+            if !matches!(operative::field(rule,"profile")?,"K02"|"K03"|"K04"){
+                return Err("E_SCOPE: Geometry Knowledge type".into())
+            }
+            operative::field(rule,"namespace")?;
+            decode_hex::<32>(operative::field(rule,"revision")?)?;
+            decode_hex::<32>(operative::field(rule,"sha256")?)?;
+        }
+        if rules.is_empty(){return self.fixed_production(q,None,b,cancel)}
+        let bytes=crate::native_program::value_bytes(&q["rules"],b.limits.memory_bytes,0)?;
+        let available=b.limits.memory_bytes.checked_sub(bytes.saturating_mul(3)).filter(|n|*n>0)
+            .ok_or("E_RESOURCE_EXHAUSTED: measured Geometry rules")?;
+        b.charge(bytes.div_ceil(64),0)?;
+        b.with_memory_cap(available,|b|self.fixed_production(q,Some(&q["rules"]),b,cancel))
+    }
+    fn fixed_production(&mut self,q:&Value,operators:Option<&Value>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         let Some(Profile::Executable(n @ 1..=9))=m.profile else{return Err("E_TYPE: signed producer".into())};
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
@@ -420,10 +448,19 @@ impl NativeSession{
             let value=self.production_probe(&request,b,cancel)?;
             return Ok(value)
         }
-        let (op,inputs)=self.production_inputs(n,&q["case"],&seed)?;
+        let (op,mut inputs)=self.production_inputs(n,&q["case"],&seed)?;
+        if let Some(rules)=operators{
+            if n!=3{return Err("E_SCOPE: only direct Geometry".into())}
+            inputs["visualKnowledge"]=rules.clone();
+        }
         let result=self.invoke_metered(&json!({"operation":format!("produce/{op}"),"inputs":inputs,"seed":seed}),b,cancel.clone())?;
         if result["revision"]!=self.source.revision()||result["namespace"]!=self.source.namespace(){
             return Err("E_STALE: scoped production changed revision".into())
+        }
+        if q["method"]=="nativeMeasuredGeometry"{
+            let mesh=&array(&result["result"]["artifacts"],1)?[0];
+            if mesh["mime"]!="model/gltf-binary"{return Err("E_TYPE: complete Geometry GLB required".into())}
+            self.check_output_retention(&result["dependencies"],"local",&cancel)?;
         }
         let digest=operative::digest_metered("production-probe",&result["result"],&mut |n|b.charge(n,0))?;
         let mut output=self.accept_production_metered(&result,b,&cancel)?;

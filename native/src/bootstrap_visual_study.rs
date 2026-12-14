@@ -352,8 +352,10 @@ impl NativeSession{
         let recordings=if profile=="K05"{
             self.artist_originals.as_ref().map(|grant|crate::knowledge_audio::stream::Roster::open(grant,q,b)).transpose()?
         }else{None};
+        let compact_motion=profile=="K06"&&q["motionTransport"]=="exact-hex/1";
         let input=q["originals"].as_array().filter(|v|recordings.is_some()||
-            v.len()<=16&&if profile=="K05"{(6..=8).contains(&v.len())&&v.len()%2==0}else if profile=="K02"{v.len()>=6&&v.len()%2==0}else if profile=="K06"{v.len()>=4}else{v.len()>=3})
+            (profile=="K06"&&v.len()>=4)||
+            v.len()<=16&&profile!="K06"&&if profile=="K05"{(6..=8).contains(&v.len())&&v.len()%2==0}else if profile=="K02"{v.len()>=6&&v.len()%2==0}else{v.len()>=3})
             .ok_or("E_INCOMPLETE: three distinct examples or three ordered before/after pairs required")?;
         let head=|name:&str|->Result<&str>{
             let mut candidates=manifest.exports.keys().filter(|s|s.starts_with("owned/")&&s.rsplit('/').next()==Some(name));
@@ -372,7 +374,22 @@ impl NativeSession{
         let dim=|i:usize|size[i].as_u64().filter(|v|*v<=SIDE as u64).ok_or("E_CAPACITY: image observation shape");
         let (h,w)=if artist{(0,0)}else{(dim(1)? as usize,dim(2)? as usize)};
         if !artist&&size[0]!=4{return Err("E_TYPE: RGBA E09 required".into())}
-        let _held=self.reserve_external(recordings.as_ref().map(|r|r.workspace).unwrap_or(if artist{72<<20}else{24<<20}))?;
+        let workspace=if profile=="K06"{
+            // Each interval needs 16 forward searches plus at least two
+            // inverse searches before it can supply any evidence. This is a
+            // necessary floor; actual matches and E09 calls remain metered.
+            let count=input.len()as u64;
+            let work=(count-1).checked_mul(18*17*17*25*18).ok_or("E_LIMIT: Motion correspondence grant")?;
+            if work>b.limits.work.saturating_sub(b.work){return Err("E_RESOURCE_EXHAUSTED: complete Motion interval search".into())}
+            // Whole projected views, typed grid reports, overlapping
+            // evidence tables, trajectory controls and APNG transport.
+            // Legacy array-per-octet envelopes cost a Value per octet.
+            let payload=if compact_motion{2}else{std::mem::size_of::<Value>()as u64};
+            let per_frame=N as u64*(4*payload+4*8)+16*16384;
+            count.checked_mul(per_frame).and_then(|v|v.checked_add(12<<20))
+                .filter(|v|*v<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete Motion evidence workspace")?
+        }else{recordings.as_ref().map(|r|r.workspace).unwrap_or(if artist{72<<20}else{24<<20})};
+        let _held=self.reserve_external(workspace)?;
         // A byte-complete tokenizer can only shorten the byte sequence
         // through merges. Reserve both boundary tokens for every window.
         let limit=form["payload"]["contextCapacity"].as_u64().filter(|n|(7..=65536).contains(n))
@@ -711,7 +728,8 @@ impl NativeSession{
         let mut bytes=Vec::new();
         let mut sink=|block:&[u8]|->Result<()>{bytes.extend_from_slice(block);Ok(())};
         let registry=Value::Null;
-        let mut em=new_emitter(target,&registry,1<<20,&mut sink,b)?;
+        let pack=if profile=="K06"{(workspace/4).min(b.limits.output_bytes.saturating_sub(b.output_bytes))}else{1<<20};
+        let mut em=new_emitter(target,&registry,pack,&mut sink,b)?;
         let mut chain=parents.iter().map(|r|json!({"op":"const","value":r})).collect::<Vec<_>>();
         chain.push(rule.clone());
         let (condition,apply,operator)=if character{("character.appearance","character.compare","appearance.compare")}
@@ -777,8 +795,20 @@ impl NativeSession{
             let i=chunk["offset"].as_u64().ok_or("E_INTEGRITY: pack offset")? as usize;
             let n=chunk["length"].as_u64().ok_or("E_INTEGRITY: pack length")? as usize;
             b.charge(n as u64*4,0)?;
-            *chunk=json!({"kind":6,"bytes":bytes.get(i..i+n).ok_or("E_INTEGRITY: emitted visual pack")?,
-                "expectedDigest":chunk["expectedDigest"],"expectedSha256":chunk["expectedSha256"]});
+            let raw=bytes.get(i..i+n).ok_or("E_INTEGRITY: emitted visual pack")?;
+            let mut descriptor=json!({"kind":6,"expectedDigest":chunk["expectedDigest"],"expectedSha256":chunk["expectedSha256"]});
+            if compact_motion{
+                // Stay in the existing authenticated inline route. Convert
+                // pages directly to ASCII, not one heap Value per octet.
+                let digits=b"0123456789abcdef";
+                let mut text=String::new();text.try_reserve_exact(n.checked_mul(2).ok_or("E_LIMIT: compact Motion bytes")?)?;
+                for page in raw.chunks(65536){
+                    b.charge(page.len()as u64*4,0)?;
+                    for &v in page{text.push(digits[(v>>4)as usize]as char);text.push(digits[(v&15)as usize]as char);}
+                }
+                descriptor["motionHex"]=Value::String(text);
+            }else{descriptor["bytes"]=json!(raw);}
+            *chunk=descriptor;
         }
         chunks.extend(tracks.into_iter().flatten());
         result["chunks"]=Value::Array(chunks);
