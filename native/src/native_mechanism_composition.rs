@@ -30,23 +30,65 @@ fn squared_unit(unit:&Value)->Result<Option<(Value,f64)>>{
     let scale=scale_value(&unit.scale);let factor=scale*scale;
     Ok((factor.is_finite()&&factor>0.0).then(||unit_value(dimensions).map(|v|(v,factor))).transpose()?)
 }
-fn actual_values(field:&Field<'_>,port:&RowPort<'_>,samples:&[Sample<'_>],b:&mut Budget<'_>)->Result<Vec<Vec<f64>>>{
-    let mut out=Vec::new();let mut count=0u64;
-    for sample in samples{
-        b.branch()?;
-        let rows=typed(sample.input,field)?.as_array().ok_or("E_TYPE: measured collection")?;
-        if rows.len()>MAX_PAIRED_ROWS{return Err("E_RESOURCE_EXHAUSTED: aggregate original row extent".into());}
-        count=count.checked_add(rows.len()as u64).ok_or("E_LIMIT: aggregate observation extent")?;
-        if count.checked_mul(8).is_none_or(|n|n>b.limits.memory_bytes/16){return Err("E_RESOURCE_EXHAUSTED: aggregate measurement workspace".into());}
-        b.charge(rows.len()as u64*4+1,0)?;
-        let mut values=Vec::with_capacity(rows.len());
-        for row in rows{
-            let value=port_value(row,port)?;
-            values.push(numeric(value).unwrap_or(f64::NAN));
-        }
-        out.push(values);
+// The original observations are already pinned by the discovery request.
+// Borrow them directly. Never duplicate a numeric column (or both sides of
+// a join) in the fit heap. A second pass is intentional: accumulating the
+// raw second moment and subtracting the squared mean would not reproduce
+// the signed program's centered arithmetic, especially for large offsets.
+fn visit(rows:&[Value],work:u64,b:&mut Budget<'_>,mut f:impl FnMut(&Value)->Result<()>)->Result<()>{
+    for block in rows.chunks(256){
+        b.charge(block.len()as u64*work,0)?;
+        for row in block{f(row)?;}
     }
-    Ok(out)
+    Ok(())
+}
+struct Stats{sum:f64,mean:f64,min:f64,max:f64,variance:f64}
+fn column(rows:&[Value],port:&RowPort<'_>,second:bool,b:&mut Budget<'_>)->Result<Stats>{
+    b.branch()?;
+    let mut sum=0.;let mut min=f64::INFINITY;let mut max=f64::NEG_INFINITY;
+    visit(rows,6,b,|row|{
+        let x=numeric(port_value(row,port)?).unwrap_or(f64::NAN);
+        sum+=x;min=min.min(x);max=max.max(x);
+        if !x.is_finite(){min=f64::NAN;max=f64::NAN;}
+        Ok(())
+    })?;
+    // A nonexact integer cannot be silently cast into a measured extremum.
+    // Empty sets still supply their count and an empty sum, but no mean.
+    if rows.is_empty()||sum.is_nan(){min=f64::NAN;max=f64::NAN;}
+    let n=rows.len()as f64;
+    let mean=sum/n;
+    let mut squared=0.;
+    if second{
+        visit(rows,6,b,|row|{
+            let d=numeric(port_value(row,port)?).unwrap_or(f64::NAN)-mean;
+            squared+=d*d;
+            Ok(())
+        })?;
+    }
+    Ok(Stats{sum,mean,min,max,variance:squared/n})
+}
+struct Joint{covariance:f64,separation:f64}
+fn joint(rows:&[Value],left:&RowPort<'_>,right:&RowPort<'_>,b:&mut Budget<'_>)->Result<Joint>{
+    b.branch()?;
+    let pair=|row:&Value|->Result<(f64,f64)>{
+        Ok((numeric(port_value(row,left)?).unwrap_or(f64::NAN),
+            numeric(port_value(row,right)?).unwrap_or(f64::NAN)))
+    };
+    let n=rows.len()as f64;
+    let(mut sx,mut sy,mut distance)=(0.,0.,0.);
+    visit(rows,12,b,|row|{
+        let(x,y)=pair(row)?;
+        sx+=x;sy+=y;distance+=(x-y).abs();
+        Ok(())
+    })?;
+    let(mx,my)=(sx/n,sy/n);
+    let mut cross=0.;
+    visit(rows,12,b,|row|{
+        let(x,y)=pair(row)?;
+        cross+=(x-mx)*(y-my);
+        Ok(())
+    })?;
+    Ok(Joint{covariance:cross/n,separation:distance/n})
 }
 fn push(terms:&mut Vec<MeasuredNumeric>,term:MeasuredNumeric,samples:&[Sample<'_>],extent:&mut u64,b:&mut Budget<'_>)->Result<()>{
     if terms.len()>=MAX_AGGREGATES||terms.iter().any(|old|old.expr==term.expr)||
@@ -62,11 +104,18 @@ fn push(terms:&mut Vec<MeasuredNumeric>,term:MeasuredNumeric,samples:&[Sample<'_
 /// laws and are not proposed if a fitting observation is empty.
 pub(super) fn aggregates(fields:&[Field<'_>],samples:&[Sample<'_>],b:&mut Budget<'_>)->Result<(Vec<MeasuredNumeric>,Value)>{
     let mut terms=Vec::new();let mut extent=0u64;let mut ports=0usize;let mut arrays=0usize;
+    let mut total_rows=0u64;let mut partial=false;
+    let working=(samples.len()as u64).checked_mul(128).ok_or("E_LIMIT: streamed aggregate summaries")?;
+    if working>b.limits.memory_bytes/16&&fields.iter().any(|f|f.kind=="array"){return Err("E_RESOURCE_EXHAUSTED: streamed aggregate summaries".into())}
     for field in fields.iter().filter(|f|f.kind=="array"){
         b.check()?;if terms.len()>=MAX_AGGREGATES{break;}
         arrays+=1;
         let collection=input(field.path);
-        let counts=samples.iter().map(|s|Ok(typed(s.input,field)?.as_array().ok_or("E_TYPE: measured collection")?.len()as f64)).collect::<Result<Vec<_>>>()?;
+        let counts=samples.iter().map(|s|{
+            let n=typed(s.input,field)?.as_array().ok_or("E_TYPE: measured collection")?.len();
+            total_rows=total_rows.checked_add(n as u64).ok_or("E_LIMIT: measured collection length")?;
+            Ok(n as f64)
+        }).collect::<Result<Vec<_>>>()?;
         push(&mut terms,MeasuredNumeric{expr:size(collection.clone()),values:counts,unit:dimensionless()},samples,&mut extent,b)?;
         for port in &field.row_ports{
             if terms.len()>=MAX_AGGREGATES{break;}
@@ -75,8 +124,11 @@ pub(super) fn aggregates(fields:&[Field<'_>],samples:&[Sample<'_>],b:&mut Budget
             if port.kind=="boolean"{
                 let counts=samples.iter().map(|s|{
                     let rows=typed(s.input,field)?.as_array().ok_or("E_TYPE: measured collection")?;
-                    b.charge(rows.len()as u64+1,0)?;
-                    let mut n=0u64;for value in rows{if port_value(value,port)?==&Value::Bool(true){n+=1;}}
+                    let mut n=0u64;
+                    visit(rows,2,b,|value|{
+                        if port_value(value,port)?==&Value::Bool(true){n+=1;}
+                        Ok(())
+                    })?;
                     Ok(n as f64)
                 }).collect::<Result<Vec<_>>>()?;
                 let expression=fold(collection.clone(),constant(json!(0.0)),ar("add",vec![variable("measuredAggregateAcc"),
@@ -85,28 +137,29 @@ pub(super) fn aggregates(fields:&[Field<'_>],samples:&[Sample<'_>],b:&mut Budget
                 continue;
             }
             if !matches!(port.kind,"number"|"integer"){continue;}
-            let values=actual_values(field,port,samples,b)?;
+            let second=squared_unit(port.unit)?;
+            let values=samples.iter().map(|s|{
+                let rows=typed(s.input,field)?.as_array().ok_or("E_TYPE: measured collection")?;
+                column(rows,port,second.is_some(),b)
+            }).collect::<Result<Vec<_>>>()?;
             let sum=fold(collection.clone(),constant(json!(0.0)),ar("add",vec![variable("measuredAggregateAcc"),row.clone()]));
-            let sums=values.iter().map(|v|v.iter().copied().sum::<f64>()).collect::<Vec<_>>();
+
             // Summing absolute affine coordinates (e.g. Celsius) is not
             // physically invariant under a change of origin. Mean and
             // extrema are still meaningful in their declared coordinate.
             if linear_unit(port.unit)?.is_some()||!port.unit.is_object(){
-                push(&mut terms,MeasuredNumeric{expr:sum.clone(),values:sums.clone(),unit:port.unit.clone()},samples,&mut extent,b)?;
+                push(&mut terms,MeasuredNumeric{expr:sum.clone(),values:values.iter().map(|v|v.sum).collect(),unit:port.unit.clone()},samples,&mut extent,b)?;
             }
             let mean=ar("div",vec![sum,size(collection.clone())]);
-            let means=sums.iter().zip(&values).map(|(s,v)|s/v.len()as f64).collect::<Vec<_>>();
-            push(&mut terms,MeasuredNumeric{expr:mean.clone(),values:means.clone(),unit:port.unit.clone()},samples,&mut extent,b)?;
+
+            push(&mut terms,MeasuredNumeric{expr:mean.clone(),values:values.iter().map(|v|v.mean).collect(),unit:port.unit.clone()},samples,&mut extent,b)?;
             let first=get(json!({"op":"at","value":collection.clone(),"key":constant(json!(0))}),port.path);
             for operator in ["min","max"]{
                 let expression=fold(collection.clone(),first.clone(),ar(operator,vec![variable("measuredAggregateAcc"),row.clone()]));
-                let prediction=values.iter().map(|v|{
-                    if v.iter().any(|x|!x.is_finite()){return f64::NAN;}
-                    v.iter().copied().reduce(if operator=="min"{f64::min}else{f64::max}).unwrap_or(f64::NAN)
-                }).collect();
+                let prediction=values.iter().map(|v|if operator=="min"{v.min}else{v.max}).collect();
                 push(&mut terms,MeasuredNumeric{expr:expression,values:prediction,unit:port.unit.clone()},samples,&mut extent,b)?;
             }
-            if let Some((unit,scale))=squared_unit(port.unit)?{
+            if let Some((unit,scale))=second{
                 // Central second moment: bind the actual mean once. All
                 // values are from the same declared numeric role.
                 let centered=ar("sub",vec![row.clone(),variable("measuredAggregateMean")]);
@@ -114,7 +167,7 @@ pub(super) fn aggregates(fields:&[Field<'_>],samples:&[Sample<'_>],b:&mut Budget
                 let expression=json!({"op":"let","bindings":[{"name":"measuredAggregateMean","value":mean}],
                     "body":scaled_expression(ar("div",vec![fold(collection.clone(),constant(json!(0.0)),
                         ar("add",vec![variable("measuredAggregateAcc"),square])),size(collection.clone())]),scale)});
-                let variances=values.iter().zip(&means).map(|(v,m)|scale*(v.iter().map(|x|(x-m)*(x-m)).sum::<f64>()/v.len()as f64)).collect();
+                let variances=values.iter().map(|v|scale*v.variance).collect();
                 push(&mut terms,MeasuredNumeric{expr:expression,values:variances,unit},samples,&mut extent,b)?;
             }
         }
@@ -128,19 +181,24 @@ pub(super) fn aggregates(fields:&[Field<'_>],samples:&[Sample<'_>],b:&mut Budget
         let collection=input(field.path);
         let mut count=0u64;
         for sample in samples{
-            count+=typed(sample.input,field)?.as_array().ok_or("E_TYPE: row relationship")?.len()as u64;
+            count=count.checked_add(typed(sample.input,field)?.as_array().ok_or("E_TYPE: row relationship")?.len()as u64)
+                .ok_or("E_LIMIT: measured relation length")?;
         }
-        let cost=count*96+samples.len()as u64*256+8192;
+        let cost=count.checked_mul(96).and_then(|w|w.checked_add(samples.len()as u64*256+8192))
+            .ok_or("E_LIMIT: measured relation work")?;
         for (i,left) in field.row_ports.iter().enumerate().filter(|(_,r)|matches!(r.kind,"number"|"integer")){
             for right in field.row_ports.iter().skip(i+1).filter(|r|matches!(r.kind,"number"|"integer")){
                 if terms.len()>=MAX_AGGREGATES||cost>remaining||b.limits.branches.saturating_sub(b.branches)<samples.len()as u64*4+32||
-                    extent+65536>=b.limits.memory_bytes/12{break 'relations}
+                    extent+65536>=b.limits.memory_bytes/12{partial=true;break 'relations}
                 remaining-=cost;b.charge(cost/2,0)?;
                 let (Some(a),Some(z))=(linear_unit(left.unit)?,linear_unit(right.unit)?)else{continue};
                 let scale=scale_value(&a.scale)*scale_value(&z.scale);
                 if !scale.is_finite()||scale<=0.0{continue}
                 let unit=unit_value(dimensions(&a.dimensions,&z.dimensions,false)?)?;
-                let x=actual_values(field,left,samples,b)?;let y=actual_values(field,right,samples,b)?;
+                let measurements=samples.iter().map(|s|{
+                    let rows=typed(s.input,field)?.as_array().ok_or("E_TYPE: measured relationship")?;
+                    joint(rows,left,right,b)
+                }).collect::<Result<Vec<_>>>()?;
                 let u=get(variable("measuredAggregateRow"),left.path);
                 let v=get(variable("measuredAggregateRow"),right.path);
                 let average=|term:Value|ar("div",vec![fold(collection.clone(),constant(json!(0.0)),
@@ -149,21 +207,19 @@ pub(super) fn aggregates(fields:&[Field<'_>],samples:&[Sample<'_>],b:&mut Budget
                     ar("sub",vec![v.clone(),variable("measuredMeanY")])]);
                 let covariance=json!({"op":"let","bindings":[{"name":"measuredMeanX","value":average(u.clone())},
                     {"name":"measuredMeanY","value":average(v.clone())}],"body":scaled_expression(average(cross),scale)});
-                let observed=x.iter().zip(&y).map(|(x,y)|{
-                    let n=x.len()as f64;let mx=x.iter().sum::<f64>()/n;let my=y.iter().sum::<f64>()/n;
-                    scale*(x.iter().zip(y).map(|(p,q)|(p-mx)*(q-my)).sum::<f64>()/n)
-                }).collect();
+                let observed=measurements.iter().map(|v|scale*v.covariance).collect();
                 push(&mut terms,MeasuredNumeric{expr:covariance,values:observed,unit},samples,&mut extent,b)?;
                 if left.semantic==right.semantic&&left.unit==right.unit{
                     let separation=average(ar("abs",vec![ar("sub",vec![u,v])]));
-                    let observed=x.iter().zip(&y).map(|(x,y)|x.iter().zip(y).map(|(p,q)|(p-q).abs()).sum::<f64>()/x.len()as f64).collect();
+                    let observed=measurements.iter().map(|v|v.separation).collect();
                     push(&mut terms,MeasuredNumeric{expr:separation,values:observed,unit:left.unit.clone()},samples,&mut extent,b)?;
                 }
             }
         }
     }
     let report=json!({"sameRowRelationships":terms.len()-original_count,"schema":"asterion.native-measured-aggregate-basis/1","collections":arrays,"typedPorts":ports,
-        "terms":terms.len(),"retainedBytes":extent,"boundedFrontier":terms.len()>=MAX_AGGREGATES,
+        "terms":terms.len(),"retainedBytes":extent,"boundedFrontier":partial||terms.len()>=MAX_AGGREGATES,
+        "borrowedRows":total_rows,"additionalColumnStorage":"per-observation-summaries",
         "orderedIdentityAssumed":false,"independentAcceptance":false});
     Ok((terms,report))
 }
@@ -286,6 +342,29 @@ mod tests{
         assert_eq!(mean.values,vec![2.0,2.0,4.0]);
         let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":mean.expr});
         assert_eq!(super::super::super::execute(&program,&records[2],&mut b,&mut |_,_,_,_|Err("unexpected host call".into()))?,json!(4.0));
+        Ok(())
+    }
+    #[test]fn streamed_large_centered_port_pairs_replay_on_real_row_values()->Result<()>{
+        let declaration=json!([{"path":"/observations","kind":"array","semanticType":"measurements","unit":"1",
+            "rowPorts":[{"path":"/x","kind":"number","semanticType":"position","unit":"1"},
+                {"path":"/y","kind":"number","semanticType":"position","unit":"1"}]}]);
+        let fields=fields(&declaration,false)?;
+        let rows=(0..5000).map(|i|{
+            let q=if i%2==0{1.0}else{-1.0};
+            json!({"x":1e10+q,"y":1e10-2.*q})
+        }).collect::<Vec<_>>();
+        let record=json!({"observations":rows});
+        let samples=[Sample{input:&record,output:&record,selection:false,id:"measurement",root:"work"}];
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:500_000_000,memory_bytes:128<<20,branches:1_000_000,..Default::default()},&cancel);
+        let(terms,report)=aggregates(&fields,&samples,&mut b)?;
+        assert_eq!(report["borrowedRows"],5000);
+        let cross=terms.iter().find(|f|f.values==vec![-2.0]).ok_or("missing measured covariance")?;
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":cross.expr});
+        let actual=super::super::super::execute(&program,&record,&mut b,&mut |_,_,_,_|Err("unexpected host call".into()))?;
+        assert_eq!(actual,json!(-2.0));
+        let mut small=Budget::new(operative::Limits{work:1000,memory_bytes:128<<20,..Default::default()},&cancel);
+        assert!(aggregates(&fields,&samples,&mut small).is_err());
         Ok(())
     }
     #[test]fn dimensional_three_factor_law_requires_intermediate_non_target_units()->Result<()>{
