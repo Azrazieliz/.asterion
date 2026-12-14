@@ -153,6 +153,57 @@ impl Shot{
     }
 }
 
+// Interior keys use the rendered sample clock, not page-local fractions.
+// Unkeyed sources continue through the exact historical interpolation.
+struct SurfaceTrack<'a>{
+    middle:&'a [Value],start:[f64;7],end:[f64;7],last:usize,ease:bool,
+}
+impl<'a> SurfaceTrack<'a>{
+    fn new(row:&'a Value,total:usize,b:&mut Budget<'_>)->Result<Self>{
+        let last=total.checked_sub(1).ok_or("E_CLOCK: empty E04 shot")?;
+        let mut previous=0usize;
+        let middle=match row.get("keys"){
+            None=>&[][..],
+            Some(value)=>value.as_array().ok_or("E_TYPE: E04 object keyframes")?.as_slice(),
+        };
+        if middle.len()>=total{return Err("E_CLOCK: too many E04 object keys for the shot clock".into());}
+        for key in middle{
+            b.charge(24,0)?;b.check()?;
+            let frame=Self::frame(key)?;
+            if key.as_object().is_none_or(|v|v.len()!=2||!v.contains_key("pose"))||frame<=previous||frame>=last{
+                return Err("E_CLOCK: E04 object keys must occupy distinct interior samples in order".into())
+            }
+            vecn::<7>(&key["pose"])?;
+            previous=frame;
+        }
+        let start=vecn::<7>(&row["from"])?;let end=vecn::<7>(&row["to"])?;
+        if total==1&&start!=end{return Err("E_CLOCK: mesh motion requires multiple frames".into());}
+        let ease=row["ease"].as_bool().ok_or("E_TYPE: E03 easing")?;
+        Ok(Self{middle,start,end,last,ease})
+    }
+    fn frame(key:&Value)->Result<usize>{
+        let n=key["frame"].as_u64().ok_or("E_TYPE: exact E04 object keyframe")?;
+        Ok(usize::try_from(n)?)
+    }
+    fn at(&self,frame:usize)->Result<[f64;7]>{
+        if frame>self.last{return Err("E_CLOCK: E04 object frame outside shot".into());}
+        let mut l=0;let mut r=self.middle.len();
+        while l<r{
+            let m=l+(r-l)/2;
+            if Self::frame(&self.middle[m])?>frame{r=m;}else{l=m+1;}
+        }
+        let (first,a)=if l==0{(0,self.start)}else{
+            let key=&self.middle[l-1];(Self::frame(key)?,vecn::<7>(&key["pose"])?)
+        };
+        let (last,z)=if l==self.middle.len(){(self.last,self.end)}else{
+            let key=&self.middle[l];(Self::frame(key)?,vecn::<7>(&key["pose"])?)
+        };
+        let t=(frame-first)as f64/(last-first).max(1)as f64;
+        let v=if self.ease{t*t*(3.-2.*t)}else{t};
+        Ok(std::array::from_fn(|k|a[k]*(1.-v)+z[k]*v))
+    }
+}
+
 pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize,
         eye:[f64;7],end:[f64;7],mut result:Value,b:&mut Budget<'_>)->Result<Value>{
     let first=usize::try_from(q["firstTriangle"].as_u64().ok_or("E_RANGE: first triangle")?)?;
@@ -168,8 +219,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let tex=unpack(&q["texture"],width,b)?;
     let center=vecn::<3>(&q["placement"]["center"])?;
     let diagonal=finite(&q["placement"]["diagonal"])?;
-    let a=vecn::<7>(&q["placement"]["from"])?;let z=vecn::<7>(&q["placement"]["to"])?;
-    if total==1&&a!=z{return Err("E_CLOCK: mesh motion requires multiple frames".into())}
+    let track=SurfaceTrack::new(&q["placement"],total,b)?;
     let camera=clock(q)?;
     let mesh=operative::field(q,"meshSha256")?;
     if mesh.len()!=64||!mesh.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_TYPE: E03 identity".into())}
@@ -190,8 +240,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         let u=match q["interpolation"].as_str(){
             Some("linear")=>t,Some("ease")=>t*t*(3.-2.*t),_=>return Err("E_TYPE: camera interpolation".into())
         };
-        let v=if q["placement"]["ease"].as_bool().ok_or("E_TYPE: E03 easing")?{t*t*(3.-2.*t)}else{t};
-        let shot=Shot::new(center,diagonal,std::array::from_fn(|k|a[k]*(1.-v)+z[k]*v),
+        let shot=Shot::new(center,diagonal,track.at(offset+frame)?,
             std::array::from_fn(|k|eye[k]*(1.-u)+end[k]*u))?;
         for (k,face) in bytes.chunks_exact(FACE).enumerate(){
             if k%64==0{b.check()?;}
