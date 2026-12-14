@@ -10,6 +10,7 @@ use unicode_normalization::UnicodeNormalization;
 pub(super) enum Next { Progress(Value), Evaluate(Value) }
 #[path="native_phone_modalities.rs"]mod modalities;
 #[path="native_phone_creator.rs"]mod creator;
+#[path="native_phone_monitor.rs"]mod monitor;
 const CONDITION:&str="independent-family";
 // Exact evaluator shipped in the preceding phone release. Only grants without
 // a generation field can use its retained metrics and replay projection.
@@ -282,6 +283,84 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     a.new_file(&format!("frozen-{id}.json"),&frozen,b)?;
     state.allocations.insert(id.into(),allocation);a.store(state,parent,b)?;Ok(())
 }
+// The approved candidate is replayed through the identical producer and
+// original independent observer. Only the initial arm may create a K03 file.
+fn observe(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Budget<'_>,flag:Arc<AtomicBool>,
+           retained:Option<&Value>)->Result<Value>{
+    let old=b.limits.clone();
+    let mut sub=old.clone();
+    sub.work=old.work.saturating_sub(12_000_000);
+    sub.output_bytes=old.output_bytes.saturating_sub(65536);
+    sub.memory_bytes=old.memory_bytes*3/4;
+    b.limits=sub;
+    let observed=(||->Result<Value>{
+        if q["profile"]=="E07"&&q.get("edition").is_none(){
+            // Preserve both the original arm workspace and its exact observed
+            // output for an interrupted, already-frozen Writing comparison.
+            let session=open(q,side,b)?;
+            let probe=modalities::probe(q,row,a,side,false,b)?;
+            return session.phone_observe(&probe,None,None,b,flag)
+        }
+        let mut probe=modalities::probe(q,row,a,side,false,b)?;
+        let mut interpreted=None;
+        if q.get("edition").is_some(){
+            let binding=&q["edition"][dependencies(index,width(q))];
+            if let Some(utterance)=row["case"]["utterance"].as_str(){
+                // Drop the resolver session before opening the producer.
+                // The exact approved case is compared outside both sessions.
+                let resolved={
+                    let interpreter=open(q,dependencies(index,width(q)),b)?;
+                    interpreter.phone_interpret(utterance,operative::field(q,"profile")?,
+                        operative::field(&binding["dependencies"],"E07")?,b,flag.clone())?
+                };
+                let mut expected=row["case"].clone();
+                expected.as_object_mut().ok_or("E_TYPE: expected instruction")?.remove("utterance");
+                if resolved!=expected{return Err("E_INTERPRETATION: output differs from approved input".into())}
+                interpreted=Some(operative::digest("phone-interpreted-input",&resolved)?);
+                probe["case"]=resolved;
+            }else if q["edition"]["baseline"]["dependencies"]["E07"]!=q["edition"]["candidate"]["dependencies"]["E07"]{
+                return Err("E_SCOPE: no crossed interpreter input".into())
+            }
+            let rules=&q["edition"][dependencies(index,width(q))]["operators"];
+            if rules.as_array().is_some_and(|items|!items.is_empty()){probe["visualKnowledge"]=rules.clone();}
+            probe["editionTarget"]=row["target"].clone();
+            probe["producerNamespace"]=q["target"]["namespace"].clone();
+            probe["producerSha256"]=q["target"][format!("{side}Sha256")].clone();
+        }
+        let held=crate::native_program::value_bytes(&probe,b.limits.memory_bytes,0)?;
+        let cap=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: sealed observation input")?;
+        b.with_memory_cap(cap,|b|{
+            if q["profile"]=="E09"&&q.get("edition").is_some(){
+                let mut value=creator::observe(q,side,&probe["case"],row,a,id,index,b,flag,retained)?;
+                if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
+                return Ok(value)
+            }
+            let mut session=open(q,side,b)?;
+            if q.get("edition").is_some()&&q["profile"]=="E08"{
+                let path=modalities::identification_original(a,&probe["original"],b)?;
+                let mut value=session.phone_identification(&probe,&path,b,flag)?;
+                if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
+                return Ok(value)
+            }
+            let mut canvas=None;
+            let reference=if q.get("edition").is_some()&&matches!(q["profile"].as_str(),Some("E01"|"E02")){
+                let (truth,source)=modalities::visual(a,&probe["canvas"],&probe["target"],b)?;
+                canvas=Some((source,modalities::scratch(a,id,index,0)?,modalities::scratch(a,id,index,1)?));
+                Some(truth)
+            }else if q["profile"]=="E07"&&q.get("edition").is_some(){
+                Some(modalities::scratch(a,id,index,2)?)
+            }else if q["profile"]=="E04"&&q.get("edition").is_some(){
+                Some(modalities::animation(a,&probe["target"],b)?)
+            }else{modalities::pcm(a,&probe["target"],b)?};
+            let mut value=session.phone_observe(&probe,reference,canvas,b,flag)?;
+            if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
+            Ok(value)
+        })
+    })();
+    b.limits=old;
+    b.check()?;
+    observed
+}
 fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<()>{
     let name=format!("arm-{id}-{index}.json");
     let started=format!("intent-{id}-{index}.json");
@@ -298,78 +377,7 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
     // never a reason to run a second, adaptively selected sample.
     let mut result=intent;
     if !interrupted{
-        let old=b.limits.clone();
-        let mut sub=old.clone();
-        sub.work=old.work.saturating_sub(12_000_000);
-        sub.output_bytes=old.output_bytes.saturating_sub(65536);
-        sub.memory_bytes=old.memory_bytes*3/4;
-        b.limits=sub;
-        let observed=(||->Result<Value>{
-            if q["profile"]=="E07"&&q.get("edition").is_none(){
-                // Preserve both the original arm workspace and its exact observed
-                // output for an interrupted, already-frozen Writing comparison.
-                let session=open(q,side,b)?;
-                let probe=modalities::probe(q,row,a,side,false,b)?;
-                return session.phone_observe(&probe,None,None,b,flag)
-            }
-            let mut probe=modalities::probe(q,row,a,side,false,b)?;
-            let mut interpreted=None;
-            if q.get("edition").is_some(){
-                let binding=&q["edition"][dependencies(index,width(q))];
-                if let Some(utterance)=row["case"]["utterance"].as_str(){
-                    // Drop the resolver session before opening the producer.
-                    // The exact approved case is compared outside both sessions.
-                    let resolved={
-                        let interpreter=open(q,dependencies(index,width(q)),b)?;
-                        interpreter.phone_interpret(utterance,operative::field(q,"profile")?,
-                            operative::field(&binding["dependencies"],"E07")?,b,flag.clone())?
-                    };
-                    let mut expected=row["case"].clone();
-                    expected.as_object_mut().ok_or("E_TYPE: expected instruction")?.remove("utterance");
-                    if resolved!=expected{return Err("E_INTERPRETATION: output differs from approved input".into())}
-                    interpreted=Some(operative::digest("phone-interpreted-input",&resolved)?);
-                    probe["case"]=resolved;
-                }else if q["edition"]["baseline"]["dependencies"]["E07"]!=q["edition"]["candidate"]["dependencies"]["E07"]{
-                    return Err("E_SCOPE: no crossed interpreter input".into())
-                }
-                let rules=&q["edition"][dependencies(index,width(q))]["operators"];
-                if rules.as_array().is_some_and(|items|!items.is_empty()){probe["visualKnowledge"]=rules.clone();}
-                probe["editionTarget"]=row["target"].clone();
-                probe["producerNamespace"]=q["target"]["namespace"].clone();
-                probe["producerSha256"]=q["target"][format!("{side}Sha256")].clone();
-            }
-            let held=crate::native_program::value_bytes(&probe,b.limits.memory_bytes,0)?;
-            let cap=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: sealed observation input")?;
-            b.with_memory_cap(cap,|b|{
-                if q["profile"]=="E09"&&q.get("edition").is_some(){
-                    let mut value=creator::observe(q,side,&probe["case"],row,a,id,index,b,flag)?;
-                    if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
-                    return Ok(value)
-                }
-                let mut session=open(q,side,b)?;
-                if q.get("edition").is_some()&&q["profile"]=="E08"{
-                    let path=modalities::identification_original(a,&probe["original"],b)?;
-                    let mut value=session.phone_identification(&probe,&path,b,flag)?;
-                    if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
-                    return Ok(value)
-                }
-                let mut canvas=None;
-                let reference=if q.get("edition").is_some()&&matches!(q["profile"].as_str(),Some("E01"|"E02")){
-                    let (truth,source)=modalities::visual(a,&probe["canvas"],&probe["target"],b)?;
-                    canvas=Some((source,modalities::scratch(a,id,index,0)?,modalities::scratch(a,id,index,1)?));
-                    Some(truth)
-                }else if q["profile"]=="E07"&&q.get("edition").is_some(){
-                    Some(modalities::scratch(a,id,index,2)?)
-                }else if q["profile"]=="E04"&&q.get("edition").is_some(){
-                    Some(modalities::animation(a,&probe["target"],b)?)
-                }else{modalities::pcm(a,&probe["target"],b)?};
-                let mut value=session.phone_observe(&probe,reference,canvas,b,flag)?;
-                if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
-                Ok(value)
-            })
-        })();
-        b.limits=old;
-        b.check()?;
+        let observed=observe(q,a,id,index,row,side,b,flag,None);
         match observed{
             Ok(value)=>result["observation"]=value,
             Err(error)=>{
@@ -550,6 +558,16 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         decode_hex::<32>(generation.as_str().ok_or("E_TYPE: review generation")?)?;
         identity["generation"]=generation.clone();
     }
+    if let Some(grant)=q.get("productionMonitor"){
+        if !sensor.whole||q.get("generation").is_none()||grant!="retired-production/1"{
+            return Err("E_PERMISSION: a separate historical production check grant is required".into())
+        }
+        identity["productionMonitor"]=grant.clone();
+    }
+    if q.get("productionReplay").is_some()&&(q.get("productionMonitor").is_none()||q.get("reviewControl").is_some()||
+        q.get("historicalReplay").is_some()){
+        return Err("E_SCOPE: production monitoring is separate from observation and release authority".into())
+    }
     let id=operative::digest("phone-qualification/1",&identity)?;
     drop(identity);
     // Inspect the authoritative ledger under the same exclusive lock as
@@ -591,17 +609,19 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     if rows.len()<3||(total as u64).saturating_mul(65536)>b.limits.memory_bytes/2{
         return Err("E_RESOURCE_EXHAUSTED: observation replay workspace".into())
     }
-    if let Some(check)=q.get("historicalReplay"){
+    if let Some(check)=q.get("historicalReplay").or_else(||q.get("productionReplay")){
         if check["allocation"]!=id||!state.allocations.contains_key(&id){
             return Err("E_STALE: no such retired allocation".into())
         }
     }
     let Some(allocation)=state.allocations.get_mut(&id)else{
+        if q.get("productionReplay").is_some(){return Err("E_PERMISSION: monitoring cannot allocate evidence".into())}
         freeze(q,&id,rows,a,state,parent,b,flag.clone())?;
         return Ok(progress(&id,"reserved",0,total))
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="a3fa8bf6fc946a9c63255cef9690a17a8a6ebbb20eb55ca01970ac464153dde6"&&
             !(allocation.policy.evaluator_revision=="1a3c215bbd3ff939279606e61ee9565772388f35c4d21fbd0f578938933649a6"&&
                 !(q["profile"]=="E09"&&q.get("edition").is_some()))&&
             !(allocation.policy.evaluator_revision=="f2f58c2e68bb83644432d488e26f794647292fd5068648d37e812e32d285ba4e"&&
@@ -628,6 +648,9 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
             allocation.policy.evaluator_revision!="5e57a44de53c1f0364762411c6393e0b7cbc9c12f22b75ce0070ea3e29a919d2"&&
             !(allocation.policy.evaluator_revision==LEGACY&&q.get("generation").is_none())&&!writing_compatibility(allocation,q,b)?){
         return Err("E_STALE: sealed evidence or native evaluator revision changed".into())
+    }
+    if let Some(check)=q.get("productionReplay"){
+        return monitor::replay(q,check,a,allocation,rows,b,flag)
     }
     if let Some(check)=q.get("historicalReplay"){
         // No release verdict or novel observation may come out of this path.

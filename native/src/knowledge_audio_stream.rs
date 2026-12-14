@@ -14,7 +14,7 @@ pub(crate) struct Roster{
     directory:PathBuf,tracks:Vec<(String,u64)>,pub workspace:u64,contour_bytes:u64,
 }
 pub(crate) struct Measurement{
-    pub bands:Bands,pub spread:Option<f64>,pub projection:Vec<f64>,
+    pub bands:Bands,pub spread:Option<f64>,pub attack:Option<f64>,pub projection:Vec<f64>,
     pub observation:Value,pub descriptors:Vec<Value>,
     levels:Vec<f64>,spec:Spec,
 }
@@ -92,9 +92,10 @@ impl Roster{
                 return Err("E_TYPE: complete finite mono or stereo WAV at 8–192 kHz required".into())
             }
             let count=header.frames as u64/(header.rate as u64/100);
-            // The second pass has a source contour, up to seven observations,
-            // and one sorted working copy. All are 10 ms averages, never PCM.
-            if count.checked_mul(10*8).is_none_or(|n|n>self.contour_bytes){
+            // While observing originals, one saved control can coexist with
+            // the current contour and a scratch vector of quantiles. The
+            // second pass checks its actual number of variants separately.
+            if count.checked_mul(3*8).is_none_or(|n|n>self.contour_bytes){
                 return Err("E_RESOURCE_EXHAUSTED: Artist exact envelope and comparison memory".into())
             }
             let mut samples:Box<dyn Iterator<Item=Result<f64>>+'_>=if spec.sample_format==hound::SampleFormat::Float{
@@ -144,16 +145,21 @@ impl Roster{
             let (bands,spread,levels)=measure.finish()?;
             Ok((spec,bands,spread,levels,projection))
         })?;
-        let observation=json!({"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
+        let attack=attack_spread(&levels);
+        let observation=json!({"attackRiseP90":attack,"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
             "sampleRate":spec.rate,"measurement":"complete mono fold-down","learnedProjectionFrames":width,
             "levelWindows":levels.len(),"control":index%2==0,"selection":index>=self.tracks.len()-2});
-        Ok(Measurement{spec,bands,spread,projection,observation,descriptors,levels})
+        Ok(Measurement{spec,bands,spread,attack,projection,observation,descriptors,levels})
     }
     pub(crate) fn select(&self,control:&Measurement,pairs:&[Bands],levels:&[[Option<f64>;2]],
-        target:Bands,prior:&Value,b:&mut Budget<'_>)->Result<(Value,Value,Vec<u8>)>{
+        attacks:&[[Option<f64>;2]],target:Bands,prior:&Value,b:&mut Budget<'_>)->Result<(Value,Value,Vec<u8>)>{
         let index=self.tracks.len()-2;
         let reference=levels.last().ok_or("E_EVIDENCE: missing Artist comparison")?[1];
-        let (models,report)=proposals(pairs,levels,prior)?;
+        let (models,report)=proposals(pairs,levels,Some(attacks),prior)?;
+        let goal=attacks.last().ok_or("E_EVIDENCE: missing Artist attack comparison")?[1];
+        if (control.levels.len() as u64).checked_mul(8*(models.len()as u64+2)).is_none_or(|n|n>self.contour_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: complete Artist comparison contours".into())
+        }
         // A short, explicitly labelled audition around the loudest window
         // is taken *after* rendering. Its source and all measured controls
         // remain complete in the Knowledge revision.
@@ -162,7 +168,7 @@ impl Roster{
         let start=(peak*(control.spec.rate as usize/100)).saturating_sub(count/2).min(control.spec.frames-count);
         let ((errors,mut previews),_)=self.visit(index,false,b,|spec,pcm,b|{
             if spec!=control.spec{return Err("E_INTEGRITY: changed Artist control shape".into())}
-            b.charge((spec.frames as u64).checked_mul(48+176*models.len()as u64).ok_or("E_LIMIT: Artist rendering")?,0)?;
+            b.charge((spec.frames as u64).checked_mul(48+200*models.len()as u64).ok_or("E_LIMIT: Artist rendering")?,0)?;
             let mut variants=Vec::new();
             for (_,model) in &models{
                 let offset=model["offset"].as_array().filter(|a|a.len()==4&&model["kind"]=="ArtistContrast")
@@ -175,14 +181,14 @@ impl Roster{
                 let exponent=match model.get("levelExponent"){
                     None=>0.,Some(v)=>v.as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_TYPE: dynamic coefficient")?,
                 };
-                variants.push((gains,exponent,Survey::new(spec)?,Vec::<i16>::with_capacity(count)));
+                variants.push((gains,exponent,attack_exponent(model)?,Survey::new(spec)?,Vec::<i16>::with_capacity(count)));
             }
             let mut split=split(spec.rate);
             for (i,x) in pcm.enumerate(){
                 if i%2048==0{b.check()?}
                 let bands=split(x?);
-                for (gains,exponent,summary,demo) in &mut variants{
-                    let scale=transfer_scale(i,spec.rate,&control.levels,*exponent);
+                for (gains,exponent,attack,summary,demo) in &mut variants{
+                    let scale=transfer_scale(i,spec.rate,&control.levels,*exponent,*attack);
                     let y=scale*bands.iter().zip(*gains).map(|(a,g)|a*g).sum::<f64>();
                     let value=(y as f32 as f64).clamp(-1.,1.);
                     summary.push(value);
@@ -190,15 +196,16 @@ impl Roster{
                 }
             }
             let mut errors=Vec::new();let mut previews=Vec::new();
-            for (_,_,summary,demo) in variants{
-                let (bands,spread,_)=summary.finish()?;
+            for (_,_,_,summary,demo) in variants{
+                let (bands,spread,windows)=summary.finish()?;
+                let attack_error=goal.zip(attack_spread(&windows)).map(|(x,y)|(x-y).abs());
                 let error=(0..4).map(|k|(target[k]-bands[k]).abs()).sum::<f64>()/4.;
-                errors.push((error,reference.zip(spread).map(|(x,y)|(x-y).abs())));
+                errors.push((error,reference.zip(spread).map(|(x,y)|(x-y).abs()),attack_error));
                 previews.push(demo);
             }
             Ok((errors,previews))
         })?;
-        let (model,mut report)=choose(models,errors,report,levels,prior.is_object())?;
+        let (model,mut report)=choose(models,errors,report,levels,prior.is_object(),true)?;
         let chosen=usize::try_from(report["selected"].as_u64().ok_or("E_INTEGRITY: Artist selection")?)?;
         let selected=previews.get_mut(chosen).filter(|p|p.len()==count).ok_or("E_INTEGRITY: incomplete Artist audition")?;
         let mut cursor=io::Cursor::new(Vec::new());
@@ -206,6 +213,8 @@ impl Roster{
             bits_per_sample:16,sample_format:hound::SampleFormat::Int})?;
         for sample in selected.drain(..){writer.write_sample(sample)?;}
         writer.finalize()?;
+        report["attackRanges"]=json!(attacks);
+        report["attackMeasure"]=json!("90th percentile positive 10 ms log RMS rise on audible windows");
         report["audition"]=json!({"firstFrame":start,"frames":count,"controlFrames":control.spec.frames,
             "excerpt":count<control.spec.frames,"sampleRate":control.spec.rate});
         report["selectionSha256"]=json!([self.tracks[index].0,self.tracks[index+1].0]);

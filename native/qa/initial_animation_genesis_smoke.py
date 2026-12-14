@@ -455,6 +455,38 @@ def exercise(handle, request, spans, plan, limits, revision):
             pass
         else:
             raise AssertionError('Invalid E04 staging accepted')
+    # A hidden rotating parent transports the child in world space even
+    # though the child's detached pose is completely outside the view.
+    root = dict(back,path=[[0,-.25,0,0,1,0,0],[3,-.25,0,0,1,90,0]])
+    hinge = dict(parent=root['id'],socket=[1,.5],pivot=[0,.5],bindHeight=1)
+    child = dict(front,path=[[0,-4,-5,0,1,0,1]],joint=hinge)
+    attached = stage(pixels,0,child,root)
+    motion = attached['stageEvidence'][0]['joint']
+    assert motion['frames']==4 and motion['parent']==root['id'] and motion['maximumError']<1e-12
+    assert motion['firstSocket']==[.25,0,0] and abs(motion['lastSocket'][1]-.5)<1e-12
+    assert attached['stageEvidence'][0]['unblocked']>0
+    assert attached['orderedRgba']!=pixels.hex() and attached['orderedRgba']==(
+        stage(pixels[:128],0,child,root)['orderedRgba']+stage(pixels[128:],2,child,root)['orderedRgba'])
+    follow_child = {k:child[k] for k in ('id','path','ease','joint')}
+    follow_child['ancestors'] = [{k:root[k] for k in ('id','path','ease')}]
+    follows = keyed(pixels,0,layers=[child,root],focus=follow_child)
+    assert follows['stageEvidence'][0]['joint']==motion
+    assert follows['orderedRgba']!=attached['orderedRgba']
+    for bad in [[child],[child,dict(root,joint=dict(hinge,parent=child['id']))],
+                [root,dict(child,joint=dict(hinge,bindHeight=0))],
+                [root,dict(child,joint=dict(hinge,pivot=[-1,.5]))]]:
+        try:
+            stage(pixels,0,*bad)
+        except Fault:
+            pass
+        else:
+            raise AssertionError('Missing, cyclic or invalid articulated plate accepted')
+    try:
+        keyed(pixels,0,layers=[child,back],focus=follow_child)
+    except Fault:
+        pass
+    else:
+        raise AssertionError('Changed ancestor path accepted on a following camera')
     # One metric E03 triangle and a computed camera-depth page. A closer
     # layer covers it; a farther layer and the learned background do not.
     import struct

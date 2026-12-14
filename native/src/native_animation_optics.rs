@@ -5,7 +5,7 @@ use super::*;
 #[derive(Clone,Copy)]
 struct Key{frame:usize,pose:[f64;7]}
 pub(super) struct Path{
-    keys:Vec<Key>,ease:bool,pub(super) nearest:f64,focus:Option<staging::Movement>
+    keys:Vec<Key>,ease:bool,pub(super) nearest:f64,focus:Option<joints::Target>
 }
 
 pub(in super::super) fn reserve(q:&Value)->Result<u64>{
@@ -13,6 +13,12 @@ pub(in super::super) fn reserve(q:&Value)->Result<u64>{
     for list in [q.get("cameraKeys"),q.get("focus").and_then(|v|v.get("path"))].into_iter().flatten(){
         let count=list.as_array().ok_or("E_SHAPE: ordered camera path")?.len();
         size=size.checked_add(count).ok_or("E_LIMIT: E04 optical track")?;
+    }
+    if let Some(list)=q.get("focus").and_then(|v|v.get("ancestors")){
+        for node in list.as_array().ok_or("E_SHAPE: E04 tracking ancestry")?{
+            let count=node["path"].as_array().ok_or("E_SHAPE: ordered E04 ancestor keys")?.len();
+            size=size.checked_add(count.max(1)).ok_or("E_LIMIT: E04 tracked paths")?;
+        }
     }
     if size==0{return Ok(0)}
     Ok(u64::try_from(product(&[size,4096])?)?)
@@ -31,7 +37,7 @@ fn velocity(left:Key,center:Key,right:Key,i:usize)->f64{
 }
 
 impl Path{
-    pub(super) fn read(q:&Value,duration:usize,a:[f64;7],z:[f64;7],b:&mut Budget<'_>)->Result<Self>{
+    pub(super) fn read(q:&Value,duration:usize,a:[f64;7],z:[f64;7],aspect:f64,b:&mut Budget<'_>)->Result<Self>{
         let middle=match q.get("cameraKeys"){
             Some(v)=>v.as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: interior camera keys")?.as_slice(),
             None=>&[],
@@ -56,19 +62,8 @@ impl Path{
         let ease=match q["interpolation"].as_str(){
             Some("linear")=>false,Some("ease")=>true,_=>return Err("E_TYPE: camera interpolation".into())
         };
-        let focus=if let Some(row)=q.get("focus"){
-            let id=operative::field(row,"id")?;
-            if id.len()!=36||row.as_object().is_none_or(|v|v.len()!=3){return Err("E_TYPE: E04 tracking identifier".into())}
-            let track=staging::Movement::read(row,duration,nearest,b)?;
-            if q["mode"]=="project"{
-                let layers=q["layers"].as_array().ok_or("E_IDENTITY: missing E04 tracking target")?;
-                b.charge((layers.len()as u64).saturating_mul(128),0)?;
-                let selected=layers.iter().find(|v|v["id"]==id).ok_or("E_IDENTITY: absent tracked plate")?;
-                if selected["path"]!=row["path"]||selected["ease"]!=row["ease"]{
-                    return Err("E_IDENTITY: the camera must follow the actual authored path".into())
-                }
-            }
-            Some(track)
+        let focus=if q.get("focus").is_some(){
+            Some(joints::Target::read(q,duration,nearest,aspect,b)?)
         }else{None};
         Ok(Self{keys,ease,nearest,focus})
     }
@@ -92,10 +87,10 @@ impl Path{
             value.clamp(a.pose[i].min(z.pose[i]),a.pose[i].max(z.pose[i]))
         })
     }
-    pub(super) fn at(&self,frame:usize)->Result<[f64;7]>{
+    pub(super) fn at(&self,frame:usize,b:&mut Budget<'_>)->Result<[f64;7]>{
         let mut optical=self.interpolate(frame);
         if let Some(path)=&self.focus{
-            let [x,y,z,_,_,_]=path.at(frame)?;
+            let [x,y,z]=path.at(frame,b)?;
             // The stored aim is the intersection with the backdrop. Project
             // the moving 3D center through the eye, then add authored lead.
             let (ox,oy)=(optical[0],optical[1]);

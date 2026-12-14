@@ -111,7 +111,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
         include_bytes!("native_phone_writing.rs").as_slice(),include_bytes!("native_writing_sequence.rs").as_slice(),
-        include_bytes!("native_phone_composition.rs").as_slice(),include_bytes!("native_phone_creator.rs").as_slice(),
+        include_bytes!("native_phone_composition.rs").as_slice(),include_bytes!("native_phone_creator.rs").as_slice(),include_bytes!("native_phone_monitor.rs").as_slice(),
         include_bytes!("native_raster_survey.rs").as_slice(),include_bytes!("bootstrap_visual_study.rs").as_slice(),
         include_bytes!("visual_field.rs").as_slice(),include_bytes!("visual_structure.rs").as_slice(),include_bytes!("visual_transfer.rs").as_slice(),
         include_bytes!("native_phone_identification.rs").as_slice(),include_bytes!("native_identification_route.rs").as_slice(),

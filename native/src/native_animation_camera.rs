@@ -2,6 +2,7 @@
 //! focal plane (in half-image-height units), not inferred 3D geometry.
 //! Unsupported sight lines have transparent coverage, never invented pixels.
 use super::*;
+#[path="native_animation_joints.rs"]mod joints;
 #[path="native_animation_optics.rs"]pub(super) mod motion;
 #[path="native_animation_staging.rs"]pub(super) mod staging;
 #[path="native_animation_surface.rs"]pub(super) mod surface;
@@ -108,7 +109,8 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
         return Err("E_CLOCK: E04 camera interval".into())
     }
     let stride=product(&[w,h,4])?;
-    let optics=motion::Path::read(q,total,a,z,b)?;
+    let aspect=w as f64/h as f64;
+    let optics=motion::Path::read(q,total,a,z,aspect,b)?;
     if optics.custom(){result["cameraMotion"]=json!("keyed-staged/1");}
     if q["mode"]=="surface"{return surface::page(q,w,h,total,offset,count,&optics,result,b)}
     let depth=surface::depth(q,product(&[stride,count,2])?,b)?;
@@ -119,8 +121,8 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
     let mut holes=Vec::new();holes.try_reserve_exact(count)?;
     for (i,frame) in planes.chunks_exact(stride).enumerate(){
         if optics.custom(){b.charge(2048,0)?;}
-        let camera=optics.at(offset+i)?;
-        stage.frame(offset+i,b)?;
+        let camera=optics.at(offset+i,b)?;
+        stage.frame(offset+i,aspect,b)?;
         let mesh=depth.as_ref().map(|v|&v[i*stride*2..(i+1)*stride*2]);
         let (rgba,unseen)=project(frame,w,h,camera,&mut stage,mesh,&mut coverage,b)?;
         pixels.extend_from_slice(&rgba);holes.push(unseen);

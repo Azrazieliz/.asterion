@@ -267,7 +267,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         for &v in &local{
             if (v as f32)as f64!=v{return Err("E_INTEGRITY: planted point is not an exact GLB vertex scalar".into());}
         }
-        let opening=Shot::new(center,diagonal,track.at(0)?,optics.at(0)?)?;
+        let opening=Shot::new(center,diagonal,track.at(0)?,optics.at(0,b)?)?;
         let world=opening.point(local);
         if !world.iter().all(|v|v.is_finite())||world[2]<=opening.eye[2]||world[2]>0.{
             return Err("E_GEOMETRY: planted point falls outside the shot depth".into())
@@ -316,7 +316,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     }
     for (frame,sample) in buffer.chunks_exact_mut(width*2).enumerate(){
         if optics.custom(){b.charge(2048,0)?;}
-        let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,optics.at(offset+frame)?)?;
+        let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,optics.at(offset+frame,b)?)?;
         if let Some((local,world))=anchor{
             shot.pin(local,world)?;
             if check_support{shot.support_plane=Some(world[1]);}

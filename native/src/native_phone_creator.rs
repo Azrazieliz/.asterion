@@ -230,12 +230,15 @@ fn consumer_pass(pin:&Value,rule:Option<&Value>,row:&Value,a:&Authority,id:&str,
 }
 
 pub(super) fn observe(q:&Value,side:&str,resolved:&Value,row:&Value,a:&Authority,id:&str,index:usize,
-                      b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<Value>{
+                      b:&mut Budget<'_>,flag:Arc<AtomicBool>,retained:Option<&Value>)->Result<Value>{
     if resolved["argument"]!="K03"||q["edition"]["composition"]["issuePrivate"]!=true{
         return Err("E_PERMISSION: separate authorization for private signed study required".into())
     }
     let owner=json!({"namespace":q["target"]["namespace"],"revision":q["target"][side],"sha256":q["target"][format!("{side}Sha256")]});
-    let namespace=NamespaceId::mint()?.to_string();
+    let namespace=match retained{
+        Some(pin)=>operative::field(pin,"namespace")?.to_owned(),
+        None=>NamespaceId::mint()?.to_string()
+    };
     let inputs=study(a,row,b)?;
     let held=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?;
     let free=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: held study source memory")?;
@@ -244,7 +247,17 @@ pub(super) fn observe(q:&Value,side:&str,resolved:&Value,row:&Value,a:&Authority
         creator.phone_compose(&owner,operative::field(resolved,"brief")?,&namespace,inputs,b,flag.clone())
     })?;
     let max=row["study"]["maximumBytes"].as_u64().ok_or("E_SCOPE: independent issuance storage grant")?;
-    let issued=issue(a,id,index,&owner,draft,max,b,&flag)?;
+    let issued=if let Some(pin)=retained{
+        // The historical probe has no signing or issuance budget. Recompute
+        // from the same study, then use the original operative file only if
+        // the complete candidate still matches its signed producer receipt.
+        let current=operative::digest_metered("phone-composition-producer-result/1",&draft,&mut |n|b.charge(n,0))?;
+        drop(draft);
+        if pin["creator"]!=owner||pin["creatorResult"]!=current{
+            return Err("E_DRIFT: private study no longer produces the retained composition".into())
+        }
+        pin.clone()
+    }else{issue(a,id,index,&owner,draft,max,b,&flag)?};
     let binding=&q["edition"]["composition"];
     let competing=&binding["competing"];let consumer=&binding["consumer"];
     let visual=modalities::instrument("E01",true)?;

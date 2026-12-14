@@ -38,7 +38,9 @@ impl Movement{
             }
             let mut channels=[0.;6];
             for (a,field) in channels.iter_mut().zip(&v[1..]){*a=finite(field)?;}
-            if channels[2]<=-nearest||channels[2]>0.||channels[3]<=0.||!(0.0..=1.0).contains(&channels[5]){
+            // The free track is parked while hinged. Its depth is not the
+            // effective depth, which must come from an admitted root.
+            if (row.get("joint").is_none()&&channels[2]<=-nearest)||channels[2]>0.||channels[3]<=0.||!(0.0..=1.0).contains(&channels[5]){
                 return Err("E_GEOMETRY: stage must lie between eye and backdrop, with positive height and valid alpha".into())
             }
             keys.push(Key{at,channels});
@@ -59,15 +61,14 @@ impl Movement{
 }
 struct Plane{
     index:usize,id:String,digest:String,art:Vec<u8>,light:bool,motion:Movement,
-    center:[f64;3],scale:f64,cos:f64,sin:f64,gain:f64,
+    pose:joints::Transform,gain:f64,joint:Option<joints::Link>,proof:joints::MotionProof,
     sampled:u64,unblocked:u64,first:Option<usize>,last:Option<usize>,
 }
 impl Plane{
     fn read(index:usize,row:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
         let id=operative::field(row,"id")?;
-        if id.len()!=36||!id.bytes().enumerate().all(|(i,c)|match i{
-            8|13|18|23=>c==b'-',_=>c.is_ascii_hexdigit()&&!c.is_ascii_uppercase()
-        }){return Err("E_TYPE: E04 stable entity identifier".into())}
+        joints::identifier(id)?;
+        let joint=joints::Link::read(row)?;
         let light=match operative::field(row,"blend")?{
             "over"=>false,"screen"=>true,_=>return Err("E_TYPE: E04 layer compositing".into())
         };
@@ -76,21 +77,24 @@ impl Plane{
         let art=super::super::super::canvas::bytes(operative::field(row,"rgba")?,stride)?;
         let digest=format!("{:x}",Sha256::digest(&art));
         if operative::field(row,"sha256")?!=digest{return Err("E_IDENTITY: staged plate changed".into())}
-        Ok(Self{index,id:id.to_owned(),digest,art,light,motion,
-            center:[0.;3],scale:1.,cos:1.,sin:0.,gain:1.,sampled:0,unblocked:0,first:None,last:None})
+        let pose=joints::Transform::from(motion.at(0)?);
+        Ok(Self{index,id:id.to_owned(),digest,art,light,motion,joint,pose,proof:Default::default(),
+            gain:1.,sampled:0,unblocked:0,first:None,last:None})
     }
 
-    fn pose(&mut self,frame:usize)->Result<()>{
+    fn advance(&mut self,frame:usize,parent:Option<joints::Transform>,aspect:f64)->Result<()>{
         let values=self.motion.at(frame)?;
-        let [x,y,z,size,angle,gain]=values;
-        self.center=[x,y,z];self.scale=size;self.gain=gain;
-        self.cos=libm::cos(angle.to_radians());self.sin=libm::sin(angle.to_radians());
+        self.pose=joints::Transform::from(values);
+        self.gain=values[5];
+        if let Some(link)=&self.joint{
+            self.proof.apply(&mut self.pose,parent.ok_or("E_IDENTITY: unbound E04 hinge parent")?,link,aspect)?;
+        }
         Ok(())
     }
 }
 
 #[derive(Default)]
-pub(super) struct Stage{layers:Vec<Plane>,frame:usize}
+pub(super) struct Stage{layers:Vec<Plane>,frame:usize,chain:Vec<(usize,Option<usize>)>,depth:Vec<usize>}
 impl Stage{
     pub(super) fn read(q:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
         if q.get("layers").is_none(){return Ok(Self::default())}
@@ -102,16 +106,25 @@ impl Stage{
             if !used.insert(layer.id.clone()){return Err("E_IDENTITY: repeated E04 entity in a shot".into())}
             layers.push(layer);
         }
-        Ok(Self{layers,frame:0})
+        let chain=if layers.iter().any(|p|p.joint.is_some()){
+            joints::order(layers.iter().map(|p|(p.id.clone(),p.joint.as_ref().map(|j|j.parent.clone()))),b)?
+        }else{(0..layers.len()).map(|i|(i,None)).collect()};
+        let depth=(0..layers.len()).collect();
+        Ok(Self{layers,frame:0,chain,depth})
     }
     pub(super) fn len(&self)->usize{self.layers.len()}
-    pub(super) fn frame(&mut self,at:usize,b:&mut Budget<'_>)->Result<()>{
+    pub(super) fn frame(&mut self,at:usize,aspect:f64,b:&mut Budget<'_>)->Result<()>{
         if self.layers.is_empty(){return Ok(())}
         b.charge(self.layers.len()as u64*1024,0)?;
         self.frame=at;
-        for plane in &mut self.layers{plane.pose(at)?;}
+        for &(i,ancestor) in &self.chain{
+            let parent=ancestor.map(|p|self.layers[p].pose);
+            if parent.is_some(){b.charge(1024,0)?;b.check()?;}
+            self.layers[i].advance(at,parent,aspect)?;
+        }
         // A stable tie uses the explicit stack order (later is nearer).
-        self.layers.sort_unstable_by(|a,z|a.center[2].total_cmp(&z.center[2]).then(z.index.cmp(&a.index)));
+        let planes=&self.layers;
+        self.depth.sort_unstable_by(|&a,&z|planes[a].pose.center[2].total_cmp(&planes[z].pose.center[2]).then(z.cmp(&a)));
         Ok(())
     }
     pub(super) fn compose(&mut self,origin:[f64;3],slope:[f64;2],w:usize,h:usize,base:[u8;4],surface:Option<f64>)->([u8;4],bool){
@@ -120,20 +133,21 @@ impl Stage{
         let mut remaining=[1.;3];
         let mut trans=1.;
         let mut changed=false;
-        for plane in &mut self.layers{
+        for &index in &self.depth{
+            let plane=&mut self.layers[index];
             if plane.gain==0.{continue}
-            let depth=origin[2]+plane.center[2];
-            let dx=origin[0]+depth*slope[0]-plane.center[0];
-            let dy=origin[1]+depth*slope[1]-plane.center[1];
-            let u=(dx*plane.cos+dy*plane.sin)/(plane.scale*aspect)+0.5;
-            let v=(dy*plane.cos-dx*plane.sin)/plane.scale+0.5;
+            let depth=origin[2]+plane.pose.center[2];
+            let dx=origin[0]+depth*slope[0]-plane.pose.center[0];
+            let dy=origin[1]+depth*slope[1]-plane.pose.center[1];
+            let u=(dx*plane.pose.cos+dy*plane.pose.sin)/(plane.pose.scale*aspect)+0.5;
+            let v=(dy*plane.pose.cos-dx*plane.pose.sin)/plane.pose.scale+0.5;
             if !(0.0..1.0).contains(&u)||!(0.0..1.0).contains(&v){continue}
             let sx=(u*w as f64-0.5).clamp(0.,(w-1)as f64);
             let sy=(v*h as f64-0.5).clamp(0.,(h-1)as f64);
             let p=pixel(&plane.art,w,h,sx,sy);
             if p[3]==0{continue}
             plane.sampled+=1;
-            if surface.is_some_and(|z|z<plane.center[2]){continue}
+            if surface.is_some_and(|z|z<plane.pose.center[2]){continue}
             let alpha=plane.gain*p[3]as f64/255.;
             // Geometric attenuation, not evidence of recognition or quality.
             if remaining.iter().all(|a|*a*alpha*255. < 0.5){continue}
@@ -160,9 +174,13 @@ impl Stage{
         }
         (result,remaining.iter().any(|a|*a*255. >= 0.5))
     }
-    pub(super) fn evidence(mut self)->Value{
-        self.layers.sort_unstable_by_key(|v|v.index);
-        Value::Array(self.layers.into_iter().map(|v|json!({"id":v.id,"sha256":v.digest,"sampled":v.sampled,
-            "unblocked":v.unblocked,"first":v.first,"last":v.last})).collect())
+    pub(super) fn evidence(self)->Value{
+        Value::Array(self.layers.into_iter().enumerate().map(|(i,v)|{
+            debug_assert_eq!(i,v.index);
+            let mut result=json!({"id":v.id,"sha256":v.digest,"sampled":v.sampled,
+                "unblocked":v.unblocked,"first":v.first,"last":v.last});
+            if let Some(link)=&v.joint{result["joint"]=v.proof.record(link)}
+            result
+        }).collect())
     }
 }
