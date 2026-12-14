@@ -167,10 +167,32 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
             else if references!=entries{return Err("E_SCOPE: changed taxonomy needs independent qualification".into())}
         }
     }
+    let mut checks=one(sensor.check);
+    if sensor.profile=="E06"&&sensor.whole{
+        // Open only one signed file at once. Both inventories must agree
+        // exactly on the reviewed IDs, their language/symbol and sample clock.
+        let vocabulary=|side:&str,b:&mut Budget<'_>|->Result<String>{
+            open(q,side,b)?.phone_voice_inventory(rows,b,flag.clone())
+        };
+        if vocabulary("baseline",b)?!=vocabulary("candidate",b)?{
+            return Err("E_SCOPE: reviewed phonetic definitions or delivery clock changed".into())
+        }
+        for condition in sensor.conditions(rows)?{
+            let mut lengths=BTreeSet::new();
+            for row in rows{
+                b.charge(128,0)?;
+                if sensor.condition(row)?==condition.as_str(){
+                    lengths.insert(row["target"].as_array().ok_or("E_TYPE: transcribed phonemes")?.len());
+                }
+            }
+            if lengths.len()<2{return Err("E_INCOMPLETE: vary phrase lengths in each vocal condition".into())}
+        }
+        checks.insert("independent-minimal-pair-and-clock".into());
+    }
     let evaluator=modalities::revision();
     let truth=operative::digest("phone-independent-originals",&q["cases"])?;
     let policy=ReleasePolicy{id:format!("phone/{namespace}/{}/1",sensor.role),evaluator_revision:evaluator.clone(),truth_revision:truth,
-        alpha:0.05,authorized_scope:one(sensor.role),exact_checks:one(sensor.check),minimum_coverage:1.0,
+        alpha:0.05,authorized_scope:one(sensor.role),exact_checks:checks.clone(),minimum_coverage:1.0,
         metrics:vec![MetricPolicy{id:sensor.metric.into(),strata:sensor.conditions(rows)?,minimum_groups:12,loss_min:0.0,loss_max:1.0,
             allowed_degradation:0.0,required_gain:Some(0.01),alpha_share:1.0}]};
     validate_release(&policy)?;
@@ -255,7 +277,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         components:BTreeMap::from([(sensor.role.into(),crate::native_competence::Component{before:Some(baseline.clone()),after:Some(candidate.clone()),
             uses:BTreeSet::new(),independently_routable:!sensor.whole,parameters:BTreeSet::new()})]),
         capabilities:BTreeMap::from([(sensor.role.into(),crate::native_competence::Capability{components:one(sensor.role),conditions:sensor.conditions(rows)?,
-            metrics:one(sensor.metric),exact_checks:one(sensor.check),requirement:"improve".into(),critical:true})]),
+            metrics:one(sensor.metric),exact_checks:checks,requirement:"improve".into(),critical:true})]),
         dependencies_before,dependencies_after,
         resource_ceilings:BTreeMap::from([("work".into(),limits.work),("readBytes".into(),limits.read_bytes),
             ("outputBytes".into(),limits.output_bytes),("branches".into(),limits.branches)]),
@@ -352,7 +374,10 @@ fn observe(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut
             }else if q["profile"]=="E04"&&q.get("edition").is_some(){
                 Some(modalities::animation(a,&probe["target"],b)?)
             }else{modalities::pcm(a,&probe["target"],b)?};
-            let mut value=session.phone_observe(&probe,reference,canvas,b,flag)?;
+            let mut value=if let Some(pair)=probe.get("voiceContrast"){
+                let other=modalities::pcm(a,&pair["wave"],b)?.ok_or("E_EVIDENCE: private contrast WAV")?;
+                session.phone_contrast(&probe,reference.ok_or("E_EVIDENCE: private reference WAV")?,other,b,flag)?
+            }else{session.phone_observe(&probe,reference,canvas,b,flag)?};
             if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
             Ok(value)
         })
@@ -467,7 +492,18 @@ fn signed_batch(q:&Value,a:&Authority,allocation:&Allocation,rows:&[Value],b:&mu
             pairs.push(PairedObservation{metric:sensor.metric.into(),stratum:left.stratum.clone(),independent_group:left.independent_group.clone(),
                 baseline_loss:left.losses[sensor.metric],candidate_loss:right.losses[sensor.metric]});
         }
-        arms[stride-1].0.exact_results.insert(sensor.check.into(),protected);
+        // The new contrast check is conjunctive with all existing
+        // waveform/timeline protections. Historical allocations retain
+        // exactly the original signed check and never gain a new claim.
+        for check in &allocation.policy.exact_checks{
+            if check=="independent-minimal-pair-and-clock"&&protected&&
+                (next.get("contrastMiss").is_none()||prior.get("contrastMiss").is_none()){
+                return Err("E_INTEGRITY: missing independent contrast observations".into())
+            }
+        }
+        for check in &allocation.policy.exact_checks{
+            arms[stride-1].0.exact_results.insert(check.clone(),protected);
+        }
         for (name,(value,_)) in names.iter().zip(arms){
             cells.get_mut(*name).ok_or("E_INTEGRITY: missing cell")?.trials.insert(i.to_string(),value);
         }
@@ -478,7 +514,7 @@ fn signed_batch(q:&Value,a:&Authority,allocation:&Allocation,rows:&[Value],b:&mu
     a.new_file(&format!("observed-{}.json",allocation.id),&proof,b)?;
     let batch=EvaluationBatch{allocation:allocation.id.clone(),baseline:contract.baseline.clone(),candidate:contract.candidate.clone(),
         evaluator_revision:allocation.policy.evaluator_revision.clone(),truth_revision:allocation.policy.truth_revision.clone(),
-        attempted:rows.len()as u64,completed:pairs.len()as u64,observations:pairs,exact_results:BTreeMap::from([(sensor.check.into(),exact)]),
+        attempted:rows.len()as u64,completed:pairs.len()as u64,observations:pairs,exact_results:allocation.policy.exact_checks.iter().map(|key|(key.clone(),exact)).collect(),
         signed_by:a.namespace.clone(),signature:Value::Null};
     let mut body=serde_json::to_value(&batch)?;
     body.as_object_mut().ok_or("E_TYPE: batch")?.remove("signature");
@@ -621,6 +657,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="b4fbc1cbdd25a79776ec4d8040ed7d094bc5c3cbb619f341a185acb85ec9b8b3"&&
             allocation.policy.evaluator_revision!="a3fa8bf6fc946a9c63255cef9690a17a8a6ebbb20eb55ca01970ac464153dde6"&&
             !(allocation.policy.evaluator_revision=="1a3c215bbd3ff939279606e61ee9565772388f35c4d21fbd0f578938933649a6"&&
                 !(q["profile"]=="E09"&&q.get("edition").is_some()))&&

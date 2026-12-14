@@ -106,7 +106,8 @@ pub(super) fn revision()->String{
     hash(&[include_bytes!("native_phone_review.rs").as_slice(),include_bytes!("native_production_probe.rs").as_slice(),
         include_bytes!("native_phone_modalities.rs").as_slice(),include_bytes!("native_phone_output.rs").as_slice(),
         include_bytes!("native_probe_motion.rs").as_slice(),include_bytes!("native_probe_topology.rs").as_slice(),
-        include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),include_bytes!("native_phone_edition.rs").as_slice(),include_bytes!("operative/conversation.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
+        include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),
+        include_bytes!("native_phone_contrast.rs").as_slice(),include_bytes!("native_voice_phrase.rs").as_slice(),include_bytes!("native_phone_edition.rs").as_slice(),include_bytes!("operative/conversation.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
         include_bytes!("native_phone_sound.rs").as_slice(),include_bytes!("native_sound_sequence.rs").as_slice(),include_bytes!("native_sound_controls.rs").as_slice(),
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
@@ -196,6 +197,9 @@ pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
         }else if s.profile=="E05"{
             operative::digest("phone-arranged-request/1",&json!([s.profile,request,row["schedule"]]))?
         }else{operative::digest("phone-observed-request/1",&json!([s.profile,request]))?};
+        if s.profile=="E06"&&row.get("contrast").is_some(){
+            return Ok((operative::digest("phone-independent-vocal-pair/1",&json!([input,row["case"],row["target"],row["media"],row["source"],row["contrast"]]))?,input))
+        }
         return Ok((operative::digest("phone-interpreted-source/1",&json!([input,row["case"],row["target"],row["media"],row["source"]]))?,input))
     }
     let image=if s.profile=="E08"{row.get("media")}else{None};
@@ -318,7 +322,9 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
             },
             _=>{
                 let wave=&page["target"];
-                let rate=if s.profile=="E06"{8000}else{16000};
+                let rate=if s.profile=="E06"&&s.whole{
+                    wave["sampleRate"].as_u64().filter(|n|(8000..=48000).contains(n)).ok_or("E_SHAPE: observed Voice sample clock")?
+                }else if s.profile=="E06"{8000}else{16000};
                 if wave["sampleRate"]!=rate{return Err("E_SHAPE: independent audio clock".into())}
                 if s.profile=="E05"&&s.whole{
                     let frames=wave["shape"][2].as_u64().ok_or("E_SHAPE: stereo clock")?;
@@ -355,7 +361,40 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
                     if s.whole{
                         let expected=row["target"].as_array().filter(|v|!v.is_empty()&&v.iter().all(|n|n.as_u64().is_some_and(|x|x>0))).ok_or("E_TYPE: independent transcript")?;
                         if !phones.is_empty()&&phones!=expected{return Err("E_TYPE: explicit corrections differ from transcript".into())}
-                        if wave.get("pcm").is_none(){return Err("E_INCOMPLETE: complete PCM reference required".into())}
+                        if wave["signal"]!="exported-pcm/1"||wave.get("pcm").is_none(){return Err("E_INCOMPLETE: complete PCM reference required".into())}
+                        let pair=&row["contrast"];
+                        let other=&pair["wave"];
+                        let text=operative::field(pair,"text")?;
+                        let short=normalized(text);
+                        let fingerprint=hash(short.as_bytes());
+                        if short.is_empty()||short==normalized(operative::field(case,"brief")?)||
+                            excluded.contains(&fingerprint)||excluded.contains(&hash(text.as_bytes())){
+                            return Err("E_EVIDENCE: independent contrasting word required".into())
+                        }
+                        keys.insert(format!("text:{fingerprint}"));
+                        if other["signal"]!="exported-pcm/1"||other["sampleRate"]!=rate||
+                            other["pcm"]==wave["pcm"]||pair["source"]==row["source"]||pcm(a,other,b)?.is_none()||
+                            pair["pcmBytes"]!=4*other["shape"][2].as_u64().ok_or("E_TYPE: alternate PCM extent")?{
+                            return Err("E_EVIDENCE: distinct complete minimal pair at the same clock".into())
+                        }
+                        for (name,witness) in [("positive",wave),("negative",other)]{
+                            let span=pair[name].as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: contrast sample interval")?;
+                            let start=span[0].as_u64().ok_or("E_TYPE: vocal interval start")?;
+                            let end=span[1].as_u64().ok_or("E_TYPE: vocal interval end")?;
+                            if end.saturating_sub(start)<rate/80||end>witness["shape"][2].as_u64().ok_or("E_TYPE: sample extent")?{
+                                return Err("E_RANGE: label each complete distinguishing vocal interval".into())
+                            }
+                            // Neither side of any pair can be re-used, even
+                            // under another WAV header or family spelling.
+                            if !reserved.insert(format!("voice-pcm:{}",operative::field(witness,"pcm")?)){
+                                return Err("E_EVIDENCE: repeated vocal PCM".into())
+                            }
+                        }
+                        for digest in [operative::field(pair,"source")?,operative::field(other,"pcm")?]{
+                            physical(digest)?;
+                            if excluded.contains(digest){return Err("E_EVIDENCE: alternate waveform already exposed".into())}
+                            keys.insert(format!("source:{digest}"));
+                        }
                     }
                     for note in notes{
                         if !(1.0..=4000.0).contains(&numeric(&note["frequency_hz"])?)||
@@ -416,6 +455,9 @@ pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b
     if p=="E04"&&!historical&&q.get("edition").is_some(){
         probe["direction"]=row["direction"].clone();
         probe["target"]=media(a,row,b)?["target"].clone();
+    }
+    if p=="E06"&&!historical&&q.get("edition").is_some()&&row.get("contrast").is_some(){
+        probe["voiceContrast"]=row["contrast"].clone();
     }
     if p=="E05"&&!historical&&q.get("edition").is_some(){probe["soundSchedule"]=row["schedule"].clone();}
     if p=="E08"&&!historical&&q.get("edition").is_some(){
@@ -525,7 +567,13 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
         }
         if s.profile=="E05"&&(!clean(&["durationSamples"])?||read(left,"exportedSamples")?!=read(right,"exportedSamples")?||
             (left.get("maxSampleJump").is_some()||right.get("maxSampleJump").is_some())&&!guard(&["maxSampleJump"])?){return Ok(false)}
-        if s.profile=="E06"&&(!clean(&["phoneSequenceErrors"])?||!guard(&["clippedFraction"])?){return Ok(false)}
+        if s.profile=="E06"{
+            if !clean(&["phoneSequenceErrors"])?||!guard(&["clippedFraction"])?{return Ok(false)}
+            if (left.get("contrastMiss").is_some()||right.get("contrastMiss").is_some())&&
+                (!clean(&["contrastMiss"])?||!guard(&["contrastDistance","contrastLoss"])?){
+                return Ok(false)
+            }
+        }
     }
     if matches!(s.profile,"E05"|"E06")&&(left.get("levelError").is_some()||right.get("levelError").is_some()){
         if left.get("exportedSamples").is_some()||right.get("exportedSamples").is_some(){

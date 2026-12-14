@@ -9,7 +9,7 @@ fn rms(samples:&[f64])->f64{libm::sqrt(samples.iter().map(|x|x*x).sum::<f64>()/s
 
 // The learned wave can precede conditioning, cropping, gain and quantization.
 // Observe the exact delivery, never normalize away any of those operations.
-fn delivered(result:&Value,rate:usize,b:&mut Budget<'_>,c:&AtomicBool)->Result<(Vec<usize>,Vec<f64>,f64)>{
+fn delivered(result:&Value,rate:usize,phrase:bool,b:&mut Budget<'_>,c:&AtomicBool)->Result<(Vec<usize>,Vec<f64>,f64)>{
     let artifact=&array(&result["artifacts"],1)?[0];
     if artifact["mime"]!="audio/wav"{return Err("E_TYPE: delivered audio artifact".into())}
     let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes/4,b.limits.work.saturating_sub(b.work));
@@ -29,8 +29,12 @@ fn delivered(result:&Value,rate:usize,b:&mut Budget<'_>,c:&AtomicBool)->Result<(
     for (i,s) in input.samples::<i32>().enumerate(){
         if i%1024==0{b.charge(1024*32,0)?;}
         if i>=2*n{return Err("E_SHAPE: WAV extent".into())}
-        let code=f64::from(s?);
-        if code.abs()>=scale-1.{clipped+=1;}
+        let sample=s?;
+        let clipped_at_source=f64::from(sample).abs()>=scale-1.;
+        let (code,scale)=if phrase{
+            (f64::from(super::super::voice_phrase::pcm24(sample,spec.bits_per_sample)?),8388608.)
+        }else{(f64::from(sample),scale)};
+        if clipped_at_source||code.abs()>=scale-1.{clipped+=1;}
         planar[(i%2)*n+i/2]=code/scale;total+=1;
     }
     if total!=2*n{return Err("E_INCOMPLETE: truncated waveform".into())}
@@ -88,15 +92,19 @@ impl Structure{
     }
 }
 
-pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,file:std::fs::File,
-                      b:&mut Budget<'_>,c:&AtomicBool)->Result<Value>{
+pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,
+                      pair:Option<(&Value,std::fs::File)>,b:&mut Budget<'_>,c:&AtomicBool)->Result<Value>{
     let payload=&result["objects"][1]["payload"];
     let actual=target["signal"]=="exported-pcm/1";
-    let (shape,out,clip)=if actual{delivered(result,rate,b,c)?}else{
+    let (shape,out,clip)=if actual{delivered(result,rate,pair.is_some(),b,c)?}else{
         let (shape,out)=tensor(&payload["audio"],3,observation_capacity(b,160)?)?;
         (shape,out,0.)
     };
-    measure(payload,target,voice,rate,file,b,actual,shape,&out,clip,|start,n,channels,stride,b|{
+    let contrast=if let Some((annotations,foil))=pair{
+        if !actual||!voice{return Err("E_SCOPE: vocal contrast needs real delivered PCM".into())}
+        Some(vocal_pair::measure(&out,shape[2],rate,target,&mut file,annotations,foil,b)?)
+    }else{None};
+    let mut errors=measure(payload,target,voice,rate,file,b,actual,shape,&out,clip,|start,n,channels,stride,b|{
         b.check()?;
         let mut block=Vec::with_capacity(n*channels);
         for channel in 0..channels{
@@ -104,7 +112,13 @@ pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,file:std
             block.extend_from_slice(&out[offset..offset+n]);
         }
         Ok(block)
-    })
+    })?;
+    if let Some([miss,distance,ratio])=contrast{
+        errors["contrastMiss"]=json!(miss);
+        errors["contrastDistance"]=json!(distance);
+        errors["contrastLoss"]=json!(ratio);
+    }
+    Ok(errors)
 }
 
 // A sequence's source advances the same signed producer with its own

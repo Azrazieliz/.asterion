@@ -10,6 +10,7 @@ use super::*;
 type CanvasFiles=(Option<std::fs::File>,std::fs::File,std::fs::File);
 #[path="native_phone_edition.rs"]mod edition;
 #[path="native_phone_pcm.rs"]mod phone_pcm;
+#[path="native_phone_contrast.rs"]mod vocal_pair;
 #[path="native_phone_sound.rs"]mod phone_sound;
 #[path="native_phone_animation.rs"]mod phone_animation;
 #[path="native_phone_output.rs"]mod phone_output;
@@ -534,13 +535,21 @@ impl NativeSession{
         if q["profile"]!=format!("E{n:02}")||q["namespace"]!=self.source.namespace(){
             return Err("E_SCOPE: sealed operation observer".into())
         }
-        self.production_observation(q,pcm,canvas,b,cancel)
+        self.production_observation(q,pcm,canvas,None,b,cancel)
+    }
+    pub(crate) fn phone_contrast(&self,q:&Value,wanted:std::fs::File,other:std::fs::File,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(6))||
+            q["profile"]!="E06"||q["namespace"]!=self.source.namespace()||q.get("editionTarget").is_none()||
+            q.get("voiceContrast").is_none(){
+            return Err("E_SCOPE: sealed vocal comparison".into())
+        }
+        self.production_observation(q,Some(wanted),None,Some(other),b,cancel)
     }
     pub(super) fn production_probe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if q.get("editionTarget").is_some(){return Err("E_SCOPE: edition observations are private".into())}
-        self.production_observation(q,None,None,b,cancel)
+        self.production_observation(q,None,None,None,b,cancel)
     }
-    fn production_observation(&self,q:&Value,pcm:Option<std::fs::File>,canvas:Option<CanvasFiles>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+    fn production_observation(&self,q:&Value,pcm:Option<std::fs::File>,canvas:Option<CanvasFiles>,foil:Option<std::fs::File>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty(){
@@ -635,6 +644,11 @@ impl NativeSession{
             (r,errors,if target.is_object(){"labelled foreground or absent object, no identity decision"}else{"mask support for an annotated rectangle, no identity decision"})
         }else{
             let (op,mut input)=self.production_inputs(profile,case,&q["seed"])?;
+            if profile==6&&foil.is_some(){
+                // Same producer envelope as nativeVoicePhrase, including
+                // an explicitly empty Knowledge list on the absence arm.
+                input["visualKnowledge"]=json!([]);
+            }
             let r=if let Some(rules)=knowledge{
                 let bytes=crate::native_program::value_bytes(rules,b.limits.memory_bytes,0)?;
                 // Account for the request, its input clone and invoke envelope.
@@ -668,9 +682,12 @@ impl NativeSession{
                     let rate=usize::try_from(r["objects"][0]["payload"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual produced audio clock")?)?;
                     let observed=if let Some(file)=pcm{
                         if profile==6&&p["notes"]!=case["notes"]{return Err("E_INTEGRITY: altered note request".into())}
-                        phone_pcm::observe(&r,target,profile==6,rate,file,b,&cancel)?
+                        phone_pcm::observe(&r,target,profile==6,rate,file,foil.map(|f|(&q["voiceContrast"],f)),b,&cancel)?
                     }else{acoustic(p,target,profile==6,rate,extended,b)?};
-                    (observed,"acoustic reference only, excludes musical intent, language and speaker identity")
+                    let scope=if observed.get("contrastMiss").is_some(){
+                        "one independently labeled vocal contrast in delivered PCM, not general understanding or speaker identity"
+                    }else{"acoustic reference only, excludes musical intent, language and speaker identity"};
+                    (observed,scope)
                 },
                 _=>(tree_errors(&p["typedTree"],target,b)?,"proposal tree and expected facts only, downstream operation untested")
             };

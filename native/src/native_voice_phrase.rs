@@ -4,6 +4,12 @@
 use super::*;
 use sha2::{Sha256,Digest as _};
 
+// A measured phrase and the reviewer must hear exactly the same
+// quantized samples, even when the producer emits a signed 32-bit WAV.
+pub(super) fn pcm24(sample:i32,bits:u16)->Result<i32>{
+    match bits{16=>Ok(sample<<8),24=>Ok(sample),32=>Ok(sample>>8),_=>Err("E_SHAPE: unsupported vocal sample format".into())}
+}
+
 impl NativeSession{
     pub(super) fn voice_phrase(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
@@ -84,7 +90,7 @@ impl NativeSession{
         }
         if cursor!=end{return Err("E_INCOMPLETE: uncovered vocal frames".into())}
         let artifact=&result["artifacts"][0];
-        let raw=artifact["bytes"].as_array().filter(|v|artifact["mime"]=="audio/wav"&&v.len()>=44)
+        let raw=artifact["bytes"].get("nativeBytes").unwrap_or(&artifact["bytes"]).as_array().filter(|v|artifact["mime"]=="audio/wav"&&v.len()>=44)
             .ok_or("E_TYPE: actual exported vocal WAV required")?;
         let held=(raw.len()as u64).checked_mul(64).and_then(|n|n.checked_add(65536))
             .filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: voiced phrase readback")?;
@@ -102,7 +108,7 @@ impl NativeSession{
         for (i,item) in reader.samples::<i32>().enumerate(){
             if i%1024==0{b.check()?;}
             let sample=item?;
-            let code=match spec.bits_per_sample{16=>sample<<8,24=>sample,_=>sample>>8};
+            let code=pcm24(sample,spec.bits_per_sample)?;
             if i/channels>=end{return Err("E_SHAPE: extra phrase data".into())}
             if segments[k]["end"]==i/channels{k+=1;}
             power[k]+=(code as f64/8388608.).powi(2);pcm.push(code);
