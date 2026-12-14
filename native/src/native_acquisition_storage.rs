@@ -712,10 +712,72 @@ impl<'a> PrivateGradient<'a>{
         let p=&mut self.pages[slot];let v=&mut p.data[index%ADJOINT_PAGE];*v+=value;
         if !v.is_finite(){return Err("E_NUMERIC: paged adjoint accumulation overflow".into());}p.dirty=true;Ok(())
     }
+    /// A tight journal must not require two whole copies of a mutable
+    /// adjoint. Freeze the exact forward hash and per-span checksums, then
+    /// consume only this invocation's disposable private file from the tail.
+    /// No original, canonical parameter, or signed checkpoint is truncated.
+    /// Failure drops the remaining scratch; no partial record escapes.
+    fn finish_releasing_tail(mut self,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        const CHUNK:u64=1<<20;
+        let extent=self.bytes;
+        let pages=extent.div_ceil(CHUNK);
+        let window=extent.min(CHUNK);
+        let index=pages.checked_mul(2048+32).and_then(|n|n.checked_add(window))
+            .ok_or("E_LIMIT: shrinking private gradient index")?;
+        b.reserve(index)?;
+        let mut digests=Vec::<[u8;32]>::new();digests.try_reserve_exact(usize::try_from(pages)?)?;
+        let mut spans=Vec::<Value>::new();spans.try_reserve_exact(usize::try_from(pages)?)?;
+        let mut raw=Vec::<u8>::new();raw.try_reserve_exact(usize::try_from(window)?)?;
+        raw.resize(usize::try_from(window)?,0);
+        let file=self.file.as_file_mut();
+        if file.metadata()?.len()!=extent{return Err("E_INTEGRITY: private gradient extent changed".into());}
+        file.seek(SeekFrom::Start(0))?;
+        let mut hash=Sha256::new();
+        for page in 0..pages{
+            let count=(extent-page*CHUNK).min(CHUNK);
+            let buffer=&mut raw[..usize::try_from(count)?];
+            self.storage.charge_read(count,b,c)?;
+            file.read_exact(buffer)?;
+            for word in buffer.chunks_exact(8){
+                if !f64::from_le_bytes(word.try_into()?).is_finite(){
+                    return Err("E_NUMERIC: finite frozen adjoint required".into());
+                }
+            }
+            hash.update(&*buffer);digests.push(Sha256::digest(&*buffer).into());
+        }
+        for page in (0..pages).rev(){
+            let start=page*CHUNK;
+            let count=self.bytes.checked_sub(start).filter(|n|*n>0&&*n<=CHUNK)
+                .ok_or("E_INVARIANT: shrinking gradient order")?;
+            let buffer=&mut raw[..usize::try_from(count)?];
+            self.storage.charge_read(count,b,c)?;
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(buffer)?;
+            let observed:[u8;32]=Sha256::digest(&*buffer).into();
+            if digests.pop()!=Some(observed)||file.metadata()?.len()!=self.bytes{
+                return Err("E_INTEGRITY: frozen adjoint changed during span transfer".into());
+            }
+            b.charge(1,c)?;
+            file.set_len(start)?;
+            self.bytes=start;
+            self.storage.used.fetch_sub(count,Ordering::AcqRel);
+            spans.push(self.storage.save_span(buffer,b,c)?);
+        }
+        spans.reverse();
+        // Move, rather than clone, the admitted descriptor list into the
+        // ordinary forward record consumed by the existing checkpoint path.
+        let mut result=json!({"dtype":"f64le","shape":self.shape,"bytes":extent,"sha256":format!("{:x}",hash.finalize())});
+        result["nativeSpans"]=Value::Array(spans);
+        Ok(result)
+    }
     fn finish(mut self,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
         for slot in 0..self.pages.len(){self.flush(slot,b,c)?;}self.pages.clear();
-        // Keep the scratch reservation until the complete immutable record is
-        // finalized. Both generations really coexist during this copy.
+        // Preserve the normal one-read path if both generations fit. Tight
+        // jobs explicitly pay for a second read, not a bigger storage grant.
+        let spare=self.storage.maximum.saturating_sub(self.storage.used.load(Ordering::Acquire));
+        if spare<self.bytes||self.storage.admit_device_write(self.bytes).is_err(){
+            return self.finish_releasing_tail(b,c);
+        }
         let shape=self.shape.clone();let storage=self.storage;
         let file=self.file.as_file_mut();file.seek(SeekFrom::Start(0))?;
         storage.write_f64_blocks(&shape,&mut |_,count,b,c|{
@@ -1001,6 +1063,44 @@ mod tests{
         assert!(recovered.update_adamw(&checkpoint["parameters"]["owned"],&gradient,controls,&mut numeric,&cancelled).is_err());
         cancelled.store(false,Ordering::Release);
         for key in ["tensor","first","second"]{recovered.validate_record(&checkpoint["parameters"]["owned"][key],key=="second",&mut numeric,&cancelled).unwrap();}
+    }
+    #[test]
+    fn tight_adjoint_tail_transfer_preserves_forward_bytes_and_partial_last_span(){
+        let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&c);
+        let words=(1usize<<18)+3;let n=words as u64*8;
+        let store=Storage::open(root.path(),n,None,&mut host).unwrap();
+        store.admit_metadata(1<<20).unwrap();
+        store.grant(Arc::new(operative::ReadMeter::new(32<<20)),8<<20).unwrap();
+        let mut b=NumericBudget::new(8<<20,1<<29);
+        let mut g=PrivateGradient::new(&store,&[words],None,&mut b,&c).unwrap();
+        g.add(3,0.125,&mut b,&c).unwrap();
+        g.add(words-1,-0.375,&mut b,&c).unwrap();
+        let record=g.finish(&mut b,&c).unwrap();
+        assert_eq!(store.used.load(Ordering::Acquire),n);
+        assert_eq!(record["nativeSpans"].as_array().unwrap().len(),3);
+        assert_eq!(record["nativeSpans"][2]["bytes"],24);
+        let actual=store.load_f64(&record,&[words],&mut b,&c).unwrap();
+        assert_eq!(actual[3],0.125);assert_eq!(actual[words-1],-0.375);
+        assert_eq!(actual.iter().filter(|v|**v!=0.0).count(),2);
+        store.retain_live(&[],&mut b,&c).unwrap();
+        assert_eq!(store.used.load(Ordering::Acquire),0);
+        assert_eq!(store.entries.load(Ordering::Acquire),0);
+    }
+    #[test]
+    fn refused_transfer_drops_only_private_bytes_and_returns_no_partial_record(){
+        let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&c);
+        let private=1u64<<20;
+        let store=Storage::open(root.path(),private,None,&mut host).unwrap();
+        store.admit_metadata(1<<20).unwrap();
+        store.grant(Arc::new(operative::ReadMeter::new(2*private)),private-1).unwrap();
+        let mut b=NumericBudget::new(8<<20,1<<28);
+        let g=PrivateGradient::new(&store,&[1<<17],None,&mut b,&c).unwrap();
+        assert!(g.finish(&mut b,&c).unwrap_err().to_string().contains("acquisition output grant"));
+        assert!(store.references.lock().unwrap().is_empty());
+        assert_eq!(store.used.load(Ordering::Acquire),0);
+        assert_eq!(store.entries.load(Ordering::Acquire),0);
     }
     #[test]
     fn scratch_span_denial_and_interrupted_writes_preserve_distinct_grants(){
