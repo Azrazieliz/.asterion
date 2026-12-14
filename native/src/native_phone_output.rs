@@ -48,7 +48,10 @@ fn illustration(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool,detail:Option<&Val
     use sha2::{Digest as HashDigest,Sha256};
     let artifact=&array(&r["artifacts"],1)?[0];
     if artifact["mime"]!="image/png"{return Err("E_TYPE: completed PNG required".into())}
-    let data=array(&artifact["bytes"],observation_capacity(b,8)?)?;
+    // Current native PNG export is a typed byte string. Some retained
+    // editions used the flat spelling. Validate the same exact octets.
+    let encoded=&artifact["bytes"];
+    let data=array(encoded.get("nativeBytes").unwrap_or(encoded),observation_capacity(b,8)?)?;
     let mut bytes=Vec::new();bytes.try_reserve_exact(data.len())?;
     for chunk in data.chunks(8192){
         b.charge(chunk.len()as u64*8,0)?;
