@@ -414,6 +414,18 @@ fn recover_native(store:&mut Store<'_,'_,'_>,root:&Value,action:&Value)->Result<
         },
         _=>return Err("E_TYPE: native recovery operation".into()),
     };
+    if enabled{
+        let active=&mut next["payload"]["data"]["taxonomy"]["nativeMigration"];
+        if !active["installedReview"].is_null(){
+            let proof=&action["verifiedRecoveryReview"];
+            if proof["schema"]!="asterion.k07-verified-recovery/1"||proof["revision"]!=action["expected"]||
+                proof["issuer"]!=active["installedReview"]["issuer"]||proof["recoveryReceipt"]!=receipt||
+                proof["reconciliationReceipt"]!=action["reconciliationReceipt"]||proof["freezeReceipt"]!=active["freezeReceipt"]{
+                return Err("E_AUTHORITY: separately reviewed installed K07 recovery required".into());
+            }
+            active["lastRecovery"]["verifiedReview"]=proof.clone();
+        }
+    }
     Ok(Maintenance::Changed{root:next,records:BTreeMap::new(),evidence:BTreeSet::new(),
         receipt:json!({"state":result,"localCanonicalAllocation":enabled,"legacyWritesEnabled":false,"independentEmpiricalAcceptance":false}),publication})
 }

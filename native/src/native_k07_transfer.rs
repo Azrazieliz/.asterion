@@ -5,7 +5,8 @@
 use super::*;
 
 const DOMAIN:&str="k07-independent-source-reconciliation/1";
-fn digest_field(value:&Value,key:&str)->Result<()>{
+const RECOVERY_DOMAIN:&str="k07-independent-recovery-reconciliation/1";
+pub(super) fn digest_field(value:&Value,key:&str)->Result<()>{
     let text=operative::field(value,key)?;
     if text.len()!=64||!text.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')){
         return Err("E_EVIDENCE: exact retained K07 source digest required".into());
@@ -13,13 +14,9 @@ fn digest_field(value:&Value,key:&str)->Result<()>{
     Ok(())
 }
 
-pub(super) fn review(host:&Value,stage:&Value,namespace:&str,head:&str,signer:[u8;32],
-                      trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
-    b.check()?;
-    let envelope=&host["installedReview"];
+fn independent(envelope:&Value,issuer:&str,namespace:&str,signer:[u8;32],
+               trust:&TrustedKeys,b:&mut Budget<'_>)->Result<()>{
     let body=&envelope["body"];
-    let pinned=&host["installedEvidence"];
-    let issuer=operative::field(host,"reviewAuthority")?;
     let editor=NamespaceId::from_str(namespace)?;
     let reviewer=NamespaceId::from_str(issuer)?;
     let key=decode_hex::<32>(operative::field(&envelope["proof"],"publicKey")?)?;
@@ -30,6 +27,17 @@ pub(super) fn review(host:&Value,stage:&Value,namespace:&str,head:&str,signer:[u
     }
     let bytes=crate::native_program::value_bytes(envelope,b.limits.memory_bytes/32,0)?;
     b.charge(bytes.checked_mul(8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: K07 review work")?,0)?;
+    Ok(())
+}
+
+pub(super) fn review(host:&Value,stage:&Value,namespace:&str,head:&str,signer:[u8;32],
+                      trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
+    b.check()?;
+    let envelope=&host["installedReview"];
+    let body=&envelope["body"];
+    let pinned=&host["installedEvidence"];
+    let issuer=operative::field(host,"reviewAuthority")?;
+    independent(envelope,issuer,namespace,signer,trust,b)?;
     if body["schema"]!="asterion.k07-installed-review/1"||body["namespace"]!=namespace||
         body["baseline"]!=host["baseline"]||body["baseline"]!=stage["preMigrationRevision"]||
         body["readyRevision"]!=head||stage["phase"]!="ready"||body["source"]!=stage["source"]||
@@ -60,6 +68,46 @@ pub(super) fn review(host:&Value,stage:&Value,namespace:&str,head:&str,signer:[u
         "readyRevision":head,"scope":pinned["writerScopeSha256"]}))?;
     Ok(json!({"schema":"asterion.k07-verified-transfer/1","reviewDigest":fingerprint,
         "readyRevision":head,"issuer":issuer,"freezeReceipt":freeze,"review":envelope}))
+}
+
+/// Reopening a stopped writer is not a second migration. Require a new
+/// independent reconciliation of the *stopped* head, never a replay of the
+/// previous installed review or an opaque receipt selected by the publisher.
+/// This check also runs at publication; preflight alone cannot lift a hold.
+pub(super) fn recovery(host:&Value,state:&Value,namespace:&str,head:&str,
+                       signer:[u8;32],trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
+    b.check()?;
+    let (operation,activation,retained,receipt)=match state["mode"].as_str(){
+        Some("recovery-read-only")=>("resume-native",state,&state["recovery"]["frozenFromRevision"],&state["recovery"]["receipt"]),
+        Some("rollback-read-only") if state["localWritesEnabled"]==false&&state["activation"]["mode"]=="local-k07"=>
+            ("reactivate",&state["activation"],&state["activatedRevision"],&state["activatedRevision"]),
+        _=>return Err("E_CONFLICT: signed K07 recovery hold or immediate rollback required".into()),
+    };
+    let review=&activation["installedReview"];
+    let issuer=operative::field(host,"reviewAuthority")?;
+    let envelope=&host["recoveryReview"];
+    let body=&envelope["body"];
+    independent(envelope,issuer,namespace,signer,trust,b)?;
+    for key in ["retainedRevision","recoveryReceipt","freezeReceipt","reviewDigest","reconciliationLedgerSha256"]{
+        digest_field(body,key)?;
+    }
+    if state["legacyWritesEnabled"]!=false||activation["legacyWritesEnabled"]!=false||
+        review["schema"]!="asterion.k07-verified-transfer/1"||review["issuer"]!=issuer||
+        review["readyRevision"]!=activation["activationParent"]||review["freezeReceipt"]!=activation["freezeReceipt"]||
+        activation["source"]!=host["source"]||activation["preMigrationRevision"]!=host["baseline"]||
+        body["schema"]!="asterion.k07-recovery-review/1"||body["namespace"]!=namespace||
+        body["operation"]!=operation||body["revision"]!=head||body["retainedRevision"]!=*retained||
+        body["recoveryReceipt"]!=*receipt||body["freezeReceipt"]!=activation["freezeReceipt"]||
+        body["reviewDigest"]!=review["reviewDigest"]||body["decision"]!="restore-exact-native-writer"||
+        body["legacyWritesEnabled"]!=false||body["unresolved"]!=0||
+        body["reviewEpoch"].as_u64().ok_or("E_SCHEMA: K07 recovery review epoch")? <
+            review["review"]["body"]["reviewEpoch"].as_u64().ok_or("E_INTEGRITY: initial K07 review epoch")?{
+        return Err("E_EVIDENCE: exact retained writer, stopped revision and independent K07 recovery review required".into());
+    }
+    let fingerprint=verify_statement(trust,issuer,RECOVERY_DOMAIN,body,&envelope["proof"])?;
+    Ok(json!({"schema":"asterion.k07-verified-recovery/1","issuer":issuer,"revision":head,"operation":operation,
+        "retainedRevision":retained,"freezeReceipt":activation["freezeReceipt"],"recoveryReceipt":receipt,
+        "reconciliationReceipt":fingerprint,"review":envelope}))
 }
 
 #[cfg(test)]
@@ -106,7 +154,34 @@ mod tests{
         assert!(review(&changed,&stage,&n,"ready",editor,&trust,&mut budget).is_err());
         changed=host.clone();changed["installedReview"]["body"]["resolutionLedgerSha256"]=json!("cd".repeat(32));
         assert!(review(&changed,&stage,&n,"ready",editor,&trust,&mut budget).is_err());
+        let verified=review(&host,&stage,&n,"ready",editor,&trust,&mut budget)?;
+        let head="cd".repeat(32);
+        let hold=json!({"mode":"recovery-read-only","recovery":{"frozenFromRevision":digest,"receipt":digest},
+            "source":source,"preMigrationRevision":"base","installedReview":verified,"activationParent":"ready",
+            "freezeReceipt":verified["freezeReceipt"],"legacyWritesEnabled":false});
+        let confirmation=json!({"schema":"asterion.k07-recovery-review/1","issuer":issuer.to_string(),
+            "namespace":n,"operation":"resume-native","revision":head,"retainedRevision":digest,
+            "recoveryReceipt":digest,"freezeReceipt":verified["freezeReceipt"],"reviewDigest":verified["reviewDigest"],
+            "reconciliationLedgerSha256":digest,"decision":"restore-exact-native-writer",
+            "legacyWritesEnabled":false,"unresolved":0,"reviewEpoch":2});
+        let signature=reviewer.sign(operative::digest(RECOVERY_DOMAIN,&confirmation)?.as_bytes());
+        let mut request=host.clone();
+        request["recoveryReview"]=json!({"body":confirmation,"proof":{"publicKey":hex(&reviewer.verifying_key().to_bytes()),
+            "signature":hex(&signature.to_bytes())}});
+        assert_eq!(recovery(&request,&hold,&n,&head,editor,&trust,&mut budget)?["operation"],"resume-native");
+        assert!(recovery(&request,&hold,&n,&digest,editor,&trust,&mut budget).is_err());
+        assert!(recovery(&host,&hold,&n,&head,editor,&trust,&mut budget).is_err());
+        let mut activated=hold.clone();activated["mode"]=json!("local-k07");
+        let rollback=json!({"mode":"rollback-read-only","activation":activated,"activatedRevision":digest,
+            "legacyWritesEnabled":false,"localWritesEnabled":false});
+        assert!(recovery(&request,&rollback,&n,&head,editor,&trust,&mut budget).is_err());
+        request["recoveryReview"]["body"]["operation"]=json!("reactivate");
+        assert!(recovery(&request,&rollback,&n,&head,editor,&trust,&mut budget).is_err());
+        let signature=reviewer.sign(operative::digest(RECOVERY_DOMAIN,&request["recoveryReview"]["body"])?.as_bytes());
+        request["recoveryReview"]["proof"]["signature"]=json!(hex(&signature.to_bytes()));
+        assert_eq!(recovery(&request,&rollback,&n,&head,editor,&trust,&mut budget)?["operation"],"reactivate");
         trust.keys.get_mut(&owner).unwrap().insert(reviewer.verifying_key().to_bytes());
+        assert!(recovery(&request,&rollback,&n,&head,editor,&trust,&mut budget).is_err());
         assert!(review(&host,&stage,&n,"ready",editor,&trust,&mut budget).is_err());
         Ok(())
     }

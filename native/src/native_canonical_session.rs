@@ -114,6 +114,27 @@ impl NativeSession{
             }
             Some(verified)
         }else{None};
+        let verified_recovery=if matches!(q["operation"].as_str(),Some("verify-recovery-review"|"reactivate"|"resume-native")){
+            let state=&taxonomy["nativeMigration"];
+            let activation=if state["mode"]=="rollback-read-only"{&state["activation"]}else{state};
+            if !activation["installedReview"].is_null()||q["operation"]=="verify-recovery-review"{
+                let editor=self.signing.as_ref().ok_or("E_AUTHORITY: K07 signing capability")?.verifying_key().to_bytes();
+                let verified=transfer::recovery(host,state,self.source.namespace(),self.source.revision(),editor,&self.trust,b)?;
+                if q["operation"]=="verify-recovery-review"{
+                    let result=json!({"schema":"asterion.k07-recovery-preflight/1","namespace":self.source.namespace(),
+                        "revision":self.source.revision(),"issuer":verified["issuer"],"operation":verified["operation"],
+                        "retainedRevision":verified["retainedRevision"],"recoveryReceipt":verified["recoveryReceipt"],
+                        "freezeReceipt":verified["freezeReceipt"],"reconciliationReceipt":verified["reconciliationReceipt"],
+                        "recoveryAuthorized":false,"authorityTransferred":false});
+                    b.output(&result)?;return Ok(result);
+                }
+                if q["operation"]!=verified["operation"]||q["reconciliationReceipt"]!=verified["reconciliationReceipt"]||
+                    q["recoveryReceipt"]!=verified["recoveryReceipt"]{
+                    return Err("E_PERMISSION: independent K07 recovery does not match this transition".into());
+                }
+                Some(verified)
+            }else{None} // Retain the original recovery contract for older non-installed migrations.
+        }else{None};
         let operation=match operative::field(q,"operation")?{
             "begin"=>"legacyBegin","retain-member"=>"legacyMember","page"=>"legacyPage","verify"=>"legacyVerify",
             "activate"=>"legacyActivate","abort"=>"legacyAbort","rollback"=>"legacyRollback",
@@ -133,6 +154,8 @@ impl NativeSession{
         if let Some(fields)=action.as_object_mut(){
             fields.remove("verifiedRollback");fields.remove("verifiedReactivation");fields.remove("verifiedInstalledReview");
             if let Some(actual)=verified_review{fields.insert("verifiedInstalledReview".into(),actual);}
+            fields.remove("verifiedRecoveryReview");
+            if let Some(actual)=verified_recovery{fields.insert("verifiedRecoveryReview".into(),actual);}
         }
         if matches!(operation,"legacyReactivate"|"legacyPauseNative"|"legacyResumeNative"){
             let state=&taxonomy["nativeMigration"];
@@ -141,6 +164,9 @@ impl NativeSession{
                 activation["source"]!=q["source"]||activation["freezeReceipt"]!=host["freezeReceipt"]||
                 operative::field(host,"recoveryReceipt")?.is_empty()||q["recoveryReceipt"]!=host["recoveryReceipt"]{
                 return Err("E_PERMISSION: separately approved recovery of the exact signed native head and frozen legacy writer required".into());
+            }
+            if operation=="legacyPauseNative"&&!activation["installedReview"].is_null(){
+                transfer::digest_field(host,"recoveryReceipt")?;
             }
             if matches!(operation,"legacyReactivate"|"legacyResumeNative")&&
                 (host["resumeGrant"]!=true||operative::field(host,"reconciliationReceipt")?.is_empty()||q["reconciliationReceipt"]!=host["reconciliationReceipt"]){

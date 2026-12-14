@@ -65,6 +65,9 @@ public final class FusionArchiveMigration {
     public static JSONObject verifyInstalledReview(NativePackage runtime,String expected,JSONObject source)throws IOException{
         return invoke(runtime,"verify-installed-review",expected,source,null);
     }
+    public static JSONObject verifyRecoveryReview(NativePackage runtime,String expected,JSONObject source)throws IOException{
+        return invoke(runtime,"verify-recovery-review",expected,source,null);
+    }
     public static JSONObject activate(NativePackage runtime,String expected,JSONObject source,String freezeReceipt)throws IOException{
         try{return invoke(runtime,"activate",expected,source,new JSONObject().put("freezeReceipt",freezeReceipt));}
         catch(org.json.JSONException e){throw new IOException("E_SCHEMA: actual legacy writer freeze receipt",e);}
