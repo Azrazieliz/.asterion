@@ -5,6 +5,8 @@ use super::*;
 use crate::operative::Budget;
 use sha2::{Sha256,Digest};
 
+#[path="knowledge_motion_surface.rs"]mod surface;
+
 type XY=[f64;2];
 fn xy(v:&Value)->Result<XY>{
     if v.as_array().is_none_or(|p|p.len()!=2){return Err("E_SHAPE: expected a screen position".into())}
@@ -111,6 +113,16 @@ fn raster(raw:&Value,field:&Field,b:&mut Budget<'_>)->Result<(usize,Vec<u8>,Valu
     Ok((SIDE,out,json!({"kind":"artwork","affectedPixels":affected,"changedPixels":changed})))
 }
 
+fn encode(pixels:&[u8],b:&mut Budget<'_>)->Result<String>{
+    let mut encoded=String::new();encoded.try_reserve_exact(pixels.len()*2)?;
+    let digits=b"0123456789abcdef";
+    for block in pixels.chunks(4096){
+        b.charge(block.len()as u64*8,0)?;
+        for &v in block{encoded.push(digits[(v>>4)as usize]as char);encoded.push(digits[(v&15)as usize]as char);}
+    }
+    Ok(encoded)
+}
+
 pub(crate) fn motion_preview(data:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
     let key=text(q,"driver")?;
     let driver=data["motion"]["drivers"].get(key).ok_or("E_EVIDENCE: full tracked Motion path required")?;
@@ -126,18 +138,18 @@ pub(crate) fn motion_preview(data:&Value,q:&Value,b:&mut Budget<'_>)->Result<Val
     let (field,mut result)=bounded(driver,q,b)?;
     let (side,pixels,observation)=match target["kind"].as_str(){
         Some("artwork")=>raster(target,&field,b)?,
+        Some("surface")=>{
+            let envelope=number(&result["gain"])?*number(&result["peakBound"])?;
+            let (side,before,after,report)=surface::pose(target,&field,envelope,b)?;
+            result["beforeRgba"]=Value::String(encode(&before,b)?);
+            (side,after,report)
+        }
         _=>return Err("E_TYPE: Motion preview target".into())
     };
-    let mut encoded=String::new();encoded.try_reserve_exact(pixels.len()*2)?;
-    let digits=b"0123456789abcdef";
-    for block in pixels.chunks(4096){
-        b.charge(block.len()as u64*8,0)?;
-        for &v in block{encoded.push(digits[(v>>4)as usize]as char);encoded.push(digits[(v&15)as usize]as char);}
-    }
     result["targetSha256"]=json!(digest);
     result["observation"]=observation;
     result["side"]=json!(side);
-    result["rgba"]=Value::String(encoded);
+    result["rgba"]=Value::String(encode(&pixels,b)?);
     Ok(result)
 }
 
@@ -154,7 +166,7 @@ mod tests{
     }
     #[test]
     fn local_map_is_invertible_and_protected_outside_the_selected_area(){
-        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:32_000_000,..Limits::default()},&cancel);
         let q=json!({"centre":[0.5,0.5],"strength":1.,"phase":1./3.,"radius":0.25});
         let (field,r)=bounded(&driver(),&q,&mut b).unwrap();
         assert!(r["maximumGain"].as_f64().unwrap()<=0.2);
@@ -167,7 +179,7 @@ mod tests{
     }
     #[test]
     fn wrong_source_or_untracked_path_is_not_a_preview(){
-        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:32_000_000,..Limits::default()},&cancel);
         let d=driver();
         let s=json!({"motion":{"drivers":{"screen/1/1":d}},"visualStudy":{"schema":"asterion.motion-phase/1",
             "evaluation":{"motion":{"drivers":{"screen/1/1":d}}}}});

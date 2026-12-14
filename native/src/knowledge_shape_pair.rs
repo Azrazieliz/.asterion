@@ -23,14 +23,14 @@ fn point(mut fields:std::str::SplitWhitespace<'_>)->Result<Point>{
     Ok(p)
 }
 
-pub(super) struct Mesh<'a>{
+pub(crate) struct Mesh<'a>{
     text:&'a str,
     centre:Point,
-    pub(super) count:usize,
-    pub(super) faces:usize,
+    pub(crate) count:usize,
+    pub(crate) faces:usize,
 }
 impl<'a> Mesh<'a>{
-    pub(super) fn read(row:&'a Value,b:&mut Budget<'_>)->Result<Self>{
+    pub(crate) fn read(row:&'a Value,b:&mut Budget<'_>)->Result<Self>{
         let text=row["text"].as_str().filter(|s|!s.is_empty()).ok_or("E_TYPE: UTF-8 OBJ")?;
         b.charge((text.len()as u64).checked_mul(256).ok_or("E_LIMIT: OBJ inspection work")?,0)?;
         let mut raw=Sha256::new();
@@ -75,7 +75,7 @@ impl<'a> Mesh<'a>{
         Ok(Self{text,centre,count,faces})
     }
     fn lines(&self)->std::str::Lines<'_>{self.text.lines()}
-    pub(super) fn vertices(&self)->impl Iterator<Item=Result<Point>>+'_{
+    pub(crate) fn vertices(&self)->impl Iterator<Item=Result<Point>>+'_{
         let centre=self.centre;
         self.lines().filter_map(move|line|{
             let mut fields=words(line);
@@ -83,7 +83,7 @@ impl<'a> Mesh<'a>{
             Some(point(fields).map(|p|std::array::from_fn(|k|p[k]-centre[k])))
         })
     }
-    fn incidence(&self)->impl Iterator<Item=Result<usize>>+'_{
+    pub(crate) fn incidence(&self)->impl Iterator<Item=Result<usize>>+'_{
         // Zero is an impossible index; retaining it as a separator detects
         // repartitioning identical corner streams into different faces.
         self.lines().filter_map(|line|{

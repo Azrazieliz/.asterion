@@ -10,6 +10,7 @@ type Point=[f64;3];
 #[path="knowledge_shape_pair.rs"]mod shapes;
 #[path="knowledge_shape_taper.rs"]mod taper;
 pub(crate) use shapes::preserve as preserve_comparison;
+pub(crate) use shapes::Mesh as MotionMesh;
 // A centered quadratic with linear tails has derivative bounded by
 // four in standard-deviation units. Bound its coefficient against the
 // linear term so coordinates remain strictly ordered on each axis.
