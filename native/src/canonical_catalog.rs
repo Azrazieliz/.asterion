@@ -36,6 +36,24 @@ struct Definition{
     authority_contract:Value,
 }
 fn token(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
+// A suffix is an opaque part of one historical identity, never an
+// instruction to allocate a child or merge with the numeric stem.
+fn historical_character_stem(id:&str)->Option<u64>{
+    let (stem,suffix)=id.strip_prefix("CH")?.split_once('-')?;
+    if stem.len()!=6||!stem.bytes().all(|b|b.is_ascii_digit())||!token(suffix){return None}
+    stem.parse::<u64>().ok().filter(|n|*n>0)
+}
+pub(crate) const CHARACTER_ID_BYTES:usize=2+6+1+128;
+
+/// Only for rows returned by the signed canonical catalog, whose parser
+/// independently checks the exact historical exception in its definition.
+pub(crate) fn existing_character_spelling(row:&Value)->bool{
+    let Some(id)=row["canonicalId"].as_str()else{return false;};
+    if let Some(ordinal)=historical_character_stem(id){
+        return row["historicalIdentityOrdinal"].as_u64()==Some(ordinal)&&row["identity"]==id;
+    }
+    id.strip_prefix("CH").is_some_and(|tail|tail.len()>=6&&tail.bytes().all(|v|v.is_ascii_digit())&&tail.parse::<u64>().is_ok())
+}
 impl Definition{
     fn validate_shape(&self)->Result<()>{
         if !(2..=16).contains(&self.code.len())||!self.code.bytes().all(|b|b.is_ascii_uppercase())||
@@ -66,9 +84,7 @@ impl Definition{
                 .ok_or("E_SCHEMA: explicit bounded legacy identifier exceptions")?;
             if self.code!="CH"{return Err("E_IDENTITY: legacy opaque identifier exceptions do not change another namespace rule".into());}
             for (id,ordinal) in records {
-                let (stem,suffix)=id.strip_prefix("CH").and_then(|tail|tail.split_once('-')).ok_or("E_ID: exact historical CH suffix")?;
-                if stem.len()!=self.allocation_digits||!stem.bytes().all(|b|b.is_ascii_digit())||!token(suffix)||
-                    ordinal.as_u64().filter(|n|*n>0).is_none()||stem.parse::<u64>().ok()!=ordinal.as_u64(){
+                if ordinal.as_u64().is_none()||historical_character_stem(id)!=ordinal.as_u64(){
                     return Err("E_ID: a historical spelling must bind its exact numeric CH stem without inventing a branch".into());
                 }
             }
@@ -229,8 +245,18 @@ fn validate_record(def:&Definition,record:&Value,namespace:NamespaceId)->Result<
     }
     Ok(())
 }
-fn public_entry(hash:Digest,entry:&Value)->Value{
-    let mut value=entry["payload"].clone();value["object"]=entry["id"].clone();value["entryDigest"]=json!(hash.to_string());value
+fn public_entry(hash:Digest,entry:&Value,definition:&Definition)->Value{
+    let mut value=entry["payload"].clone();
+    value["object"]=entry["id"].clone();
+    value["entryDigest"]=json!(hash.to_string());
+    // Derive the marker solely from this signed definition, never a
+    // user-provided field in the entry. This is query data, not a mutation.
+    let ordinal=value["canonicalId"].as_str().and_then(|id|definition.legacy_ordinal(id));
+    if let Some(fields)=value.as_object_mut(){
+        fields.remove("historicalIdentityOrdinal");
+        if let Some(n)=ordinal{fields.insert("historicalIdentityOrdinal".into(),json!(n));}
+    }
+    value
 }
 impl Catalog{
     fn load(store:&impl ChunkRead,value:&Value)->Result<Self>{
@@ -848,7 +874,7 @@ pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
             let mut existing=BTreeSet::new();
             for alias in aliases(&proposed["payload"])?{existing.extend(catalog.resolve(&store,code,&alias.text,&alias.locale,&alias.scope,cancel)?);}
             if !existing.is_empty()&&action["allowAmbiguousAliases"]!=true{
-                let candidates=existing.into_iter().map(|id|{let(hash,row)=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id})?.ok_or("E_INTEGRITY: canonical alias target")?;Ok(public_entry(hash,&row))}).collect::<Result<Vec<_>>>()?;
+                let candidates=existing.into_iter().map(|id|{let(hash,row)=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id})?.ok_or("E_INTEGRITY: canonical alias target")?;Ok(public_entry(hash,&row,&n.definition))}).collect::<Result<Vec<_>>>()?;
                 return Ok(Maintenance::Unchanged(json!({"state":if candidates.len()==1{"existing"}else{"clarification-required"},"candidates":candidates,"published":false})));
             }
             let parent=action["parentId"].as_str();
@@ -1274,7 +1300,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     if profile["id"]!=root.to_string(){return Err("E_INTEGRITY: canonical profile identity".into());}
     held.set(crate::native_program::value_bytes(&profile,memory,0)?.checked_mul(2).filter(|v|*v<memory/3).ok_or("E_RESOURCE_EXHAUSTED: canonical profile/index retention")?);
     let taxonomy=&profile["payload"]["data"]["taxonomy"];let catalog=Catalog::load(&store,&taxonomy["canonicalIndex"])?;
-    let mode=operative::field(q,"mode")?;let mut entries=Vec::new();let mut next=Value::Null;let mut count=0;let mut state="available";
+    let mode=operative::field(q,"mode")?;let mut entries=Vec::new();let mut next=Value::Null;let mut count:u64;let mut state="available";
     if mode=="namespaces"{
         let wanted=q["name"].as_str().map(normalize).transpose()?;
         for(code,n)in &catalog.namespaces{
@@ -1303,7 +1329,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         let mut push=|hash:Digest,row:Value|->Result<()>{
             validate_record(&n.definition,&row,namespace)?;let id=SemanticId::from_str(operative::field(&row,"id")?)?;
             if objects.get(&store,&id.key())?!=Some(hash){return Err("E_INTEGRITY: canonical index differs from signed semantic record".into());}
-            lease.select(&id.to_string(),"")?;let entry=public_entry(hash,&row);let size=crate::native_program::value_bytes(&entry,memory,0)?;
+            lease.select(&id.to_string(),"")?;let entry=public_entry(hash,&row,&n.definition);let size=crate::native_program::value_bytes(&entry,memory,0)?;
             held.set(held.get().checked_add(size+1024).filter(|v|*v<=memory/2).ok_or("E_RESOURCE_EXHAUSTED: canonical result page")?);entries.push(entry);Ok(())
         };
         match mode{

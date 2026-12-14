@@ -538,6 +538,14 @@ mod tests{
         def.authority_contract["legacyIdentifierOrdinals"]=json!({"CH001234-A":1234});
         def.validate().unwrap();
         assert_eq!(def.counter_entries("CH001234-A").unwrap(),vec![("",1234)]);
+        let hash:Digest="ab".repeat(32).parse().unwrap();
+        let historical=json!({"payload":{"canonicalId":"CH001234-A","identity":"CH001234-A","historicalIdentityOrdinal":999}});
+        let authorized=public_entry(hash,&historical,&def);
+        assert!(existing_character_spelling(&authorized));
+        assert_eq!(authorized["historicalIdentityOrdinal"],1234);
+        let other=public_entry(hash,&historical,&definition("CH","character"));
+        assert!(!existing_character_spelling(&other));
+        assert!(other.get("historicalIdentityOrdinal").is_none());
         assert_eq!(def.parent("CH001234-A").unwrap(),None);
         assert!(def.parse("CH001234-B").is_err());
         assert_eq!(def.next(None,1235).unwrap(),"CH001235");

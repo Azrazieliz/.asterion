@@ -2,7 +2,7 @@
 //! proposals and durable intents; K07 alone owns all permanent identities.
 use super::*;
 
-fn entry_id(row:&Value)->Result<String>{label(row,"canonicalId",128)}
+fn entry_id(row:&Value)->Result<String>{label(row,"canonicalId",crate::canonical_catalog::CHARACTER_ID_BYTES)}
 fn canonical_names(row:&Value)->Result<BTreeSet<String>>{
     let mut names=BTreeSet::from([crate::canonical_series::normalize(&label(row,"canonicalName",2048)?)?]);
     for alias in array(row,"aliases",4096)?{
@@ -40,8 +40,7 @@ pub(super) fn bootstrap_anchor(objective:&Value,matches:&[Value])->Option<Value>
     if scoped.next().is_some()||row["associationStatus"]!="unassociated"||!row["character"].is_null(){
         return None;
     }
-    let id=row["canonicalId"].as_str()?.strip_prefix("CH")?;
-    if id.is_empty()||!id.bytes().all(|c|c.is_ascii_digit())||row["object"].as_str()?.is_empty(){return None;}
+    if !crate::canonical_catalog::existing_character_spelling(row)||row["object"].as_str()?.is_empty(){return None;}
     Digest::from_str(row["entryDigest"].as_str()?).ok()?;
     Some(json!({"canonicalId":row["canonicalId"],"object":row["object"],"entryDigest":row["entryDigest"],"series":series}))
 }
@@ -240,7 +239,7 @@ fn evidence(rows:&Value)->Result<Vec<String>>{
 fn approved_entry(row:&Value,choice:&Value,objective:&Value)->Result<Value>{
     let mode=label(choice,"mode",32)?;
     if mode=="existing"{
-        let id=label(choice,"canonicalId",128)?;
+        let id=entry_id(choice)?;
         let matches=row["canonicalMatches"]["entries"].as_array().ok_or("E_EVIDENCE: actual K07 lookup alternatives")?;
         let matched=matches.iter().find(|r|r["canonicalId"]==id&&portrait_match_in_scope(objective,r))
             .ok_or("E_SCOPE: chosen CH is not an active reviewed alternative in the selected Series scope")?;
@@ -664,7 +663,6 @@ impl NativeSession{
             // The partner alone allocates CH/SE identifiers. Never use a
             // locally minted prospective object as recovery evidence for it.
             let recovered=if authority.is_null(){taxonomy.source.record("objects",&object_id,b)?}else{None};
-            let mut wrote=false;
             let row=if let Some(row)=recovered{
                 // Crash recovery verifies exact staged object and owner
                 // provenance through the actual signed index, never a guess.
@@ -674,7 +672,7 @@ impl NativeSession{
                 }
                 let actual=actual_entry(&taxonomy,&code,&id,b)?;
                 if actual["object"]!=object_id{return Err("E_INTEGRITY: recovered canonical index object".into());}
-                wrote=true;actual
+                actual
             }else{
                 if pending["expectedRevision"]!=current{
                     if !authority.is_null(){
@@ -722,9 +720,11 @@ impl NativeSession{
                 // The exact committed object is rechecked on the next step
                 // if the canonical session requires reopening.
                 if result["sessionState"]=="reopen-required"{return Ok(());}
-                wrote=true;actual_entry(&taxonomy,&code,&id,b)?
+                actual_entry(&taxonomy,&code,&id,b)?
             };
-            if wrote{s["admission"]["canonicalWrite"]=json!(true);}
+            // Both paths above re-read the exact committed K07 object.
+            // A pending or merely proposed allocation returned earlier.
+            s["admission"]["canonicalWrite"]=json!(true);
             if code=="SE"{s["admission"]["series"]=row;}
             else{let key=label(&pending,"candidate",64)?;object(&mut s["admission"],"characters")?.insert(key,row);}
             s["admission"]["pending"]=Value::Null;
@@ -966,6 +966,13 @@ mod tests{
             "lifecycle":"active","associationStatus":"unassociated","character":null,"series_code":"SE0042"});
         let matched=bootstrap_anchor(&objective,&[row.clone()]).unwrap();
         assert_eq!(matched["canonicalId"],"CH000042");
+        let mut historical=row.clone();
+        historical["canonicalId"]=json!("CH000042-A");historical["identity"]=json!("CH000042-A");
+        assert!(bootstrap_anchor(&objective,&[historical.clone()]).is_none());
+        historical["historicalIdentityOrdinal"]=json!(41);
+        assert!(bootstrap_anchor(&objective,&[historical.clone()]).is_none());
+        historical["historicalIdentityOrdinal"]=json!(42);
+        assert_eq!(bootstrap_anchor(&objective,&[historical]).unwrap()["canonicalId"],"CH000042-A");
         let mut other=row.clone();other["series_code"]=json!("SE0043");other["canonicalId"]=json!("CH000043");
         let mut retired=row.clone();retired["lifecycle"]=json!("retired");retired["canonicalId"]=json!("CH000044");
         assert!(!portrait_match_in_scope(&objective,&other));

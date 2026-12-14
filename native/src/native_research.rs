@@ -464,7 +464,7 @@ impl NativeSession{
         let combine=|keys:&BTreeSet<String>|->Result<Value>{
             let mut unique=BTreeMap::new();
             for key in keys{for row in s["seriesLookups"][key]["entries"].as_array().ok_or("E_INTEGRITY: canonical lookup entries")?{
-                unique.insert(label(row,"canonicalId",128)?,row.clone());
+                unique.insert(label(row,"canonicalId",crate::canonical_catalog::CHARACTER_ID_BYTES)?,row.clone());
             }}
             let state=if unique.len()==1{"alternative"}else if unique.is_empty(){"missing"}else{"ambiguous"};
             Ok(json!({"state":state,"entries":unique.into_values().collect::<Vec<_>>(),"revision":c["taxonomy"]["revision"]}))
