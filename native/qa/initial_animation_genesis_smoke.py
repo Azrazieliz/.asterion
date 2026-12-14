@@ -358,6 +358,35 @@ def exercise(handle, request, spans, plan, limits, revision):
         assert logits['shape'] == [1, 24, 264] and min(logits['values']) < max(logits['values'])
     assert len(visited) == 11
 
+    # Directed E04 continues through the same acquired heads. These are
+    # shape, determinism and custody checks, never independent artistic proof.
+    def window(**overrides):
+        args = dict(method='nativeAnimationSequence', expected=revision, budget=limits, mode='generate',
+                    instruction='turn', seed='00'*32, knowledge=[])
+        return handle.request(dict(args, **overrides))
+
+    layout = window(mode='inspect')
+    assert layout['width'] == layout['height'] == layout['frames'] == 4
+    first_window = window()
+    assert first_window == window() and not first_window['sourceConditioned']
+    pixels = bytes.fromhex(first_window['orderedRgba'])
+    assert len(pixels) == 4*4*4*4 and first_window['sha256'] == sha256(pixels).hexdigest()
+    prior = pixels[-128:].hex()
+    cut = window(anchor=pixels[:64].hex())
+    assert cut['sourceConditioned'] and cut['splice'] == 0 and not cut['qualityAccepted']
+    continued = window(previous=prior, anchor=pixels[:64].hex(), recall=0.25)
+    assert continued['splice'] == 2 and continued['boundaryResidual'] >= 0
+    assert len(bytes.fromhex(continued['orderedRgba'])) == 128
+    for invalid in [dict(previous=prior[:-2]), dict(anchor='ff'),
+                    dict(previous=prior, anchor=pixels[:64].hex(), recall=2),
+                    dict(expected='ff'*32), dict(mode='overwrite')]:
+        try:
+            window(**invalid)
+        except Fault:
+            pass
+        else:
+            raise AssertionError('Invalid E04 continuation accepted')
+
     def render(**overrides):
         args = dict(instruction='turn', frameRate=60, seed='e04-neutral', revision=revision)
         return invoke('produce/animation', **dict(args, **overrides))

@@ -1,0 +1,196 @@
+//! E04 learned sequence windows. The ordinary produce/animation operation
+//! and all existing revisions keep their old semantics. Use *only* the
+//! enrolled E04 context, still encoder, temporal fields and decoder; the
+//! host can sequence windows but cannot supply a graph or replace weights.
+use super::*;
+use sha2::{Digest as _, Sha256};
+
+fn positive(v:&Value)->Result<usize>{
+    Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
+}
+fn product(axes:&[usize])->Result<usize>{
+    Ok(axes.iter().try_fold(1usize,|x,&y|x.checked_mul(y)).ok_or("E_LIMIT: Animation window extent")?)
+}
+fn finite(v:&Value)->Result<f64>{
+    v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: non-finite Animation sample".into())
+}
+fn encode(v:&[u8])->String{
+    let digits=b"0123456789abcdef";
+    let mut out=String::with_capacity(v.len()*2);
+    for &byte in v{out.push(digits[(byte>>4)as usize]as char);out.push(digits[(byte&15)as usize]as char);}
+    out
+}
+// Match at least one pair of actual previous and generated frames. Weight
+// velocity as well as color, trim the duplicate overlap, then decay the
+// measured boundary residual. Never extrapolate this across a camera cut.
+fn splice(clip:&mut [u8],prior:&[u8],stride:usize,b:&mut Budget<'_>)->Result<(usize,f64)>{
+    if stride==0||prior.len()!=2*stride||clip.len()%stride!=0||clip.len()/stride<4{
+        return Err("E_SHAPE: two actual preceding frames and a complete learned motion window required".into())
+    }
+    let frames=clip.len()/stride;
+    let mut best=(2usize,f64::INFINITY);
+    for start in 2..=frames/2{
+        b.charge(stride as u64*24,0)?;b.check()?;
+        let mut loss=0.;
+        for c in 0..stride{
+            let last=prior[stride+c]as f64;
+            let here=clip[(start-1)*stride+c]as f64;
+            let velocity=(last-prior[c]as f64)-(here-clip[(start-2)*stride+c]as f64);
+            loss+=(here-last).powi(2)+0.5*velocity.powi(2);
+        }
+        if loss<best.1{best=(start,loss)}
+    }
+    let start=best.0;
+    let stop=(frames-start).min((frames/3).max(2));
+    for n in 0..stop{
+        b.charge(stride as u64*24,0)?;b.check()?;
+        let t=(n+1)as f64/stop as f64;
+        let decay=(1.-t).powi(2)*(1.+2.*t);
+        for c in 0..stride{
+            let delta=prior[stride+c]as f64-clip[(start-1)*stride+c]as f64;
+            let i=(start+n)*stride+c;
+            clip[i]=(clip[i]as f64+decay*delta).round().clamp(0.,255.)as u8;
+        }
+    }
+    Ok((start,libm::sqrt(best.1/stride as f64)/255.))
+}
+
+impl NativeSession{
+    fn animation_head(&self,op:&str,b:&mut Budget<'_>)->Result<Value>{
+        let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed E04 operation")?.object.to_string();
+        let m=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: actual E04 mechanism")?;
+        if m["payload"]["acquisitionState"]!="trained_candidate"{return Err("E_UNAVAILABLE: need an acquired Animation head".into())}
+        let pid=operative::field(&m["payload"],"program")?;
+        let mut program=self.source.record("objects",pid,b)?.ok_or("E_INCOMPLETE: actual E04 graph")?;
+        Ok(program["payload"].take())
+    }
+
+    pub(super) fn animation_sequence(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let m=&self.source.reader.manifest().manifest;
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||m.profile!=Some(Profile::Executable(4)){
+            return Err("E_PERMISSION: current signed self-contained E04 required".into())
+        }
+        let profile=m.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed E04 profile")?.object.to_string();
+        let root=self.source.record("objects",&profile,b)?.ok_or("E_INCOMPLETE: E04 profile")?;
+        let production=root["payload"]["content"]["executable.production"][0].as_str()
+            .ok_or("E_INCOMPLETE: signed Animation workspace")?;
+        let workspace=self.source.record("objects",production,b)?.ok_or("E_INCOMPLETE: signed Animation workspace")?;
+        let form=&workspace["payload"];
+        let extent=&form["extent"];
+        if form["actions"]["produce"]["operation"]!="produce/animation"||extent.as_array().is_none_or(|v|v.len()!=3){
+            return Err("E_INCOMPATIBLE: Animation window contract unavailable on this edition".into())
+        }
+        let (frames,h,w)=(positive(&extent[0])?,positive(&extent[1])?,positive(&extent[2])?);
+        let capacity=positive(&form["contextCapacity"])?;
+        let mut choices=m.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-source"));
+        let label=choices.next().ok_or("E_INCOMPLETE: acquired source-conditioned Animation field")?;
+        if choices.next().is_some(){return Err("E_AMBIGUOUS: multiple Animation head families".into())}
+        let op=|name:&str|format!("owned/{label}/{name}");
+        let shape=|key:&str,b:&mut Budget<'_>|->Result<Value>{
+            let mut graph=self.animation_head(&op(key),b)?;
+            Ok(graph["field"]["inputs"].take())
+        };
+        let inputs=shape("flow-source",b)?;
+        let latent=&inputs["state"]["shape"];
+        let ordinary=shape("flow",b)?;
+        let axes=latent.as_array().filter(|v|v.len()==5&&v[0]==1).ok_or("E_SHAPE: E04 temporal latent")?;
+        let latents=product(&axes.iter().map(positive).collect::<Result<Vec<_>>>()?)?;
+        let slots=positive(&inputs["native"]["shape"][1])?;
+        let width=positive(&inputs["native"]["shape"][2])?;
+        if frames<4||capacity<3||capacity>slots||ordinary["state"]["shape"]!=*latent||inputs["source"]["shape"]!=*latent||
+            [ &ordinary,&inputs ].iter().any(|entry|entry["native"]["shape"]!=json!([1,slots,width])||
+                entry["native_mask"]["shape"]!=json!([1,1,1,slots]))||
+            self.animation_head(&op("source-encode"),b)?["inputs"]["media"]["shape"]!=json!([1,4,h,w])||
+            self.animation_head(&op("decode"),b)?["inputs"]["latent"]["shape"]!=*latent||
+            self.animation_head(&op("context"),b)?["encoder"]["inputs"]["tokens"]["shape"]!=json!([1,capacity]){
+            return Err("E_SHAPE: acquired Animation heads do not match the signed workspace".into())
+        }
+        let stride=product(&[w,h,4])?;
+        let samples=product(&[stride,frames])?;
+        let slots_bytes=product(&[slots,width,192])?;
+        let reserve=product(&[samples,192])?.checked_add(product(&[latents,256])?)
+            .and_then(|n|n.checked_add(slots_bytes)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Animation scratch")? as u64;
+        if reserve>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Animation tensor scratch".into())}
+        let _held=self.reserve_external(reserve)?;
+        let mut result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),
+            "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
+        if q["mode"]=="inspect"{b.output(&result)?;return Ok(result)}
+        if q["mode"]!="generate"{return Err("E_TYPE: E04 sequence window operation".into())}
+        let prompt=operative::field(q,"instruction")?;
+        if prompt.trim().is_empty(){return Err("E_TYPE: an Animation brief is required".into())}
+        let call=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
+            let mut reply=self.invoke_metered(&json!({"operation":op(key),"inputs":inputs}),b,cancel.clone())?;
+            if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){
+                return Err("E_STALE: Animation producer changed".into())
+            }
+            self.check_output_retention(&reply["dependencies"],"export",&cancel)?;
+            Ok(reply["result"].take())
+        };
+        let mut text=call("context",json!({"text":prompt}),b)?;
+        let count=positive(&text["context"]["shape"][1])?;
+        if count>capacity||text["context"]["shape"]!=json!([1,count,width])||text["mask"]["shape"]!=json!([1,1,1,count]){
+            return Err("E_SHAPE: actual Animation prompt".into())
+        }
+        for (port,n,shape) in [("context",width,json!([1,slots,width])),("mask",1,json!([1,1,1,slots]))]{
+            let v=text[port]["values"].as_array_mut().filter(|v|v.len()==count*n).ok_or("E_SHAPE: acquired Animation context")?;
+            v.resize(slots*n,json!(0));text[port]["shape"]=shape;
+        }
+        let mut key=Sha256::new();
+        key.update(b"asterion.e04-sequence/1");key.update(super::canvas::bytes(operative::field(q,"seed")?,32)?);
+        let mut noise=Vec::new();noise.try_reserve_exact(latents)?;
+        for i in 0..latents{b.charge(96,0)?;noise.push(super::canvas::gaussian(&key,i,0,0)as f32);}
+        let mut args=json!({"native":text["context"].take(),"native_mask":text["mask"].take(),
+            "state":{"shape":latent,"values":noise},"time":{"shape":[1],"values":[0]}});
+        drop(noise);
+        let prior=q.get("previous").map(|_|super::canvas::bytes(operative::field(q,"previous")?,stride*2)).transpose()?;
+        let anchor=q.get("anchor").map(|_|super::canvas::bytes(operative::field(q,"anchor")?,stride)).transpose()?;
+        let condition=|rgba:&[u8],b:&mut Budget<'_>|->Result<Value>{
+            b.charge(stride as u64*16,0)?;
+            let values=(0..4).flat_map(|k|rgba.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>();
+            let mut encoded=call("source-encode",json!({"media":{"shape":[1,4,h,w],"values":values}}),b)?;
+            let projected=encoded["outputs"]["latent"].take();
+            if projected["shape"]!=*latent||projected["values"].as_array().is_none_or(|v|v.len()!=latents){
+                return Err("E_SHAPE: actual Animation source latent".into())
+            }
+            Ok(projected)
+        };
+        let field=if let Some(source)=prior.as_deref().map(|p|&p[stride..]).or(anchor.as_deref()){
+            let mut projected=condition(source,b)?;
+            // Reintroduce the stable appearance in feature space rather than
+            // replacing the current pose with a repeated copy of frame zero.
+            if let (Some(_),Some(identity))=(&prior,&anchor){
+                let recall=condition(identity,b)?;
+                let gain=q["recall"].as_f64().filter(|v|(0.0..=1.0).contains(v)).ok_or("E_RANGE: E04 appearance recall")?;
+                b.charge(latents as u64*16,0)?;
+                for i in 0..latents{
+                    let a=finite(&projected["values"][i])?;
+                    let z=finite(&recall["values"][i])?;
+                    projected["values"][i]=json!(((1.-gain)*a+gain*z)as f32);
+                }
+            }
+            args["source"]=projected;"flow-source"
+        }else{"flow"};
+        let mut evolved=call(field,args,b)?;
+        let mut decoded=call("decode",json!({"latent":evolved["outputs"]["state"].take()}),b)?;
+        let clip=crate::knowledge_media::animation(decoded["outputs"]["media"].take(),&q["knowledge"],b)?;
+        if clip["shape"]!=json!([1,4,frames,h,w]){return Err("E_SHAPE: E04 NCTHW decoder extent".into())}
+        let values=clip["values"].as_array().filter(|v|v.len()==samples).ok_or("E_SHAPE: E04 decoded samples")?;
+        let mut rgba=Vec::new();rgba.try_reserve_exact(samples)?;
+        for pixel in 0..samples/4{
+            b.charge(48,0)?;
+            for ch in 0..4{
+                rgba.push(((finite(&values[ch*(samples/4)+pixel])?.clamp(-1.,1.)+1.)*127.5).round()as u8);
+            }
+        }
+        let (start,loss)=if let Some(ref previous)=prior{splice(&mut rgba,previous,stride,b)?}else{(0,0.)};
+        b.charge(samples as u64*12,0)?;b.check()?;
+        let emitted=&rgba[start*stride..];
+        result["sourceConditioned"]=json!(field=="flow-source");
+        result["splice"]=json!(start);
+        result["boundaryResidual"]=if prior.is_some(){json!(loss)}else{Value::Null};
+        result["orderedRgba"]=json!(encode(emitted));
+        result["sha256"]=json!(format!("{:x}",Sha256::digest(emitted)));
+        b.output(&result)?;Ok(result)
+    }
+}
