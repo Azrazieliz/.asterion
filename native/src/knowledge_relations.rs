@@ -6,69 +6,68 @@ use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use sha2::{Digest,Sha256};
+#[path="knowledge_observation_set.rs"]mod observations;
+use observations::Mask;
 fn terms(text:&str)->BTreeSet<String>{
     text.split(|c:char|!c.is_alphanumeric()).filter(|s|(2..=48).contains(&s.len()))
         .map(str::to_lowercase).filter(|s|s.len()<=48).collect()
 }
 pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
     if rows.is_null(){return Ok(Value::Null)}
-    let originals=rows.as_array().filter(|v|v.len()<=24).ok_or("E_TYPE: written originals")?;
+    let originals=rows.as_array().ok_or("E_TYPE: written originals")?;
     if originals.is_empty(){return Ok(Value::Null)}
-    let mut roots=BTreeSet::new();let mut documents=BTreeSet::new();
-    let mut postings=BTreeMap::<String,u32>::new();
-    let mut hashes=Vec::new();
-    for (i,row) in originals.iter().enumerate(){
-        let text=row["text"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("E_TYPE: bounded written original")?;
-        b.charge(text.len()as u64*128,0)?;
-        let root=format!("{:x}",Sha256::digest(text.as_bytes()));
-        let words=terms(text);
-        if root!=row["sha256"]||!roots.insert(root.clone())||!documents.insert(words.clone()){
-            return Err("E_EVIDENCE: repeated, equivalent or altered written observations".into())
-        }
-        hashes.push(root);
-        for term in words{*postings.entry(term).or_default()|=1<<i;}
-        if postings.len()>4096{return Err("E_LIMIT: written observation vocabulary".into())}
-    }
-    let focus=terms(brief);
-    let mut vocabulary=postings.into_iter().filter(|(_,bits)|bits.count_ones()>=2&&(bits.count_ones()as usize)<originals.len()).collect::<Vec<_>>();
-    vocabulary.sort_by_key(|(term,mask)|(!focus.contains(term),std::cmp::Reverse(mask.count_ones()),term.clone()));
-    let omitted=vocabulary.len().saturating_sub(48);
-    vocabulary.truncate(48);
-    let mut candidates=Vec::new();
-    let n=originals.len()as f64;
-    let rate=|premise:u32,outcome:u32|((premise&outcome).count_ones()as f64+1.)/(premise.count_ones()as f64+2.);
+    let (hashes,vocabulary,omitted)=observations::index(originals,brief,b)?;
+    let n=originals.len()as u64;
+    let rate=|premise:u64,outcome:u64|(outcome as f64+1.)/(premise as f64+2.);
+    let sizes=vocabulary.iter().map(|(_,mask)|mask.count()).collect::<Vec<_>>();
+    // Retain only the best single and joint cue for each target while
+    // searching. Ties preserve original traversal order; no cubic heap.
+    type Candidate=(f64,u64,usize,usize,usize);
+    let mut best=BTreeMap::<(usize,bool),Candidate>::new();let mut count=0u64;
     for (i,(_,a)) in vocabulary.iter().enumerate(){
-        b.charge(vocabulary.len().pow(2)as u64*100,0)?;
         for (j,(_,z)) in vocabulary.iter().enumerate().skip(i){
-            let joint=*a & *z;
-            if joint.count_ones()<2{continue}
+            b.charge((vocabulary.len()as u64).checked_mul(100*observations::blocks(originals.len()))
+                .ok_or("E_LIMIT: association search work")?,0)?;
+            let joint=a.intersection(z);let matches=joint.count();
+            if matches<2{continue}
             for (k,(_,target)) in vocabulary.iter().enumerate(){
+                if k%128==0{b.check()?;}
                 if k==i||k==j{continue}
-                let support=joint & *target;
-                if support.count_ones()<2{continue}
-                let baseline=if i==j{(target.count_ones()as f64+1.)/(n+2.)}else{rate(*a,*target).max(rate(*z,*target))};
-                let lift=rate(joint,*target)-baseline;
-                if lift>0.{candidates.push((lift,i,j,k,support,joint & !*target));}
+                let support=joint.common(target);
+                if support<2{continue}
+                let baseline=if i==j{rate(n,sizes[k])}else{rate(sizes[i],a.common(target)).max(rate(sizes[j],z.common(target)))};
+                let lift=rate(matches,support)-baseline;
+                if lift>0.{
+                    count+=1;
+                    let candidate=(lift,support,i,j,k);
+                    let current=best.entry((k,i!=j)).or_insert(candidate);
+                    if lift>current.0||lift==current.0&&support>current.1{*current=candidate;}
+                }
             }
         }
     }
-    candidates.sort_by(|a,z|z.0.total_cmp(&a.0).then_with(||z.4.count_ones().cmp(&a.4.count_ones())));
-    let count=candidates.len();
+    let mut candidates=best.into_values().collect::<Vec<_>>();
+    candidates.sort_by(|a,z|z.0.total_cmp(&a.0).then_with(||z.1.cmp(&a.1))
+        .then_with(||(a.2,a.3,a.4).cmp(&(z.2,z.3,z.4))));
     let mut rules=Vec::new();
-    let mut seen=BTreeSet::new();
-    for (lift,i,j,k,support,exceptions) in candidates{
-        if !seen.insert((k,i!=j)){continue}
+    // The existing three-role decoder reserves one u128 progress lane.
+    // A rule can reach many observations without another beam-state bit.
+    for (lift,_,i,j,k) in candidates.into_iter().take(32){
+        let joint=vocabulary[i].1.intersection(&vocabulary[j].1);
+        let support=joint.intersection(&vocabulary[k].1);
+        let exceptions=joint.without(&vocabulary[k].1);
         let mut cues=vec![&vocabulary[i].0];
         if i!=j{cues.push(&vocabulary[j].0);}
         rules.push(json!({"when":cues,"associate":vocabulary[k].0,"conditionalGain":lift,
-            "supportMask":support,"exceptionMask":exceptions,"recurrent":support.count_ones(),"exceptions":exceptions.count_ones()}));
-        if rules.len()==32{break}
+            "supportMask":support.wire(),"exceptionMask":exceptions.wire(),"recurrent":support.count(),"exceptions":exceptions.count()}));
     }
+    let examined=vocabulary.len();
+    drop(vocabulary);
     let geometry=spatial(originals,b)?;
     let semantic=crate::native_program::semantic_memory::from_written_originals(originals,b)?;
-    Ok(json!({"geometry":geometry,"schema":"asterion.observed-associations/1","originals":hashes,"rules":rules,
+    Ok(json!({"geometry":geometry,"schema":observations::schema(originals.len()),"originals":hashes,"rules":rules,
         "semanticMemory":semantic["memory"],"semanticReasoning":semantic,
-        "searched":count,"omittedTerms":omitted,"canonical":false,"causality":"unknown"}))
+        "searched":count,"searchedTerms":examined,"omittedTerms":omitted,"canonical":false,"causality":"unknown"}))
 }
 
 pub(crate) struct Guidance{
@@ -83,15 +82,31 @@ struct Link{
     target:String,
     role:String,
     ambiguous:bool,
-    sources:BTreeSet<String>,
-    support:u32,
-    exceptions:u32,
+    sources:Mask,
+    support:u64,
+    exceptions:u64,
 }
 impl Guidance{
-    pub(crate) fn bind(input:&Value,brief:&str)->Result<Self>{
+    pub(crate) fn bind(input:&Value,brief:&str,budget:&mut crate::owned_inference::Budget,
+                       cancel:&std::sync::atomic::AtomicBool)->Result<Self>{
         let mut pins=Vec::new();
         if input.is_null(){return Ok(Self{targets:vec![],requirements:vec![],pins,paths:vec![],withheld:vec![]})}
         let rows=input.as_array().filter(|r|r.len()<=6).ok_or("E_TYPE: writing Knowledge roster")?;
+        if rows.is_empty(){return Ok(Self{targets:vec![],requirements:vec![],pins,paths:vec![],withheld:vec![]})}
+        let links_count=rows.iter().try_fold(0u64,|n,row|n.checked_add(row["relations"]["rules"].as_array().map_or(0,Vec::len)as u64)
+            .filter(|&n|n<=96).ok_or("E_LIMIT: lexical mechanism inventory"))?;
+        let roots=rows.iter().try_fold(0usize,|n,row|n.checked_add(row["relations"]["originals"].as_array().map_or(0,Vec::len))
+            .ok_or("E_LIMIT: writing source population"))?;
+        // Independent IDs are interned once across roles. Each link, path
+        // or temporary union carries only words over that shared roster.
+        let per_mask=observations::blocks(roots).checked_mul(4).ok_or("E_LIMIT: writing evidence words")?;
+        let memory=per_mask.checked_mul(2*links_count+16).and_then(|v|v.checked_add((roots as u64).checked_mul(512)?))
+            .and_then(|v|v.checked_add((brief.len()as u64).checked_mul(96)?))
+            .and_then(|v|v.checked_add(65536+links_count*10240)).ok_or("E_LIMIT: writing association workspace")?;
+        budget.reserve(memory)?;
+        budget.charge((roots as u64).checked_mul(2048).and_then(|n|n.checked_add(rows.len() as u64*links_count*links_count*128))
+            .ok_or("E_LIMIT: writing association traversal")?,cancel)?;
+        let mut registry=BTreeMap::new();
         let words=terms(brief);
         let mut roles=BTreeSet::new();
         let mut links=Vec::new();
@@ -99,7 +114,7 @@ impl Guidance{
             let graph=&row["relations"];
             let role=row["profile"].as_str().ok_or("E_TYPE: writing Knowledge role")?;
             if !matches!(role,"K02"|"K03"|"K01"|"K04"|"K05"|"K06")||!roles.insert(role)||
-                graph["schema"]!="asterion.observed-associations/1"||graph["canonical"]!=false{
+                graph["schema"]!=observations::schema(graph["originals"].as_array().map_or(0,Vec::len))||graph["canonical"]!=false{
                 return Err("E_CONFLICT: incompatible narrative mechanism".into())
             }
             if graph["semanticOnly"]==true{
@@ -112,11 +127,14 @@ impl Guidance{
             }
             // Only the three existing lexical roles may consume bitset slots.
             if !matches!(role,"K01"|"K02"|"K03"){return Err("E_TYPE: unsupported lexical role".into())}
-            let originals=graph["originals"].as_array().filter(|v|(3..=24).contains(&v.len())).ok_or("E_EVIDENCE: writing sources")?;
-            let mut ids=BTreeSet::new();
-            for id in originals{
+            let originals=graph["originals"].as_array().filter(|v|v.len()>=3).ok_or("E_EVIDENCE: writing sources")?;
+            let mut ids=BTreeSet::new();let mut slots=Vec::with_capacity(originals.len());
+            for (i,id) in originals.iter().enumerate(){
+                if i%256==0{budget.charge(1,cancel)?;}
                 let id=id.as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_EVIDENCE: document digest")?;
-                if !ids.insert(id){return Err("E_EVIDENCE: duplicate document".into())}
+                let next=registry.len();let slot=*registry.entry(id.to_ascii_lowercase()).or_insert(next);
+                if !ids.insert(slot){return Err("E_EVIDENCE: duplicate document".into())}
+                slots.push(slot);
             }
             let semantic=graph["semanticMemory"]["schema"]=="asterion.semantic-memory/1"&&
                 graph["semanticMemory"]["signatures"].as_object().is_some_and(|s|!s.is_empty());
@@ -126,14 +144,17 @@ impl Guidance{
                 let term=rule["associate"].as_str().filter(|t|!t.is_empty()&&t.len()<=48).ok_or("E_TYPE: observed term")?;
                 let cues=cues.iter().map(|s|s.as_str().filter(|w|!w.is_empty()&&w.len()<=48&&*w!=term)
                     .map(str::to_owned).ok_or("E_TYPE: writing cue")).collect::<std::result::Result<Vec<_>,_>>()?;
-                let mask=|k:&str|rule[k].as_u64().filter(|&v|v<(1u64<<originals.len())).ok_or("E_EVIDENCE: observation mask");
-                let positive=mask("supportMask")?;let negative=mask("exceptionMask")?;
-                let support=positive.count_ones();let exceptions=negative.count_ones();
-                if positive&negative!=0||support<2||rule["recurrent"]!=support||rule["exceptions"]!=exceptions{
+                budget.charge(1,cancel)?;
+                let positive=Mask::read(&rule["supportMask"],originals.len())?;
+                let negative=Mask::read(&rule["exceptionMask"],originals.len())?;
+                let support=positive.count();let exceptions=negative.count();
+                if positive.overlap(&negative)||support<2||rule["recurrent"]!=support||rule["exceptions"]!=exceptions{
                     return Err("E_EVIDENCE: contradictory association counts".into())
                 }
-                let sources=originals.iter().enumerate().filter(|(i,_)|(positive|negative)&(1u64<<*i)!=0)
-                    .map(|(_,v)|v.as_str().unwrap_or_default().to_owned()).collect();
+                let mut sources=Mask::new(roots);
+                for (i,&slot) in slots.iter().enumerate(){
+                    if positive.has(i)||negative.has(i){sources.set(slot);}
+                }
                 links.push(Link{cues,target:term.to_owned(),role:role.to_owned(),ambiguous:support<=exceptions,sources,support,exceptions});
             }
             pins.push(json!({"namespace":row["namespace"],"revision":row["revision"],"sha256":row["sha256"],"profile":role}));
@@ -144,23 +165,24 @@ impl Guidance{
         links.sort_by_key(|l|(l.exceptions,std::cmp::Reverse(l.support),l.role.clone(),l.target.clone(),l.cues.clone()));
         let mut paths=Vec::new();
         let mut withheld=BTreeSet::new();
-        let mut reached=BTreeMap::<String,(BTreeSet<String>,BTreeSet<String>)>::new();
+        let mut reached=BTreeMap::<String,(BTreeSet<String>,Mask)>::new();
         for step in 1..=roles.len(){
             let mut next=BTreeMap::new();
             for link in &links{
                 if words.contains(&link.target)||reached.contains_key(&link.target)||next.contains_key(&link.target){continue}
-                let mut used=BTreeSet::new();let mut sources=BTreeSet::new();
+                budget.charge(1,cancel)?;
+                let mut used=BTreeSet::new();let mut sources=Mask::new(roots);
                 let mut valid=true;
                 for cue in &link.cues{
                     if words.contains(cue){continue}
                     let Some((r,s))=reached.get(cue)else{valid=false;break};
-                    used.extend(r.iter().cloned());sources.extend(s.iter().cloned());
+                    used.extend(r.iter().cloned());sources.union(s);
                 }
-                if !valid||used.contains(&link.role)||!sources.is_disjoint(&link.sources){continue}
+                if !valid||used.contains(&link.role)||sources.overlap(&link.sources){continue}
                 if link.ambiguous||links.iter().any(|other|other.target==link.target&&other.cues==link.cues&&other.ambiguous){
                     withheld.insert(link.target.clone());continue
                 }
-                used.insert(link.role.clone());sources.extend(link.sources.iter().cloned());
+                used.insert(link.role.clone());sources.union(&link.sources);
                 paths.push(json!({"depth":step,"profile":link.role,"when":link.cues,"associate":link.target,
                     "support":link.support,"exceptions":link.exceptions}));
                 next.insert(link.target.clone(),(used,sources));
@@ -234,13 +256,14 @@ impl Guidance{
 // Missing endpoints are unknown, not negative observations.
 fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
     type Edge=(String,String,String);
-    let mut present=BTreeMap::<String,u32>::new();
-    let mut observations=BTreeMap::<Edge,u32>::new();
+    let mut present=BTreeMap::<String,Mask>::new();
+    let mut observations=BTreeMap::<Edge,Mask>::new();
+    let extent=observations::blocks(originals.len());
     for (i,row) in originals.iter().enumerate(){
         let text=row["text"].as_str().ok_or("E_TYPE: written observation")?;
         for line in text.lines().map(str::trim).filter_map(|s|s.strip_prefix("@scene ")){
             b.charge(16384,0)?;
-            let fields=line.split_whitespace().collect::<Vec<_>>();
+            let fields=line.split_whitespace().take(4).collect::<Vec<_>>();
             if fields.len()!=3||!matches!(fields[1],"above"|"left"|"touch"|"inside"|"larger"|"focus")||
                 fields[0]==fields[2]||[fields[0],fields[2]].iter().any(|w|w.len()>32||
                     !w.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'))){
@@ -248,20 +271,69 @@ fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
             }
             let (mut a,mut z)=(fields[0],fields[2]);
             if fields[1]=="touch"&&a>z{std::mem::swap(&mut a,&mut z);}
-            *present.entry(a.to_owned()).or_default()|=1<<i;
-            *present.entry(z.to_owned()).or_default()|=1<<i;
-            *observations.entry((a.into(),fields[1].into(),z.into())).or_default()|=1<<i;
-            if observations.len()>128{return Err("E_LIMIT: spatial observation graph".into())}
+            let cost=(observations.len()as u64+1).checked_mul(4096+extent*256)
+                .ok_or("E_LIMIT: spatial observation graph")?;
+            if cost>b.limits.memory_bytes/32{return Err("E_RESOURCE_EXHAUSTED: spatial support masks and records".into())}
+            present.entry(a.into()).or_insert_with(||Mask::new(originals.len())).set(i);
+            present.entry(z.into()).or_insert_with(||Mask::new(originals.len())).set(i);
+            observations.entry((a.into(),fields[1].into(),z.into())).or_insert_with(||Mask::new(originals.len())).set(i);
         }
     }
-    let mut constraints=Vec::new();let mut unresolved=Vec::new();
-    for ((a,op,z),&mask) in &observations{
-        let joint=present[a]&present[z];
-        let reverse=if op=="touch"{0}else{*observations.get(&(z.clone(),op.clone(),a.clone())).unwrap_or(&0)};
-        let rule=json!({"terms":[a,op,z],"support":mask,"opposing":reverse,"unconfirmed":joint & !mask});
-        if mask.count_ones()>=3&&reverse==0&&mask.count_ones()*4>=joint.count_ones()*3{
+    let mut constraints=Vec::new();let mut unresolved=Vec::new();let absent=Mask::new(originals.len());
+    for ((a,op,z),mask) in &observations{
+        b.charge(extent*256,0)?;
+        let joint=present[a].intersection(&present[z]);
+        let reverse=if op=="touch"{&absent}else{observations.get(&(z.clone(),op.clone(),a.clone())).unwrap_or(&absent)};
+        let rule=json!({"terms":[a,op,z],"support":mask.wire(),"opposing":reverse.wire(),"unconfirmed":joint.without(mask).wire()});
+        if mask.count()>=3&&reverse.count()==0&&mask.count()*4>=joint.count()*3{
             constraints.push(rule);
         }else{unresolved.push(rule);}
     }
     Ok(json!({"active":constraints,"unresolved":unresolved,"canonical":false}))
+}
+
+#[cfg(test)]
+mod population_tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn later_contradictory_scene_evidence_and_lexical_links_are_retained()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let documents=(0..73).map(|i|{
+            let cue=if i%2==0{"dawn river"}else{"night tower"};
+            let scene=if i==72{"@scene arch above moon"}else{"@scene moon above arch"};
+            let text=format!("{cue} note{i}\n{scene}");
+            json!({"text":text,"sha256":format!("{:x}",Sha256::digest(text.as_bytes()))})
+        }).collect::<Vec<_>>();
+        let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);
+        let graph=discover(&Value::Array(documents),"dawn",&mut b)?;
+        assert_eq!(graph["schema"],observations::EXTENDED);
+        assert_eq!(graph["geometry"]["active"],json!([]));
+        assert_eq!(graph["geometry"]["unresolved"].as_array().unwrap().len(),2);
+        let mut input=json!([{"profile":"K02","relations":graph}]);
+        let mut budget=crate::owned_inference::Budget::new(64<<20,100_000_000);
+        let guide=Guidance::bind(&input,"dawn",&mut budget,&cancel)?;
+        assert!(guide.targets.contains(&"river".to_string()));
+        assert!(!guide.targets.contains(&"above".to_string()));
+        input[0]["relations"]["rules"][0]["supportMask"][3]=json!(2);
+        assert!(Guidance::bind(&input,"dawn",&mut budget,&cancel).is_err());
+        Ok(())
+    }
+    #[test]
+    fn two_files_cannot_bridge_through_shared_evidence_in_a_late_word()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let role=|profile:&str,cue:&str,associate:&str,first:usize|{
+            let roots=(0..25).map(|i|format!("{:064x}",first+i)).collect::<Vec<_>>();
+            json!({"profile":profile,"relations":{"schema":observations::EXTENDED,"canonical":false,
+                "originals":roots,"rules":[{"when":[cue],"associate":associate,"recurrent":2,"exceptions":0,
+                "supportMask":[1,1],"exceptionMask":[0,0]}]}})
+        };
+        let mut budget=crate::owned_inference::Budget::new(64<<20,100_000_000);
+        let mut rows=json!([role("K02","dawn","river",1),role("K03","river","mist",25)]);
+        let pinned=Guidance::bind(&rows,"dawn",&mut budget,&cancel)?;
+        assert_eq!(pinned.targets,vec!["river".to_string()]);
+        rows[1]=role("K03","river","mist",26);
+        assert!(Guidance::bind(&rows,"dawn",&mut budget,&cancel)?.targets.contains(&"mist".to_string()));
+        Ok(())
+    }
 }
