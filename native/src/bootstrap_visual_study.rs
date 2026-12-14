@@ -581,7 +581,10 @@ impl NativeSession{
         }
         if let Some(raw)=q.get("meshes"){
             if profile!="K02"{return Err("E_TYPE: paired rest shapes require Methodology".into())}
-            let (law,assessment)=crate::knowledge_proportions::discover(raw,b)?;
+            if !q["meshSelectorOrdinal"].is_null()&&q["predecessor"].is_null(){
+                return Err("E_EVIDENCE: only a retained study can pin a prior comparison pair".into())
+            }
+            let (law,assessment)=crate::knowledge_proportions::discover(raw,&q["meshSelectorOrdinal"],b)?;
             report["proportions"]=assessment;
             rule["fields"]["proportions"]=json!({"op":"const","value":law});
         }

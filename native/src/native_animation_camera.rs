@@ -137,6 +137,12 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
         result["projection"]=json!("perspective-rigid-surface/1");
         result["surfaceEvidence"]=json!({"sha256":q["surface"]["sha256"],
             "sampled":coverage[0],"unblocked":coverage[1]});
+        if q["surface"].get("anchorWorld").is_some(){
+            // depth() already checked the final page was complete and its
+            // anchor is witnessed by the real projected position stream.
+            result["surfaceEvidence"]["anchorObserved"]=q["surface"]["anchorObserved"].clone();
+            result["surfaceEvidence"]["anchorWorld"]=q["surface"]["anchorWorld"].clone();
+        }
     }
     result["unobservedPixels"]=json!(holes);
     result["orderedRgba"]=json!(encode(&pixels));

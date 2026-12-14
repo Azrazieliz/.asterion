@@ -7,55 +7,17 @@ use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
 
 type Point=[f64;3];
-struct Mesh{vertices:Vec<Point>,faces:Vec<Vec<usize>>}
-fn mesh(row:&Value,b:&mut Budget<'_>)->Result<Mesh>{
-    let text=row["text"].as_str().filter(|s|!s.is_empty()&&s.len()<=32768).ok_or("E_LIMIT: bounded UTF-8 OBJ")?;
-    b.charge(text.len() as u64*256,0)?;
-    if row["sha256"]!=format!("{:x}",Sha256::digest(text.as_bytes())){return Err("E_EVIDENCE: altered OBJ".into())}
-    let mut vertices=Vec::new();let mut faces=Vec::new();
-    for line in text.lines(){
-        let mut words=line.split('#').next().unwrap_or_default().split_whitespace();
-        match words.next(){
-            Some("v")=>{
-                let mut p=[0.;3];
-                for x in &mut p{
-                    *x=words.next().ok_or("E_SHAPE: XYZ position")?.parse::<f64>()?;
-                    if !x.is_finite()||x.abs()>1e8{return Err("E_RANGE: OBJ coordinate".into())}
-                }
-                if words.next().is_some()||vertices.len()>=1024{return Err("E_LIMIT: up to 1024 XYZ positions".into())}
-                vertices.push(p);
-            }
-            Some("f")=>{
-                let mut face=Vec::new();
-                for token in words{
-                    let i=token.split('/').next().unwrap_or_default().parse::<usize>()?;
-                    if i==0||i>vertices.len()||face.contains(&i)||face.len()>=16{
-                        return Err("E_TOPOLOGY: positive, distinct OBJ vertex indices required".into())
-                    }
-                    face.push(i);
-                }
-                if face.len()<3{return Err("E_TOPOLOGY: incomplete face".into())}
-                faces.push(face);
-            }
-            Some("vt"|"vn"|"o"|"g"|"s"|"usemtl"|"mtllib")|None=>{},
-            _=>return Err("E_TYPE: unsupported OBJ record".into())
-        }
-    }
-    let used=faces.iter().flatten().copied().collect::<BTreeSet<_>>();
-    if vertices.len()<4||used.len()!=vertices.len(){return Err("E_INCOMPLETE: require a connected face at every position".into())}
-    for c in 0..3{
-        let mean=vertices.iter().map(|p|p[c]).sum::<f64>()/vertices.len() as f64;
-        for v in &mut vertices{v[c]-=mean;}
-    }
-    Ok(Mesh{vertices,faces})
-}
+#[path="knowledge_shape_pair.rs"]mod shapes;
+#[path="knowledge_shape_taper.rs"]mod taper;
+pub(crate) use shapes::preserve as preserve_comparison;
 // A centered quadratic with linear tails has derivative bounded by
 // four in standard-deviation units. Bound its coefficient against the
 // linear term so coordinates remain strictly ordered on each axis.
 fn basis(u:f64)->f64{
     if u.abs()<2.{u*u}else{4.*u.abs()-4.}
 }
-struct Pair{xx:Point,xy:Point,yy:Point,xq:Point,qq:Point,qy:Point}
+#[derive(Default)]
+struct Pair{xx:Point,xy:Point,yy:Point,xq:Point,qq:Point,qy:Point,link:[[taper::Product;3];3]}
 impl Pair{
     fn curved(&self,k:usize,g:f64,q:f64)->f64{
         ((self.xx[k]*g*g+self.qq[k]*q*q+2.*self.xq[k]*g*q-2.*self.xy[k]*g-
@@ -72,40 +34,76 @@ impl Pair{
         std::array::from_fn(|c|((self.xx[c]*gain[c]*gain[c]-2.*self.xy[c]*gain[c]+self.yy[c])/self.yy[c]).max(0.))
     }
 }
-pub(crate) fn discover(raw:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
-    let rows=raw.as_array().filter(|v|(6..=12).contains(&v.len())&&v.len()%2==0)
-        .ok_or("E_INCOMPLETE: need 3–6 ordered corresponding OBJ pairs")?;
+pub(crate) fn discover(raw:&Value,selector:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    let rows=raw.as_array().ok_or("E_TYPE: ordered corresponding OBJ pairs")?;
+    let selected=shapes::selector(rows,selector)?;
+    // Median estimation, two centered hashes per pair, and the exact row
+    // inventory coexist. No resident position or face vector per pair.
+    let n=rows.len()as u64;
+    let bytes=n.checked_mul(2048).filter(|v|*v<=b.limits.memory_bytes/32)
+        .ok_or("E_RESOURCE_EXHAUSTED: geometry evidence frontier")?;
+    b.charge(bytes.checked_mul(u64::from(usize::BITS-rows.len().leading_zeros()))
+        .ok_or("E_LIMIT: geometry rank work")?,0)?;
     let mut seen=BTreeSet::new();let mut pairs=Vec::new();
-    for pair in rows.chunks_exact(2){
+    let mut comparison=None;
+    let mut fit_positions=0u64;let mut selection_positions=0;
+    for (ordinal,pair) in rows.chunks_exact(2).enumerate(){
         b.check()?;
-        let a=mesh(&pair[0],b)?;let z=mesh(&pair[1],b)?;
-        if a.faces!=z.faces||a.vertices.len()!=z.vertices.len(){return Err("E_TOPOLOGY: inconsistent paired vertex incidence".into())}
-        let mut p=Pair{xx:[0.;3],xy:[0.;3],yy:[0.;3],xq:[0.;3],qq:[0.;3],qy:[0.;3]};
-        for (x,y) in a.vertices.iter().zip(&z.vertices){
-            for k in 0..3{p.xx[k]+=x[k]*x[k];p.xy[k]+=x[k]*y[k];p.yy[k]+=y[k]*y[k];}
+        let a=shapes::Mesh::read(&pair[0],b)?;
+        let z=shapes::Mesh::read(&pair[1],b)?;
+        a.correspond(&z,b)?;
+        let mut p=Pair::default();
+        let mut first=Sha256::new();let mut second=Sha256::new();
+        for (i,(x,y)) in a.vertices().zip(z.vertices()).enumerate(){
+            if i%256==0{b.check()?;}
+            let x=x?;let y=y?;
+            for k in 0..3{
+                first.update(if x[k]==0.{0f64.to_le_bytes()}else{x[k].to_le_bytes()});
+                second.update(if y[k]==0.{0f64.to_le_bytes()}else{y[k].to_le_bytes()});
+                p.xx[k]+=x[k]*x[k];p.xy[k]+=x[k]*y[k];p.yy[k]+=y[k]*y[k];
+            }
         }
         if p.xx.iter().chain(&p.yy).any(|&v|v<=1e-12)||p.xy.iter().any(|&v|v<=0.){
             return Err("E_FRAME: aligned non-flat meshes with positive axis correspondence required".into())
         }
-        // Reject equivalent observations even when names or comments differ.
-        for vertices in [&a.vertices,&z.vertices]{
-            let mut h=Sha256::new();
-            for v in vertices.iter().flatten(){h.update(v.to_le_bytes());}
-            if !seen.insert(h.finalize()){return Err("E_EVIDENCE: repeated centered geometry".into())}
+        if !seen.insert(first.finalize())||!seen.insert(second.finalize()){
+            return Err("E_EVIDENCE: repeated centered geometry".into())
         }
-        let n=a.vertices.len()as f64;
-        b.charge(a.vertices.len()as u64*256,0)?;
-        for k in 0..3{
-            let sigma=libm::sqrt(p.xx[k]/n);
-            let mean=a.vertices.iter().map(|x|basis(x[k]/sigma)).sum::<f64>()/n;
-            for (x,y) in a.vertices.iter().zip(&z.vertices){
-                let q=sigma*(basis(x[k]/sigma)-mean);
-                p.xq[k]+=x[k]*q;p.qq[k]+=q*q;p.qy[k]+=q*y[k];
+        let n=a.count as f64;
+        b.charge((a.count as u64).checked_mul(256).ok_or("E_LIMIT: geometry statistics work")?,0)?;
+        let sigma:Point=std::array::from_fn(|k|libm::sqrt(p.xx[k]/n));
+        let mut mean=[0.;3];let mut cross=[[0.;3];3];
+        for (i,x) in a.vertices().enumerate(){
+            if i%256==0{b.check()?;}
+            let x=x?;
+            for k in 0..3{
+                mean[k]+=basis(x[k]/sigma[k]);
+                for axis in 0..3{if k!=axis{cross[k][axis]+=taper::basis(x[k],x[axis],sigma[axis]);}}
             }
         }
-        pairs.push(p);
+        for v in &mut mean{*v/=n;}
+        for v in cross.iter_mut().flatten(){*v/=n;}
+        for (i,(x,y)) in a.vertices().zip(z.vertices()).enumerate(){
+            if i%256==0{b.check()?;}
+            let x=x?;let y=y?;
+            for k in 0..3{
+                let q=sigma[k]*(basis(x[k]/sigma[k])-mean[k]);
+                p.xq[k]+=x[k]*q;p.qq[k]+=q*q;p.qy[k]+=q*y[k];
+                for axis in 0..3{
+                    if axis==k{continue}
+                    let t=taper::basis(x[k],x[axis],sigma[axis])-cross[k][axis];
+                    p.link[k][axis].update(t,x[k],q,y[k]);
+                }
+            }
+        }
+        if ordinal==selected{
+            comparison=Some(p);selection_positions=a.count;
+        }else{
+            fit_positions=fit_positions.checked_add(a.count as u64).ok_or("E_LIMIT: fit positions")?;
+            pairs.push(p);
+        }
     }
-    let selection=pairs.pop().ok_or("E_INCOMPLETE: comparison mesh")?;
+    let selection=comparison.ok_or("E_INCOMPLETE: comparison mesh")?;
     let mut axis=[1.;3];
     for k in 0..3{
         let mut estimates=pairs.iter().map(|p|p.xy[k]/p.xx[k]).collect::<Vec<_>>();
@@ -145,14 +143,27 @@ pub(crate) fn discover(raw:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
         }
     }
     let curved=bend.iter().any(|v|*v!=0.);
-    if best==0&&!curved{return Err("E_INCONCLUSIVE: no consistent 3D correction improved the comparison geometry".into())}
+    let uncoupled=final_error;
+    let control=taper::select(&pairs,&selection,gain,bend,&mut final_error,b)?;
+    if best==0&&!curved&&!control.active(){return Err("E_INCONCLUSIVE: no consistent 3D correction improved the comparison geometry".into())}
     let mut law=json!({"schema":"asterion.centered-proportions/1","scale":gain,"frame":"aligned-xyz"});
     if curved{
         law["schema"]=json!("asterion.centered-proportions/2");law["bend"]=json!(bend);
     }
-    Ok((law,json!({"scale":gain,"bend":bend,"linearSelection":best,
-        "relativeSquaredErrors":[errors[0],errors[1],errors[2],final_error],"selected":if curved{3}else{best},
-        "pairCount":rows.len()/2,"unresolved":["anatomical correspondence","articulation limits","material response"]})))
+    if control.active(){
+        law["schema"]=json!("asterion.centered-proportions/3");
+        law["bend"]=json!(bend);law["driver"]=json!(control.driver);law["taper"]=json!(control.slope);
+    }
+    let mut report=json!({"scale":gain,"bend":bend,"linearSelection":best,
+        "relativeSquaredErrors":[errors[0],errors[1],errors[2],uncoupled],"selected":if curved{3}else{best},
+        "pairCount":rows.len()/2,"fitPairs":pairs.len(),"fitPositions":fit_positions,
+        "selectorOrdinal":selected+1,"selectorSources":shapes::sources(rows,selected),
+        "selectorPositions":selection_positions,"independentQualification":false,"unresolved":["anatomical correspondence","articulation limits","material response"]});
+    if control.active(){
+        report["relativeSquaredErrors"].as_array_mut().ok_or("E_INTEGRITY: proportion comparison")?.push(json!(final_error));
+        report["selected"]=json!(4);report["driver"]=json!(control.driver);report["taper"]=json!(control.slope);
+    }
+    Ok((law,report))
 }
 
 // Apply one common transform to both rest vertices and joint centers.
@@ -166,12 +177,14 @@ pub(crate) fn apply(mut proposal:Value,models:&Value,op:&Value,b:&mut Budget<'_>
         let Some(law)=row.get("proportions")else{continue};
         let bend:Point=match law["schema"].as_str(){
             Some("asterion.centered-proportions/1") if law.get("bend").is_none()=>[0.;3],
-            Some("asterion.centered-proportions/2")=>serde_json::from_value(law["bend"].clone())?,
+            Some("asterion.centered-proportions/2"|"asterion.centered-proportions/3")=>serde_json::from_value(law["bend"].clone())?,
             _=>return Err("E_TYPE: unknown surface deformation".into())
         };
         if applied||row["model"]["kind"]!="Affine"||law["frame"]!="aligned-xyz"{
             return Err("E_FRAME: incompatible surface procedure".into())
         }
+        let control=taper::Control::read(law)?;
+        let driver=control.driver;
         applied=true;
         let strength=row["strength"].as_f64().filter(|v|(0.0..=1.).contains(v)).ok_or("E_RANGE: proportion strength")?;
         let scales=law["scale"].as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: XYZ factors")?;
@@ -183,7 +196,7 @@ pub(crate) fn apply(mut proposal:Value,models:&Value,op:&Value,b:&mut Budget<'_>
         }
         // The acquired tensor is token-padded. Padding never contributes to
         // the pivot or deformation and retains its exact original values.
-        let mut sigma=[0f64;3];let mut offset=[0f64;3];
+        let mut sigma=[0f64;3];let mut offset=[0f64;3];let mut interaction=[0.;3];
         for (name,width,slot) in [("coordinates",3,"vertices"),("joint",16,"joints")]{
             let count=op[slot].as_u64().filter(|n|(2..=64).contains(n)).ok_or("E_SHAPE: active E03 rows")? as usize;
             let values=proposal[name]["values"].as_array_mut().filter(|a|a.len()%width==0)
@@ -199,8 +212,16 @@ pub(crate) fn apply(mut proposal:Value,models:&Value,op:&Value,b:&mut Budget<'_>
                     }
                 }
                 for i in 0..3{sigma[i]=libm::sqrt(sigma[i]);}
+                if control.active()&&sigma[driver]<=1e-10{
+                    return Err("E_FRAME: cannot apply the learned taper to a flat driving axis".into())
+                }
                 for v in values.chunks_exact(width){
+                    let d=v[driver].as_f64().ok_or("E_TYPE: rest driver")?-center[driver];
                     for i in 0..3{
+                        if control.slope[i]!=0.{
+                            let x=v[i].as_f64().ok_or("E_TYPE: rest coordinate")?-center[i];
+                            interaction[i]+=taper::basis(x,d,sigma[driver])/count as f64;
+                        }
                         if sigma[i]>1e-10{
                             let x=v[i].as_f64().ok_or("E_TYPE: vertex")?;
                             offset[i]+=basis((x-center[i])/sigma[i])/count as f64;
@@ -209,12 +230,19 @@ pub(crate) fn apply(mut proposal:Value,models:&Value,op:&Value,b:&mut Budget<'_>
                 }
             }
             for v in values.chunks_exact_mut(width){
+                // Sample the unmodified driver once, even when it is the
+                // first component and itself has a scale or bend.
+                let d=v[driver].as_f64().ok_or("E_TYPE: rest driver")?-center[driver];
                 for i in 0..3{
                     let x=v[i].as_f64().ok_or("E_TYPE: rest position")?;
                     let q=if sigma[i]>1e-10{
                         sigma[i]*(basis((x-center[i])/sigma[i])-offset[i])
                     }else{0.};
-                    let y=(center[i]+factors[i]*(x-center[i])+strength*bend[i]*q) as f32;
+                    let mut transformed=center[i]+factors[i]*(x-center[i])+strength*bend[i]*q;
+                    if control.slope[i]!=0.{
+                        transformed+=strength*control.project(i,x-center[i],d,sigma[driver],interaction[i]);
+                    }
+                    let y=transformed as f32;
                     if !y.is_finite(){return Err("E_NUMERIC: deformed position".into())}
                     v[i]=json!(y);
                 }

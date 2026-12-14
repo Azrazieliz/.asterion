@@ -560,6 +560,9 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                         let before=prev["originals"].as_array().ok_or("E_INTEGRITY: previous study evidence")?;
                         let after=next["originals"].as_array().ok_or("E_INCOMPLETE: successor evidence")?;
                         check_rebind(prev,next,&q["dependencies"])?;
+                        if profile==Profile::Knowledge(2){
+                            crate::knowledge_proportions::preserve_comparison(prev,next)?;
+                        }
                         if prev["surveys"].as_array().is_some_and(|old|next["surveys"].as_array().is_none_or(|new|!new.starts_with(old)))||
                             prev["meshes"].as_array().is_some_and(|old|next["meshes"].as_array().is_none_or(|new|!new.starts_with(old)))||
                             prev["written"].as_array().is_some_and(|old|next["written"].as_array().is_none_or(|new|!new.starts_with(old)))||

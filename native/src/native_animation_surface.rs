@@ -29,6 +29,12 @@ pub(super) fn depth(q:&Value,n:usize,b:&mut Budget<'_>)->Result<Option<Vec<u8>>>
     if stage["camera"]!=clock(q)?||stage["consumed"]!=total{
         return Err("E_CLOCK: incomplete surface or changed shot".into())
     }
+    if stage.get("anchorWorld").is_some()||stage.get("anchorObserved").is_some(){
+        let world=vecn::<3>(&stage["anchorWorld"])?;
+        if stage["anchorObserved"]!=true||world[2]>0.{
+            return Err("E_INTEGRITY: incomplete E04 planted-point witness".into())
+        }
+    }
     let data=unpack(stage,n,b)?;
     for pixel in data.chunks_exact(8){
         let depth=f32::from_le_bytes(pixel[..4].try_into()?);
@@ -68,6 +74,32 @@ impl Shot{
             pitch:turn(pitch),yaw:turn(yaw),roll:turn(roll),eye:[x,y,-d],
             right,down,forward,lens:libm::tan(field.to_radians()*0.5),bank:turn(bank)})
     }
+    // From glTF (+Y up, -Z view) to shot (+Y down, +Z view).
+    fn transform_local(&self,v:[f64;3])->[f64;3]{
+        let x=(v[0]-self.center[0])*self.scale;
+        let y=(self.center[1]-v[1])*self.scale;
+        let z=(self.center[2]-v[2])*self.scale;
+        let [c,s]=self.pitch;let (y,z)=(y*c-z*s,y*s+z*c);
+        let [c,s]=self.yaw;let (x,z)=(x*c+z*s,z*c-x*s);
+        let [c,s]=self.roll;let (x,y)=(x*c-y*s,x*s+y*c);
+        [x,y,z]
+    }
+    fn point(&self,local:[f64;3])->[f64;3]{
+        let v=self.transform_local(local);
+        std::array::from_fn(|k|self.origin[k]+v[k])
+    }
+    fn pin(&mut self,local:[f64;3],world:[f64;3])->Result<()>{
+        let v=self.transform_local(local);
+        self.origin=std::array::from_fn(|k|world[k]-v[k]);
+        let actual=self.point(local);
+        for k in 0..3{
+            let tolerance=f64::EPSILON*16.*world[k].abs().max(v[k].abs()).max(1.);
+            if !actual[k].is_finite()||(actual[k]-world[k]).abs()>tolerance{
+                return Err("E_GEOMETRY: E04 planted point did not survive the actual pose transform".into())
+            }
+        }
+        Ok(())
+    }
     // [camera right, camera down, forward, world depth, U, V]
     fn vertex(&self,row:&[u8])->Result<[f64;6]>{
         let mut v=[0.;5];
@@ -78,14 +110,7 @@ impl Shot{
         if !(0.0..=1.0).contains(&v[3])||!(0.0..=1.0).contains(&v[4]){
             return Err("E_GEOMETRY: E03 UV".into())
         }
-        // From glTF (+Y up, -Z view) to shot (+Y down, +Z view).
-        let x=(v[0]-self.center[0])*self.scale;
-        let y=(self.center[1]-v[1])*self.scale;
-        let z=(self.center[2]-v[2])*self.scale;
-        let [c,s]=self.pitch;let (y,z)=(y*c-z*s,y*s+z*c);
-        let [c,s]=self.yaw;let (x,z)=(x*c+z*s,z*c-x*s);
-        let [c,s]=self.roll;let (x,y)=(x*c-y*s,x*s+y*c);
-        let point=[x+self.origin[0],y+self.origin[1],z+self.origin[2]];
+        let point=self.point([v[0],v[1],v[2]]);
         let delta:[f64;3]=std::array::from_fn(|k|point[k]-self.eye[k]);
         if !point.iter().all(|x|x.is_finite())||point[2]<=self.eye[2]||point[2]>0.{
             return Err("E_GEOMETRY: surface falls outside the shot depth".into())
@@ -220,11 +245,27 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let center=vecn::<3>(&q["placement"]["center"])?;
     let diagonal=finite(&q["placement"]["diagonal"])?;
     let track=SurfaceTrack::new(&q["placement"],total,b)?;
+    let anchor=q["placement"].get("anchor").map(|row|->Result<([f64;3],[f64;3])>{
+        if row.as_object().is_none_or(|v|v.len()!=2)||row["vertex"].as_u64().is_none(){
+            return Err("E_TYPE: exact E03 planted point".into())
+        }
+        let local=vecn::<3>(&row["local"])?;
+        for &v in &local{
+            if (v as f32)as f64!=v{return Err("E_INTEGRITY: planted point is not an exact GLB vertex scalar".into());}
+        }
+        let opening=Shot::new(center,diagonal,track.at(0)?,eye)?;
+        let world=opening.point(local);
+        if !world.iter().all(|v|v.is_finite())||world[2]<=opening.eye[2]||world[2]>0.{
+            return Err("E_GEOMETRY: planted point falls outside the shot depth".into())
+        }
+        Ok((local,world))
+    }).transpose()?;
     let camera=clock(q)?;
     let mesh=operative::field(q,"meshSha256")?;
     if mesh.len()!=64||!mesh.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_TYPE: E03 identity".into())}
     let geometry=digest(&serde_json::to_vec(&json!([mesh,q["placement"],q["texture"]["sha256"]]))?);
     let extent=product(&[width,count,2])?;
+    let mut observed=false;
     let mut buffer=if first==0{
         if q.get("previousSurface").is_some(){return Err("E_CLOCK: unexpected E03 previous page".into())}
         vec![0;extent]
@@ -233,15 +274,33 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         if before["consumed"]!=first||before["total"]!=total_faces||before["camera"]!=camera||before["geometry"]!=geometry{
             return Err("E_STALE: E03 motion continuation".into())
         }
+        if let Some((_local,world))=anchor{
+            if vecn::<3>(&before["anchorWorld"])?!=world{return Err("E_CLOCK: E04 planted point changed between pages".into());}
+            observed=before["anchorObserved"].as_bool().ok_or("E_INTEGRITY: missing carried planted-point witness")?;
+        }
         unpack(before,extent,b)?
     };
+    if let Some((local,_world))=anchor{
+        if !observed{for (index,vertex) in bytes.chunks_exact(20).enumerate(){
+            if index%256==0{b.check()?;}
+            b.charge(4,0)?;
+            let coordinate=|axis:usize|->Result<f64>{
+                Ok(f32::from_le_bytes(vertex[axis*4..axis*4+4].try_into()?)as f64)
+            };
+            if coordinate(0)?==local[0]&&coordinate(1)?==local[1]&&coordinate(2)?==local[2]{
+                observed=true;break
+            }
+        }}
+        if !observed&&stop==total_faces{return Err("E_INTEGRITY: no projected triangle uses the exact planted point".into());}
+    }
     for (frame,sample) in buffer.chunks_exact_mut(width*2).enumerate(){
         let t=(offset+frame)as f64/(total-1).max(1)as f64;
         let u=match q["interpolation"].as_str(){
             Some("linear")=>t,Some("ease")=>t*t*(3.-2.*t),_=>return Err("E_TYPE: camera interpolation".into())
         };
-        let shot=Shot::new(center,diagonal,track.at(offset+frame)?,
+        let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,
             std::array::from_fn(|k|eye[k]*(1.-u)+end[k]*u))?;
+        if let Some((local,world))=anchor{shot.pin(local,world)?;}
         for (k,face) in bytes.chunks_exact(FACE).enumerate(){
             if k%64==0{b.check()?;}
             shot.render(face,sample,&tex,w,h,b)?;
@@ -251,5 +310,29 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     result["meshSha256"]=json!(mesh);result["pageSha256"]=json!(page_digest);
     result["surface"]=json!({"camera":camera,"geometry":geometry,"consumed":stop,"total":total_faces,
         "sha256":digest(&buffer),"data":encode(&buffer)});
+    if let Some((_local,world))=anchor{
+        result["surface"]["anchorObserved"]=json!(observed);
+        result["surface"]["anchorWorld"]=json!(world);
+    }
     b.output(&result)?;Ok(result)
+}
+
+#[cfg(test)]
+mod planted_tests{
+    use super::*;
+    #[test]
+    fn an_actual_point_stays_fixed_during_rotation_and_scale(){
+        let center=[0.,0.,0.];
+        let actual_vertex=[0.1,-0.15,-0.2];
+        let view=[0.,0.,2.,0.,0.,0.,55.];
+        let opening=Shot::new(center,1.,[0.,0.,-0.9,0.5,0.,0.,0.],view).unwrap();
+        let anchor=opening.point(actual_vertex);
+        let mut closing=Shot::new(center,1.,[0.7,-0.2,-0.9,0.65,25.,35.,-40.],view).unwrap();
+        assert_ne!(anchor,closing.point(actual_vertex));
+        closing.pin(actual_vertex,anchor).unwrap();
+        for (value,expected) in closing.point(actual_vertex).into_iter().zip(anchor){
+            assert!((value-expected).abs()<1e-12);
+        }
+        assert_ne!(opening.point([0.2,0.1,-0.3]),closing.point([0.2,0.1,-0.3]));
+    }
 }

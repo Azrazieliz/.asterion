@@ -156,6 +156,14 @@ pub(crate) fn attach(relations:&mut Value,request:&Value,profile:&str,spatial:&V
         for k in 0..3{
             g.add("alignedShapeLaw",&[("axis",json!(["x","y","z"][k])),("gain",report["proportions"]["scale"][k].clone()),
                 ("bend",report["proportions"]["bend"][k].clone())],ids.clone(),true,b)?;
+            if let Some(driver)=report["proportions"]["driver"].as_u64(){
+                let driving=["x","y","z"].get(usize::try_from(driver)?).copied().ok_or("E_SHAPE: shape driving axis")?;
+                let slope=report["proportions"]["taper"][k].as_f64().ok_or("E_TYPE: learned taper")?;
+                if slope!=0.{
+                    g.add("alignedShapeTaper",&[("axis",json!(["x","y","z"][k])),("axis",json!(driving)),
+                        ("slope",json!(slope))],ids.clone(),true,b)?;
+                }
+            }
         }
     }
     for link in links{
