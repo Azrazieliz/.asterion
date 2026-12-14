@@ -34,13 +34,22 @@ impl Roster{
         }
         let rows=q["originals"].as_array().filter(|a|a.len()>=6&&a.len()%2==0)
             .ok_or("E_INCOMPLETE: two teaching pairs and a separate selection pair")?;
-        let mut unique=BTreeSet::new();let mut tracks=Vec::new();let mut pages=0u64;
+        let mut unique=BTreeSet::new();let mut ordinals=BTreeSet::new();
+        let indexed=rows[0].get("sourceOrdinal").is_some();
+        let mut tracks=Vec::new();let mut pages=0u64;
         for (i,row) in rows.iter().enumerate(){
             b.branch()?;
             let sha=crate::operative::field(row,"sha256")?;
             let bytes=row["bytes"].as_u64().filter(|n|*n>=44).ok_or("E_TYPE: complete recording length")?;
+            if indexed{
+                let ordinal=row["sourceOrdinal"].as_u64().filter(|v|*v<rows.len()as u64&&*v%2==i as u64%2)
+                    .ok_or("E_INTEGRITY: exact Artist recording identity and role")?;
+                if !ordinals.insert(ordinal)||i%2==1&&rows[i-1]["sourceOrdinal"]!=ordinal-1{
+                    return Err("E_INTEGRITY: changed or repeated Artist recording pair".into())
+                }
+            }
             if sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))||
-                row.as_object().is_none_or(|r|r.len()!=2+i%2)||!unique.insert(sha)||
+                row.as_object().is_none_or(|r|r.len()!=2+i%2+usize::from(indexed))||!unique.insert(sha)||
                 (if i%2==0{row.get("attribution").is_some()}else{row["attribution"]!=rows[1]["attribution"]||
                     row["attribution"].as_str().is_none_or(|a|a.trim().is_empty()||a.len()>1024)}){
                 return Err("E_CONFLICT: exact distinct recordings and one attribution required".into())
@@ -49,8 +58,9 @@ impl Roster{
             tracks.push((sha.to_owned(),bytes));
         }
         // Full examples travel in the ordinary neutral chunk closure, never
-        // octet JSON. Leave space for the separate applied demonstration.
-        if pages>=100_000{return Err("E_LIMIT: neutral construction chunk envelope".into())}
+        // octet JSON. Both dispatch bodies and the applied demonstration
+        // also consume a descriptor from the neutral constructor envelope.
+        if pages>100_000-3{return Err("E_LIMIT: neutral construction chunk envelope".into())}
         let metadata=pages.checked_mul(16<<10).and_then(|n|n.checked_add(tracks.len() as u64*(32<<10)))
             .and_then(|n|n.checked_add(12<<20)).ok_or("E_LIMIT: Artist stream descriptors")?;
         let contour_bytes=b.limits.memory_bytes/8;

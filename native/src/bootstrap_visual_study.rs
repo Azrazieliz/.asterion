@@ -270,21 +270,43 @@ fn artist_content(em:&mut Emitter<'_>,input:&[Value],brief:&str,report:&Value,me
             if length==0||row["bytes"].as_u64()!=Some(length){return Err("E_INTEGRITY: Artist source extent".into())}
             (chunks,length)
         };
-        let res=em.object(&format!("recording/{i}"),"native:resource",json!({
+        // A retained comparison pair can move to the end of a longer
+        // roster without surrendering either existing semantic identity.
+        let ordinal=if streamed.is_empty(){i as u64}else{row["sourceOrdinal"].as_u64().unwrap_or(i as u64)};
+        let res=em.object(&format!("recording/{ordinal}"),"native:resource",json!({
             "chunks":chunks,"size":extent,"mime":"audio/wav","sha256":row["sha256"]}),b)?;
-        let work=em.object(&format!("work/{i}"),"native:representation",json!({
+        let work=em.object(&format!("work/{ordinal}"),"native:representation",json!({
             "resource":res,"mime":"audio/wav","title":if i%2==0{"Matched comparison"}else{"Attributed original"},
-            "attribution":row["attribution"],"sourceSha256":row["sha256"],"pair":i/2}),b)?;
+            "attribution":row["attribution"],"sourceSha256":row["sha256"],"pair":i/2,"sourceOrdinal":ordinal}),b)?;
         if i%2==0{controls.push(work)}else{examples.push(work)}
     }
     let id=em.object("identity","native:representation",json!({"title":brief,"attribution":input[1]["attribution"],
         "authority":"user supplied","authorshipVerified":false}),b)?;
     let rule=em.object("contrast","native:representation",json!({"title":"Relative spectral balance and local level variation","mechanism":mechanism,
         "observations":report["artist"],"excludes":["intent","independent attribution","voice identity"]}),b)?;
+    // The audition is the only derived track with a known time mapping.
+    // Two independent source performances have no automatic synchronization.
+    let alignment=if let Some(a)=report["artist"].get("audition"){
+        let frame=a["firstFrame"].as_i64().filter(|n|*n>=0).ok_or("E_CLOCK: audition frame")?;
+        let rate=a["sampleRate"].as_u64().ok_or("E_CLOCK: audition sample rate")?;
+        crate::operative::contracts::Rational::new(-frame,rate)?
+    }else{crate::operative::contracts::Rational::new(0,1)?};
+    let comparison=controls.last().ok_or("E_EVIDENCE: missing Artist control")?;
+    let mut listen=Vec::new();
+    for (i,(control,work)) in controls.iter().zip(&examples).enumerate(){
+        listen.push(json!({"object":control,"label":format!("Pair {} · control",i+1)}));
+        listen.push(json!({"object":work,"label":format!("Pair {} · attributed",i+1)}));
+    }
     let study=em.object("pairs","native:representation",json!({"title":"Matched material","attributed":examples,
-        "comparators":controls,"comparison":report}),b)?;
+        "comparators":controls,"comparison":report,"examples":listen,
+        "comparisons":[{"label":"Selection control and applied change",
+            "description":"Play the applied audio, then compare at the same point in the original. Other recordings are independent.",
+            "reference":{"object":comparison,"label":"Complete selection control"},
+            "generated":{"object":em.id("audition"),"label":"Applied audition"},
+            "alignment":{"offsetSeconds":alignment}}]}),b)?;
     let variation=em.object("variation","native:representation",json!({"title":"Between-work variation","ranges":report["artist"]["trainingRange"],
-        "conflicts":report["artist"]["unsupported"],"periods":"unknown"}),b)?;
+        "conflicts":report["artist"]["unsupported"],"periods":"unknown","examples":examples,
+        "description":"Attributed works. Neither chronology nor creative period was established by these pairs."}),b)?;
     // Generate an audible application on the comparison work. This derivative
     // must not label a source recording as an independent demonstration.
     let title=if report["artist"]["audition"]["excerpt"]==true{"Applied excerpt of selection control"}else{"Applied to selection control"};
