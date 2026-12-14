@@ -389,6 +389,10 @@ def exercise(handle, request, spans, plan, limits, revision):
     assert first_window == window() and not first_window['sourceConditioned']
     pixels = bytes.fromhex(first_window['orderedRgba'])
     assert len(pixels) == 4*4*4*4 and first_window['sha256'] == sha256(pixels).hexdigest()
+    glimpse = window(mode='localize', image=pixels[:64].hex(), imageSha256=sha256(pixels[:64]).hexdigest())
+    editable = bytes.fromhex(glimpse['probability'])
+    assert len(editable) == 16 and sha256(editable).hexdigest() == glimpse['maskSha256']
+    assert not glimpse['qualityAccepted'] and 'orderedRgba' not in glimpse
     pose = [0, 0, 1, 0, 0, 0, 90]
     tilt = [0, 0, 1, 0.1, 0, 8, 60]
     def camera(raw, offset, end):

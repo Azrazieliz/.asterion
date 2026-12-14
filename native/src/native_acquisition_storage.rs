@@ -137,10 +137,14 @@ impl InferenceScratchGrant{
         if lock_path.exists()&&!std::fs::symlink_metadata(&lock_path)?.file_type().is_file(){return Err("E_PERMISSION: inference scratch lock type".into());}
         let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|_|"E_PENDING: private inference scratch already has a live invocation")?;
+        // Bound this streaming cleanup by the same authorized filesystem
+        // density as acquisition. A smaller later lease can make incremental
+        // progress through abandoned spills without loading their index.
+        let ceiling=super::learning_cycle::Work::entry_limit(self.maximum);
         let mut entries=0u64;
         for entry in std::fs::read_dir(&self.root)?{
             b.charge(1,0)?;entries=entries.checked_add(1).ok_or("E_LIMIT: inference scratch recovery")?;
-            if entries>100_000{return Err("E_RESOURCE_EXHAUSTED: inference scratch recovery index".into());}
+            if entries>ceiling{return Err("E_RESOURCE_EXHAUSTED: inference scratch recovery index".into());}
             let entry=entry?;let file=entry.file_name();let name=file.to_str().ok_or("E_ENCODING: inference scratch entry")?;
             if name=="LOCK"&&entry.file_type()?.is_file(){continue;}
             if !entry.file_type()?.is_dir()||name.strip_prefix("invocation-").is_none_or(|id|id.len()!=24||!id.bytes().all(|v|v.is_ascii_alphanumeric())){
@@ -150,7 +154,7 @@ impl InferenceScratchGrant{
             // links or directories are rejected rather than traversed.
             for child in std::fs::read_dir(entry.path())?{
                 b.charge(1,0)?;entries=entries.checked_add(1).ok_or("E_LIMIT: abandoned inference spans")?;
-                if entries>100_000{return Err("E_RESOURCE_EXHAUSTED: abandoned inference span count".into());}
+                if entries>ceiling{return Err("E_RESOURCE_EXHAUSTED: abandoned inference span count".into());}
                 let child=child?;let file=child.file_name();let name=file.to_str().ok_or("E_ENCODING: inference scratch span name")?;
                 if !child.file_type()?.is_file()||name.strip_prefix("acquisition-scratch-").or_else(||name.strip_prefix("acquisition-stage-")).is_none_or(|sha|sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))){
                     return Err("E_PERMISSION: unknown abandoned inference span".into());
@@ -219,7 +223,8 @@ impl Storage{
         }
         let invocation=root.file_name().and_then(|v|v.to_str()).is_some_and(|s|s.starts_with("invocation-"));
         // Scratch recovery also visits the root lock and invocation directory.
-        let entry_limit=if invocation{99_998}else{super::learning_cycle::Work::entry_limit(maximum)};
+        let ceiling=super::learning_cycle::Work::entry_limit(maximum);
+        let entry_limit=if invocation{ceiling.saturating_sub(2)}else{ceiling};
         let scanned=(||->Result<(u64,u64)>{
             let mut used=0u64;let mut files=0u64;
             for entry in std::fs::read_dir(root)?{
@@ -356,9 +361,12 @@ impl Storage{
             let bytes=raw.len()as u64;
             self.admit_device_write(bytes)?;
             let entry=SpanReservation::take(&self.entries,1,self.entry_limit,"E_RESOURCE_EXHAUSTED: learning span directory grant")?;
-            let peak=bytes.checked_mul(2).ok_or("E_LIMIT: immutable acquisition span and staging extent")?;
-            let space=SpanReservation::take(&self.used,peak,self.maximum,
-                "E_RESOURCE_EXHAUSTED: immutable acquisition spans and staging storage")?;
+            // create_new and same-directory durable::replace transfer the
+            // name of one inode. No payload copy is made between stage,
+            // scratch and publication. Existing canonical spans and live
+            // adjoints remain independently charged throughout the transfer.
+            let space=SpanReservation::take(&self.used,bytes,self.maximum,
+                "E_RESOURCE_EXHAUSTED: immutable acquisition span storage")?;
             let maximum=self.grants.lock().map_err(|_|"E_INTERNAL: retained output capability")?.as_ref()
                 .ok_or("E_PERMISSION: retained acquisition output capability")?.output;
             let writes=SpanReservation::take(&self.written,bytes,maximum,
@@ -390,7 +398,7 @@ impl Storage{
                 };
                 let stage_retired=retired(&staging);
                 let scratch_retired=retired(&scratch);
-                if !stage_retired||!scratch_retired{entry.keep(1);space.keep(peak);}
+                if !stage_retired||!scratch_retired{entry.keep(1);space.keep(bytes);}
                 return Err(error);
             }
             entry.keep(1);space.keep(bytes);created.insert(sha.clone());
@@ -657,7 +665,12 @@ impl<'a> PrivateGradient<'a>{
             for span in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: prior adjoint spans")?{
                 let n=size(span)?;storage.charge_scratch_write(n,b,c)?;
                 let file=state.file.as_file_mut();
-                storage.read_span(span,b,c,|raw|{file.write_all(raw)?;Ok(())})?;
+                // This fresh zero-filled file has never been modified.
+                // Skip zero pages only during its sequential seeding, never
+                // on dirty-page flush where an old nonzero may be replaced.
+                let mut copied=0usize;
+                storage.read_span(span,b,c,|raw|append_fresh_pages(file,raw,&mut copied))?;
+                if copied as u64!=n{return Err("E_INTEGRITY: incomplete prior adjoint span".into());}
                 written=written.checked_add(n).ok_or("E_LIMIT: prior adjoint coverage")?;
             }
             if written!=bytes{return Err("E_INTEGRITY: prior adjoint extent".into());}
@@ -994,7 +1007,9 @@ mod tests{
         let root=tempfile::tempdir().unwrap();
         let c=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&c);
         let chunk=64usize<<10;let raw=vec![7u8;chunk+16];let n=raw.len()as u64;
-        let storage=Storage::open(root.path(),2*n,None,&mut host).unwrap();
+        // One complete payload fits exactly. A second byte, even under a
+        // distinct digest, must fail until the first is retired.
+        let storage=Storage::open(root.path(),n,None,&mut host).unwrap();
         storage.admit_metadata(1<<20).unwrap();
         storage.grant(Arc::new(operative::ReadMeter::new(1<<20)),n+chunk as u64).unwrap();
         let initial_index=storage.metadata.load(Ordering::Acquire);
@@ -1023,7 +1038,7 @@ mod tests{
         // Admit hashing and exactly one 64 KiB write; the second write is
         // refused deterministically. The first is charged even though no
         // live bytes or source permission escape from the failed call.
-        let mut cut=NumericBudget::new(1<<20,n*4+2);
+        let mut cut=NumericBudget::new(1<<20,n*4+2+chunk as u64);
         assert!(storage.save_span(&raw,&mut cut,&c).unwrap_err().to_string().contains("owned inference work"));
         assert!(!staging.exists()&&!scratch.exists());assert_empty(chunk as u64);
 
@@ -1032,6 +1047,8 @@ mod tests{
         assert_eq!(storage.written(),n+chunk as u64);
         assert_eq!(std::fs::read(&scratch).unwrap(),raw);
         assert_eq!(storage.save_span(&raw,&mut b,&c).unwrap(),reference);
+        assert!(storage.save_span(&[42],&mut b,&c).unwrap_err().to_string().contains("immutable acquisition span storage"));
+        assert_eq!(storage.used.load(Ordering::Acquire),n);
         let record=json!({"nativeSpans":[reference]});
         storage.retain_live(&[&record],&mut b,&c).unwrap();
         assert_eq!(storage.used.load(Ordering::Acquire),n);

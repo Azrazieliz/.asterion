@@ -235,7 +235,7 @@ impl NativeSession{
             }else{None};
             return camera::window(q,w,h,frames,result,b)
         }
-        if q["mode"]!="generate"{return Err("E_TYPE: E04 sequence window operation".into())}
+        if q["mode"]!="generate"&&q["mode"]!="localize"{return Err("E_TYPE: E04 sequence window operation".into())}
         let prompt=operative::field(q,"instruction")?;
         if prompt.trim().is_empty(){return Err("E_TYPE: an Animation brief is required".into())}
         let call=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
@@ -254,7 +254,7 @@ impl NativeSession{
                 graph["inputs"]["fields"]["shape"]!=json!([1,nodes,16])||
                 graph["inputs"]["adjacency"]["shape"]!=json!([1,nodes,nodes])||
                 graph["inputs"]["valid"]["shape"]!=json!([1,nodes])||
-                (document["offset"].as_u64()==Some(0))==q.get("previous").is_some(){
+                q["mode"]=="generate"&&(document["offset"].as_u64()==Some(0))==q.get("previous").is_some(){
                 return Err("E_SHAPE: typed E04 scene and clock".into())
             }
             let extra=writing::workspace(nodes,tokens,capacity,width)?;
@@ -277,6 +277,34 @@ impl NativeSession{
             }
             text
         };
+        if q["mode"]=="localize"{
+            // The acquired BCE head estimates *editable* probability, not
+            // protected ownership. An estimate grants no permission to alter
+            // any pixel: the host intersects it with the owner's exact scope.
+            b.charge((stride as u64).saturating_mul(32),0)?;b.check()?;
+            let rgba=super::canvas::bytes(operative::field(q,"image")?,stride)?;
+            let raw=format!("{:x}",Sha256::digest(&rgba));
+            if raw!=operative::field(q,"imageSha256")?{
+                return Err("E_INTEGRITY: E04 localization frame mismatch".into())
+            }
+            let values=(0..4).flat_map(|k|rgba.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>();
+            let mut proposed=call("edit-localization",json!({"image":{"shape":[1,4,h,w],"values":values},
+                "native":text["context"].take(),"native_mask":text["mask"].take()}),b)?;
+            let prediction=proposed["outputs"]["probability"].take();
+            if prediction["shape"]!=json!([1,1,h,w]){return Err("E_SHAPE: E04 editable probability".into())}
+            let row=prediction["values"].as_array().filter(|v|v.len()==stride/4).ok_or("E_SHAPE: E04 mask grid")?;
+            let mut bytes=Vec::new();bytes.try_reserve_exact(row.len())?;
+            for (j,y) in row.iter().enumerate(){
+                if j%4096==0{b.check()?;}
+                let value=finite(y)?;
+                if !(0.0..=1.).contains(&value){return Err("E_NUMERIC: invalid E04 edit probability".into())}
+                bytes.push((value*255.).round()as u8);
+            }
+            result["imageSha256"]=json!(raw);
+            result["probability"]=json!(encode(&bytes));
+            result["maskSha256"]=json!(format!("{:x}",Sha256::digest(&bytes)));
+            b.output(&result)?;return Ok(result)
+        }
         let mut key=Sha256::new();
         key.update(b"asterion.e04-sequence/1");key.update(super::canvas::bytes(operative::field(q,"seed")?,32)?);
         let mut noise=Vec::new();noise.try_reserve_exact(latents)?;
