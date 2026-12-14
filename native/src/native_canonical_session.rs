@@ -4,6 +4,7 @@
 //! file mechanism. Allocation, records, aliases and counters share one head CAS.
 use super::*;
 use std::cell::RefCell;
+#[path="native_k07_transfer.rs"]mod transfer;
 
 /// Optional interoperability has its own opening grant for a distinct,
 /// exact, read-only snapshot namespace. A populated native K07 is not a
@@ -99,6 +100,20 @@ impl NativeSession{
         if q["source"]!=host["source"]||q["source"]["contract"]!="asterion.fusion-legacy-json/1"{
             return Err("E_AUTHORITY: migration source differs from the opening owner's immutable archive/projection pins".into());
         }
+        let verified_review=if matches!(q["operation"].as_str(),Some("verify-installed-review"|"activate")){
+            let editor=self.signing.as_ref().ok_or("E_AUTHORITY: K07 signing capability")?.verifying_key().to_bytes();
+            let verified=transfer::review(host,pending,self.source.namespace(),self.source.revision(),editor,&self.trust,b)?;
+            if q["operation"]=="verify-installed-review"{
+                let result=json!({"schema":"asterion.k07-transfer-preflight/1","namespace":self.source.namespace(),
+                    "revision":self.source.revision(),"issuer":verified["issuer"],"reviewDigest":verified["reviewDigest"],
+                    "requiredFreezeReceipt":verified["freezeReceipt"],"activationAuthorized":false,"authorityTransferred":false});
+                b.output(&result)?;return Ok(result);
+            }
+            if host["freezeReceipt"]!=verified["freezeReceipt"]{
+                return Err("E_PERMISSION: frozen writer receipt belongs to a different signed review".into());
+            }
+            Some(verified)
+        }else{None};
         let operation=match operative::field(q,"operation")?{
             "begin"=>"legacyBegin","retain-member"=>"legacyMember","page"=>"legacyPage","verify"=>"legacyVerify",
             "activate"=>"legacyActivate","abort"=>"legacyAbort","rollback"=>"legacyRollback",
@@ -115,7 +130,10 @@ impl NativeSession{
         let mut action=q.clone();action["operation"]=json!(operation);
         // Only this authenticated entry point can supply the historical root.
         // Never allow an RPC argument to stand in for the actual signed parent.
-        if let Some(fields)=action.as_object_mut(){fields.remove("verifiedRollback");fields.remove("verifiedReactivation");}
+        if let Some(fields)=action.as_object_mut(){
+            fields.remove("verifiedRollback");fields.remove("verifiedReactivation");fields.remove("verifiedInstalledReview");
+            if let Some(actual)=verified_review{fields.insert("verifiedInstalledReview".into(),actual);}
+        }
         if matches!(operation,"legacyReactivate"|"legacyPauseNative"|"legacyResumeNative"){
             let state=&taxonomy["nativeMigration"];
             let activation=if state["mode"]=="rollback-read-only"{&state["activation"]}else{state};

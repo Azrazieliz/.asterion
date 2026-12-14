@@ -59,6 +59,12 @@ public final class FusionArchiveMigration {
         try{return invoke(runtime,"verify",expected,source,new JSONObject().put("pageSize",pageSize));}
         catch(org.json.JSONException e){throw new IOException("E_SCHEMA: bounded verification page",e);}
     }
+    /** Verify the independent reconciliation before the host freezes any
+     * writers. The proof and pinned evidence can only enter via the trusted
+     * opening options; this request itself grants no authority. */
+    public static JSONObject verifyInstalledReview(NativePackage runtime,String expected,JSONObject source)throws IOException{
+        return invoke(runtime,"verify-installed-review",expected,source,null);
+    }
     public static JSONObject activate(NativePackage runtime,String expected,JSONObject source,String freezeReceipt)throws IOException{
         try{return invoke(runtime,"activate",expected,source,new JSONObject().put("freezeReceipt",freezeReceipt));}
         catch(org.json.JSONException e){throw new IOException("E_SCHEMA: actual legacy writer freeze receipt",e);}

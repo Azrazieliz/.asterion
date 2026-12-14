@@ -472,6 +472,9 @@ pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
                 "consumedRowCount":state["legacyConsumedRowCount"],"projectionPages":state["pages"],"legacyAuthority":state["previousAuthority"],
                  "preMigrationRevision":state["preMigrationRevision"],"activationParent":action["expected"],
                 "freezeReceipt":action["freezeReceipt"],"legacyWritesEnabled":false});
+            if !action["verifiedInstalledReview"].is_null(){
+                taxonomy["nativeMigration"]["installedReview"]=action["verifiedInstalledReview"].clone();
+            }
         } else {
             taxonomy["externalAuthority"]=json!({"contract":"asterion.nexus-corpus/1","mode":"external-authority","completeSnapshot":true,
             "canonicalAuthority":actual["canonicalAuthority"],"authorityEpoch":actual["authorityEpoch"],"providerPackage":actual["providerPackage"],"providerSigner":actual["providerSigner"],

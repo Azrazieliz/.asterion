@@ -689,6 +689,7 @@
         "source",
         "pageSize"
       ],
+      "verify-installed-review": ["expected","source"],
       "activate": [
         "expected",
         "source",
@@ -720,7 +721,20 @@
         "reconciliationReceipt"
       ]
     },
+    "installedReview": {
+      "signatureDomain": "k07-independent-source-reconciliation/1",
+      "signature": "Ed25519 over ASCII operative::digest(signatureDomain, body). Use a separately pinned reviewer namespace and non-editor key. The current reviewEpoch must meet its opening trust floor.",
+      "envelope": ["body", "proof.publicKey", "proof.signature"],
+      "body": ["schema=asterion.k07-installed-review/1", "issuer", "reviewEpoch", "namespace", "baseline", "readyRevision", "source", "installedEvidence", "resolutionLedgerSha256", "decision=accept-exact-population", "unresolved=0", "reviewedDiscrepancies", "preserved"],
+      "preserved": ["identifiers","aliases","relationships","provenance","taxonomy-semantics","canonical-counters","owner-ratings","owner-decisions","recoverable-originals"],
+      "installedEvidence": ["schema=nexus-k07-source-binding/1", "archiveReceiptSha256", "identityComparisonSha256", "installedReceiptSha256", "installedContentSha256", "installedComparisonSha256", "writerScopeSha256", "archiveMemberCount", "rawPopulation", "installedRowCount", "completeInstalledScope=true", "completeArchiveScope=true", "installedSources", "discrepancies"],
+      "installedSources": ["Fusion","ImportedKnowledge","NexusRegistry","NexusSourceEvidence"],
+      "preflight": "verify-installed-review is non-mutating and returns requiredFreezeReceipt. Only after durable writer exclusion and fresh installed evidence comparison may the trusted host assert legacyWriterFrozen. Activation re-verifies the same review and stores it in the signed native head."
+    },
     "activationHostRequired": [
+      "reviewAuthority",
+      "installedEvidence",
+      "installedReview",
       "activationGrant=true",
       "legacyWriterFrozen=true",
       "freezeReceipt",
