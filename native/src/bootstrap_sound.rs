@@ -607,5 +607,5 @@ pub(super) fn compile(
     plan["exports"] = em.exports;
     plan["chunks"] = Value::Array(em.chunks);
     let _ = value_bytes(&plan, b.limits.memory_bytes, 0)?;
-    document(&plan, MAX_PLAN, b, c)
+    document(&plan, usize::try_from(b.limits.output_bytes)?, b, c)
 }

@@ -1194,14 +1194,30 @@ fn completed_wire(q:&Value,result:&Value,effect:Option<WireEffect>,output_worksp
 fn standalone_reply(bytes:&[u8],admission:&mut AbiAdmission,classify:impl FnOnce(&Value)->Option<WireEffect>,
     invoke:impl FnOnce(&mut Value,&AtomicBool,&mut crate::operative::Budget<'_>)->Result<Value>,
 )->Result<Vec<u8>>{
-    standalone_with_cancel(bytes,admission,&AtomicBool::new(false),u64::MAX,classify,invoke)
+    standalone_with_cancel(bytes,admission,&AtomicBool::new(false),u64::MAX,false,classify,invoke)
 }
-fn standalone_with_cancel(bytes:&[u8],admission:&mut AbiAdmission,cancel:&AtomicBool,wire_limit:u64,
+// Before decoding, a candidate cannot pick its own budget. Meter the
+// structural walk against the actual host-held parser lease. Its measured
+// work is charged *again as a debit* to the submitted session below, before
+// granting any effect. Other standalone entry points keep the original cap.
+fn staging_parser(lease:u64,wire:u64)->Result<crate::operative::Limits>{
+    let mut limits=crate::operative::Limits::default();
+    limits.memory_bytes=limits.memory_bytes.min(lease);
+    if wire>64<<20||wire>limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: candidate control envelope".into());}
+    // The visitor charges two per value, key/string walks and the wire
+    // and projected memory passes. The lease still limits decoded shape.
+    let estimate=wire.checked_mul(4).and_then(|n|n.checked_add(limits.memory_bytes/32))
+        .ok_or("E_LIMIT: candidate parser work")?;
+    limits.work=limits.work.max(estimate);
+    Ok(limits)
+}
+fn standalone_with_cancel(bytes:&[u8],admission:&mut AbiAdmission,cancel:&AtomicBool,wire_limit:u64,staging:bool,
     classify:impl FnOnce(&Value)->Option<WireEffect>,
     invoke:impl FnOnce(&mut Value,&AtomicBool,&mut crate::operative::Budget<'_>)->Result<Value>,
 )->Result<Vec<u8>>{
     use serde::Deserialize;
-    let mut parser_limits=crate::operative::Limits::default();
+    let mut parser_limits=if staging{staging_parser(admission.memory_limit(),u64::try_from(bytes.len())?)?}
+        else{crate::operative::Limits::default()};
     parser_limits.memory_bytes=parser_limits.memory_bytes.min(admission.memory_limit());
     let(mut q,parser_work)=parse_json_metered(bytes,parser_limits,cancel)?;
     q.as_object().ok_or("E_TYPE: standalone host operation envelope")?;
@@ -1257,7 +1273,7 @@ pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_stage_candidate(data:*const u8,len:usize)->AstBuffer{
-    guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,|_|Some(WireEffect::StageCandidate),|q,cancel,b|crate::native_construct::stage_candidate_standalone_metered(q,cancel,b)))
+    guard_standalone(|admission|standalone_with_cancel(standalone_bytes(data,len)?,admission,&AtomicBool::new(false),u64::MAX,true,|_|Some(WireEffect::StageCandidate),|q,cancel,b|crate::native_construct::stage_candidate_standalone_metered(q,cancel,b)))
 }
 // Host-only, one-use capabilities. No handles supplied in a file or in
 // the construction envelope. A concurrent close revokes the ticket, but
@@ -1289,7 +1305,7 @@ pub unsafe extern "C" fn ast_stage_interruptible(id:u64,data:*const u8,len:usize
             ticket.started=true;
             ticket.cancelled.clone()
         };
-        standalone_with_cancel(standalone_bytes(data,len)?,admission,&flag,reply_limit,|_|Some(WireEffect::StageCandidate),
+        standalone_with_cancel(standalone_bytes(data,len)?,admission,&flag,reply_limit,true,|_|Some(WireEffect::StageCandidate),
             |q,cancel,b|crate::native_construct::stage_candidate_standalone_metered(q,cancel,b))
     })
 }
@@ -1302,7 +1318,7 @@ pub unsafe extern "C" fn ast_phone_review(id:u64,data:*const u8,len:usize,reply_
             ticket.started=true;
             ticket.cancelled.clone()
         };
-        standalone_with_cancel(standalone_bytes(data,len)?,admission,&flag,reply_limit,|_|None,
+        standalone_with_cancel(standalone_bytes(data,len)?,admission,&flag,reply_limit,false,|_|None,
             |q,_,b|crate::native_evolution::phone_review(q,flag.clone(),b))
     })
 }
@@ -1628,4 +1644,19 @@ mod deferred_control_admission_tests{
         Ok(())
     }
 
+}
+
+#[cfg(test)]
+mod staged_control_admission {
+    use super::*;
+    #[test]
+    fn staging_parser_uses_bounded_host_lease_not_candidate_declarations() {
+        let small=staging_parser(24<<20,8<<20).unwrap();
+        let large=staging_parser(24<<20,10<<20).unwrap();
+        assert_eq!(large.memory_bytes,24<<20);
+        assert!(large.work>small.work);
+        assert!(staging_parser(16<<20,9<<20).is_err());
+        assert!(staging_parser(u64::MAX,(64<<20)+1).is_err());
+        assert!(reply_work_grant(1,2,1024).is_err());
+    }
 }

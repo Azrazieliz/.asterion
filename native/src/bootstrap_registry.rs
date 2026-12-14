@@ -20,7 +20,6 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
 };
 
-const PLAN: usize = 6 << 20;
 fn sha(raw: &[u8]) -> String {
     format!("{:x}", Sha256::digest(raw))
 }
@@ -218,7 +217,7 @@ pub(super) struct Reopened {
     row: Value,
 }
 
-fn budget(memory: u64, c: &AtomicBool) -> Result<Budget<'_>> {
+fn budget(memory: u64, plan_limit: usize, c: &AtomicBool) -> Result<Budget<'_>> {
     Ok(Budget::new(
         Limits {
             memory_bytes: learning_memory(memory)
@@ -228,7 +227,7 @@ fn budget(memory: u64, c: &AtomicBool) -> Result<Budget<'_>> {
             read_bytes: 2u64 << 30,
             work: 16_000_000_000,
             depth: 64,
-            output_bytes: PLAN as u64,
+            output_bytes: u64::try_from(plan_limit)?,
             branches: JournalBudget::from_memory(learning_memory(memory)).branches(),
         },
         c,
@@ -316,7 +315,7 @@ fn run(
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
 ) -> Result<Vec<u8>> {
     let c = AtomicBool::new(false);
-    let mut b = budget(memory, &c)?;
+    let mut b = budget(memory, journal.plan(), &c)?;
     b.limits.read_bytes = storage::read_window(grant.maximum)?;
     let Reopened {
         request,
@@ -489,7 +488,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_genesis0(
             };
             Action::Verify {
                 lineage: field(0, 1, 256 << 10)?,
-                plan: field(1, 1, PLAN)?,
+                plan: field(1, 1, journal.plan())?,
                 operator: Digest(
                     field(2, 32, 32)?
                         .try_into()
@@ -518,7 +517,9 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_genesis0(
             signer,
             &grant,
             journal.available(learning_memory(admission.memory_limit()),
-                &[request.len(),progress.len()],0)?,
+                &[request.len(),progress.len(),match &action {
+                    Action::Verify { plan, .. } => plan.len(), _=>0,
+                }],0)?,
             journal,
             action,
             &mut |block| {
@@ -529,6 +530,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_genesis0(
                 Ok(())
             },
         )?;
+        JournalBudget::admit_reply(&mut env,output.len())?;
         Ok(env.byte_array_from_slice(&output)?.into_raw())
     }));
     match result {
@@ -730,7 +732,7 @@ fn invoke_pair(
         let review = review
             .as_ref()
             .map(|(lineage, plan)| -> Result<_> {
-                Ok((bytes(lineage, 1, 256 << 10)?, bytes(plan, 1, PLAN)?))
+                Ok((bytes(lineage, 1, 256 << 10)?, bytes(plan, 1, journal.plan())?))
             })
             .transpose()?;
         let witness = witness
@@ -756,7 +758,8 @@ fn invoke_pair(
             })
             .transpose()?;
         let resident=journal.available(learning_memory(admission.memory_limit()),&[
-            target.request.len(),target.progress.len(),resolver.request.len(),resolver.progress.len()
+            target.request.len(),target.progress.len(),resolver.request.len(),resolver.progress.len(),
+            review.as_ref().map_or(0, |(_,plan)|plan.len())
         ],0)?;
         let result = bootstrap_pair_lowering::lower(
             target,
@@ -765,6 +768,7 @@ fn invoke_pair(
             host_pin,
             operator_pin,
             resident,
+            journal.plan(),
             review
                 .as_ref()
                 .map(|(lineage, plan)| bootstrap_pair_lowering::Review { lineage, plan }),
@@ -830,6 +834,7 @@ fn invoke_pair(
                 )
             },
         )?;
+        JournalBudget::admit_reply(&mut env,result.len())?;
         Ok(env.byte_array_from_slice(&result)?.into_raw())
     }));
     match result {

@@ -197,7 +197,9 @@ pub(super) fn compile_operational_creator(
     creator::compile(target,resolver,scope,namespace,epoch,maximum,None,sink,b,c)
 }
 
-const MAX_PLAN: usize = 6 << 20;
+// Canonical v1 packing target only. Never use a transient memory grant
+// to change signed chunk boundaries on a later independent verification.
+const LAYOUT_TARGET: usize = 6 << 20;
 const TENSOR_PAGE: usize = 1 << 20;
 
 /// Checkpoint pages are intentionally small for optimizer updates. Repeating
@@ -229,7 +231,7 @@ fn tensor_run(proof: &Value, b: &mut Budget<'_>) -> Result<usize> {
     // Target 4 KiB of plan space per run across its repeated projections.
     // Leave room for raw + checked copies within the neutral record policy.
     // This is a layout heuristic; the exact plan, read and memory checks stay.
-    let runs = (MAX_PLAN / 4096) as u64;
+    let runs = (LAYOUT_TARGET / 4096) as u64;
     let pages_per_run = weights.div_ceil(runs).div_ceil(TENSOR_PAGE as u64).clamp(1, 8);
     Ok(usize::try_from(pages_per_run)? * TENSOR_PAGE)
 }
@@ -1104,7 +1106,7 @@ pub(super) fn compile(
     plan["exports"] = emitter.exports;
     plan["chunks"] = Value::Array(emitter.chunks);
     let _ = value_bytes(&plan, b.limits.memory_bytes, 0)?;
-    document(&plan, MAX_PLAN, b, c)
+    document(&plan, usize::try_from(b.limits.output_bytes)?, b, c)
 }
 
 fn new_emitter<'a>(

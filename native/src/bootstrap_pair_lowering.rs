@@ -253,6 +253,7 @@ pub(super) fn lower(
     host: Digest,
     operator: Digest,
     memory: u64,
+    plan_limit: usize,
     review: Option<Review<'_>>,
     witness: Option<Witness<'_>>,
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
@@ -270,7 +271,7 @@ pub(super) fn lower(
     ) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
     let c = AtomicBool::new(false);
-    let mut b = budget(memory, &c)?;
+    let mut b = budget(memory, plan_limit, &c)?;
     b.limits.read_bytes = super::storage::read_window(target.grant.maximum)? + super::storage::read_window(resolver.grant.maximum)?;
     let scope = parse(raw, &mut b)?;
     if scope["schema"] == OPERATIONAL_CREATOR_SCOPE && (review.is_some() || witness.is_some()) {

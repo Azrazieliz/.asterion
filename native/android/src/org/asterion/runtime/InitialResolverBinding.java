@@ -283,7 +283,7 @@ public final class InitialResolverBinding {
         try {
             fingerprint(pinnedOperator);
             byte[] lineage = InitialAcquisition.checked(lineageUtf8, lineageSignature, 256 << 10, pinnedOperator);
-            byte[] plan = InitialAcquisition.checked(planUtf8, planSignature, 6 << 20, pinnedOperator);
+            byte[] plan = InitialAcquisition.checked(planUtf8, planSignature, InitialAcquisition.planLimit(), pinnedOperator);
             return paired(targetRequest, targetSignature, targetProgress, targetProgressSignature, targetHost, targetRoot,
                     targetMaximum, resolverRequest, resolverSignature, resolverProgress, resolverProgressSignature,
                     resolverHost, resolverRoot, resolverMaximum, scopeUtf8, signatureDer, pinnedOperator,
@@ -332,7 +332,7 @@ public final class InitialResolverBinding {
                 targetHost, pinnedOperator);
         try {
             byte[] lineage = InitialAcquisition.checked(lineageUtf8, lineageSignature, 256 << 10, pinnedOperator);
-            byte[] plan = InitialAcquisition.checked(planUtf8, planSignature, 6 << 20, pinnedOperator);
+            byte[] plan = InitialAcquisition.checked(planUtf8, planSignature, InitialAcquisition.planLimit(), pinnedOperator);
             return paired(targetRequest, targetSignature, targetProgress, targetProgressSignature, targetHost, targetRoot,
                     targetMaximum, resolverRequest, resolverSignature, resolverProgress, resolverProgressSignature,
                     resolverHost, resolverRoot, resolverMaximum, scopeUtf8, signatureDer, pinnedOperator,

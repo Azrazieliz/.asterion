@@ -25,6 +25,9 @@ public final class InitialAcquisition {
     static int progressLimit() {
         return (int)Math.min(64L << 20, Math.max(2L << 20, Runtime.getRuntime().maxMemory() / 32));
     }
+    // The native stage ABI needs room for independent host-only fields.
+    // Never use the package or tensor length as a resident-memory grant.
+    static int planLimit() { return Math.min(62 << 20, Math.max(6 << 20, progressLimit())); }
     static int requestLimit() { return progressLimit() / 2; }
 
     static void admitCopy(int count) throws IOException {
@@ -281,7 +284,7 @@ public final class InitialAcquisition {
             if (MessageDigest.isEqual(operator, fingerprint(pinnedLocalKey)))
                 throw new IOException("E_PERMISSION: separate operator enrollment required");
             byte[] lineage = checked(lineageUtf8, lineageSignature, 256 << 10, pinnedOperatorKey);
-            byte[] plan = checked(planUtf8, planSignature, 6 << 20, pinnedOperatorKey);
+            byte[] plan = checked(planUtf8, planSignature, InitialAcquisition.planLimit(), pinnedOperatorKey);
             byte[] checker = new byte[0], signature = new byte[0], statement = new byte[0];
             if (pinnedCheckerKey != null || checkerUtf8 != null || checkerSignature != null) {
                 byte[] observer = fingerprint(pinnedCheckerKey);
