@@ -15,6 +15,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_action_forms.rs"]mod action_forms;
 #[path="native_structural_correction.rs"]mod structural_correction;
 #[path="native_recognition_correction.rs"]mod recognition_correction;
+#[path="native_identification_route.rs"]mod identification_route;
 #[path="native_animation_interface.rs"]mod animation_interface;
 #[path="native_planar_animation_interface.rs"]mod planar_animation_interface;
 #[path="native_spatial_animation_interface.rs"]mod spatial_animation_interface;
@@ -1260,6 +1261,7 @@ impl NativeSession {
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeAnimationSequence"=>self.animation_sequence(&q,&mut b,cancel.clone()),
             "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),
+            "nativeIdentificationEvidence"=>self.identification_evidence(&q,&mut b,cancel.clone()),
             "nativeSoundSequence"=>self.sound_sequence(&q,&mut b,cancel.clone()),
             "nativeVoicePhrase"=>self.voice_phrase(&q,&mut b,cancel.clone()),
             "nativeLearningOrigin"=>self.learning_origin(&q,&mut b),
