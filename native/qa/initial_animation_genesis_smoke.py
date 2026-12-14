@@ -387,7 +387,14 @@ def exercise(handle, request, spans, plan, limits, revision):
     continued = window(previous=prior, anchor=pixels[:64].hex(), recall=0.25)
     assert continued['splice'] == 2 and continued['boundaryResidual'] >= 0
     assert len(bytes.fromhex(continued['orderedRgba'])) == 128
-    for invalid in [dict(previous=prior[:-2]), dict(anchor='ff'),
+    keys = {'from': pixels[:64].hex(), 'to': pixels[-64:].hex(), 'duration': 3, 'offset': 0}
+    directed = window(keys=keys)
+    assert directed['sourceConditioned'] and directed['keyframeSpace'] == 'unprojected-scene-plate/1'
+    assert directed['orderedRgba'][:128] == keys['from'] and directed['orderedRgba'][256:384] == keys['to']
+    joined = window(previous=prior, keys=dict(keys, offset=2))
+    assert joined['orderedRgba'][:128] == keys['to']
+    for invalid in [dict(previous=prior[:-2]), dict(anchor='ff'), dict(keys=dict(keys, offset=2)),
+                    dict(keys=dict(keys, duration=0)), dict(keys=dict(keys, to='00')),
                     dict(previous=prior, anchor=pixels[:64].hex(), recall=2),
                     dict(expected='ff'*32), dict(mode='overwrite')]:
         try:

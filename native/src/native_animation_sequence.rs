@@ -56,6 +56,67 @@ fn splice(clip:&mut [u8],prior:&[u8],stride:usize,b:&mut Budget<'_>)->Result<(us
     Ok((start,libm::sqrt(best.1/stride as f64)/255.))
 }
 
+// Two approved drawings can bracket a physical shot interval. Interpolate
+// encoded source features on the temporal axis of E04's actual learned
+// representation, not a series of independent cross-faded still images.
+struct KeyFrames{opening:Vec<u8>,closing:Option<Vec<u8>>,offset:usize,duration:usize}
+impl KeyFrames{
+    fn read(value:&Value,stride:usize,continued:bool,b:&mut Budget<'_>)->Result<Self>{
+        let duration=positive(&value["duration"])?;
+        let offset=usize::try_from(value["offset"].as_u64().ok_or("E_CLOCK: key offset")?)?;
+        if duration>u32::MAX as usize||offset>=duration||continued!=(offset!=0){
+            return Err("E_CLOCK: actual E04 key interval".into())
+        }
+        let picture=|name:&str|super::canvas::bytes(operative::field(value,name)?,stride);
+        b.charge(stride as u64*24,0)?;
+        let opening=picture("from")?;
+        let closing=value.get("to").map(|_|picture("to")).transpose()?;
+        if duration==1&&closing.as_ref().is_some_and(|v|v!=&opening){
+            return Err("E_CLOCK: different keyframes cannot occupy one instant".into())
+        }
+        Ok(Self{opening,closing,offset,duration})
+    }
+    fn guide(&self,projected:&mut Value,target:&Value,frames:usize,axes:&[Value],n:usize,b:&mut Budget<'_>)->Result<()>{
+        let time=positive(&axes[2])?;
+        let plane=product(&[positive(&axes[3])?,positive(&axes[4])?])?;
+        b.charge(n as u64*40,0)?;
+        for i in 0..n{
+            let t=(i/plane)%time;
+            let position=if time==1{0.5}else{t as f64/(time-1)as f64};
+            let u=((self.offset as f64+position*(frames-1)as f64)/(self.duration-1).max(1)as f64).min(1.);
+            let weight=u*u*(3.-2.*u);
+            let first=finite(&projected["values"][i])?;
+            let last=finite(&target["values"][i])?;
+            projected["values"][i]=json!((first+(last-first)*weight)as f32);
+        }
+        Ok(())
+    }
+    // Preserve the actual endpoint bytes after decoding. Distribute only
+    // the endpoint error over the current learned interval, with zero
+    // endpoint slope and no change to the preceding window or other cuts.
+    fn constrain(&self,clip:&mut [u8],stride:usize,b:&mut Budget<'_>)->Result<()>{
+        let used=(clip.len()/stride).min(self.duration-self.offset);
+        if used==0{return Err("E_CLOCK: no covered E04 key interval".into())}
+        let opening=(self.offset==0).then_some(self.opening.as_slice());
+        let closing=self.closing.as_deref().filter(|_|self.offset+used==self.duration);
+        if opening.is_none()&&closing.is_none(){return Ok(())}
+        b.charge(stride as u64*used as u64*32,0)?;
+        let first=clip[..stride].to_vec();
+        let last=clip[(used-1)*stride..used*stride].to_vec();
+        for (frame,row) in clip.chunks_exact_mut(stride).take(used).enumerate(){
+            b.check()?;
+            let t=frame as f64/(used-1).max(1)as f64;
+            let v=if used==1&&closing.is_some(){1.}else{t*t*(3.-2.*t)};
+            for (i,pixel) in row.iter_mut().enumerate(){
+                let a=opening.map_or(0.,|p|p[i]as f64-first[i]as f64);
+                let z=closing.map_or(0.,|p|p[i]as f64-last[i]as f64);
+                *pixel=(*pixel as f64+(1.-v)*a+v*z).round().clamp(0.,255.)as u8;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl NativeSession{
     fn animation_head(&self,op:&str,b:&mut Budget<'_>)->Result<Value>{
         let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed E04 operation")?.object.to_string();
@@ -147,6 +208,7 @@ impl NativeSession{
         drop(noise);
         let prior=q.get("previous").map(|_|super::canvas::bytes(operative::field(q,"previous")?,stride*2)).transpose()?;
         let anchor=q.get("anchor").map(|_|super::canvas::bytes(operative::field(q,"anchor")?,stride)).transpose()?;
+        let keys=q.get("keys").map(|row|KeyFrames::read(row,stride,prior.is_some(),b)).transpose()?;
         let condition=|rgba:&[u8],b:&mut Budget<'_>|->Result<Value>{
             b.charge(stride as u64*16,0)?;
             let values=(0..4).flat_map(|k|rgba.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>();
@@ -157,7 +219,7 @@ impl NativeSession{
             }
             Ok(projected)
         };
-        let field=if let Some(source)=prior.as_deref().map(|p|&p[stride..]).or(anchor.as_deref()){
+        let field=if let Some(source)=prior.as_deref().map(|p|&p[stride..]).or_else(||keys.as_ref().map(|k|k.opening.as_slice())).or(anchor.as_deref()){
             let mut projected=condition(source,b)?;
             // Reintroduce the stable appearance in feature space rather than
             // replacing the current pose with a repeated copy of frame zero.
@@ -169,6 +231,12 @@ impl NativeSession{
                     let a=finite(&projected["values"][i])?;
                     let z=finite(&recall["values"][i])?;
                     projected["values"][i]=json!(((1.-gain)*a+gain*z)as f32);
+                }
+            }
+            if let Some(keys)=&keys{
+                if let Some(ref target)=keys.closing{
+                    let final_features=condition(target,b)?;
+                    keys.guide(&mut projected,&final_features,frames,axes,latents,b)?;
                 }
             }
             args["source"]=projected;"flow-source"
@@ -187,6 +255,11 @@ impl NativeSession{
         }
         let (start,loss)=if let Some(ref previous)=prior{splice(&mut rgba,previous,stride,b)?}else{(0,0.)};
         b.charge(samples as u64*12,0)?;b.check()?;
+        if let Some(keys)=&keys{
+            result["decodedBeforeKeysSha256"]=json!(format!("{:x}",Sha256::digest(&rgba[start*stride..])));
+            keys.constrain(&mut rgba[start*stride..],stride,b)?;
+            result["keyframeSpace"]=json!("unprojected-scene-plate/1");
+        }
         let emitted=&rgba[start*stride..];
         result["sourceConditioned"]=json!(field=="flow-source");
         result["splice"]=json!(start);

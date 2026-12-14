@@ -2129,6 +2129,9 @@ pub(crate) fn gif_clock_range(source:&mut impl ImageByteSource,b:&mut Budget,c:&
     animation_window::indexed_gif_clock(source,b,c)
 }
 
+#[path="native_phone_apng.rs"]mod phone_apng;
+pub(crate) use phone_apng::visit_ordered_apng;
+
 /// Display the same selected timeline frame from a verified range source,
 /// without staging all encoded bytes or decoding rasters after selection.
 pub(crate) fn gif_preview_range(source:&mut impl ImageByteSource,milliseconds:u64,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{

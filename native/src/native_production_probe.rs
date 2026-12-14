@@ -5,6 +5,7 @@ use super::*;
 #[path="native_phone_edition.rs"]mod edition;
 #[path="native_phone_pcm.rs"]mod phone_pcm;
 #[path="native_phone_sound.rs"]mod phone_sound;
+#[path="native_phone_animation.rs"]mod phone_animation;
 #[path="native_phone_output.rs"]mod phone_output;
 #[path="native_probe_motion.rs"]mod motion_evidence;
 
@@ -580,6 +581,9 @@ impl NativeSession{
                 operative::field(rule,"revision")?;
             }
         }
+        if profile==4&&q.get("editionTarget").is_some()&&q["editionTarget"]!="window"{
+            return phone_animation::observe(self,q,pcm.ok_or("E_EVIDENCE: sealed APNG")?,None,b,&cancel)
+        }
         if profile==5&&q.get("editionTarget").is_some(){
             if pcm.is_none()||target["signal"]!="exported-pcm/1"||target["sampleRate"]!=16000{
                 return Err("E_EVIDENCE: complete Sound edition requires isolated reference PCM".into())
@@ -625,6 +629,9 @@ impl NativeSession{
                 })?
             }else{call(&format!("produce/{op}"),input,b)?};
             if replay||preview{return visible(&r,b)}
+            if profile==4&&q.get("editionTarget").is_some(){
+                return phone_animation::observe(self,q,pcm.ok_or("E_EVIDENCE: sealed APNG")?,Some(&r),b,&cancel)
+            }
             let p=&r["objects"][1]["payload"];
             if !p.is_object(){return Err("E_INCOMPLETE: missing operational observation".into())}
             let (errors,scope)=match profile{

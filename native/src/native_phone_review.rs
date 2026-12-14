@@ -256,8 +256,10 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
             let cap=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: sealed observation input")?;
             b.with_memory_cap(cap,|b|{
                 let session=open(q,side,b)?;
-                let pcm=modalities::pcm(a,&probe["target"],b)?;
-                let mut value=session.phone_observe(&probe,pcm,b,flag)?;
+                let reference=if q["profile"]=="E04"&&q.get("edition").is_some(){
+                    Some(modalities::animation(a,&probe["target"],b)?)
+                }else{modalities::pcm(a,&probe["target"],b)?};
+                let mut value=session.phone_observe(&probe,reference,b,flag)?;
                 if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
                 Ok(value)
             })
@@ -495,6 +497,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="911443f337251bc7dd2c27c3733adf4d183923bea332e3039232104cddaa8594"&&
             !(allocation.policy.evaluator_revision=="cda814916096106e4dd27dbc2faa62685e02bbcba23732237a18ed906d59cce7"&&
                 !(q["profile"]=="E05"&&q.get("edition").is_some()))&&
             allocation.policy.evaluator_revision!="4bccc7d27b4904d22f7bc975cf6a6999ef1d01d1663ce260830076c067c32b56"&&

@@ -132,7 +132,7 @@ impl Contract {
         if self.baseline!=old.candidate||self.baseline_sha256!=old.candidate_sha256||self.profile!=old.profile||
             self.baseline_architecture!=old.candidate_architecture||
             !(self.dependencies_before==old.dependencies_after||
-                (self.activation=="whole_revision"&&old.activation=="whole_revision"&&matches!(self.profile.as_str(),"E03"|"E05"|"E06")&&
+                (self.activation=="whole_revision"&&old.activation=="whole_revision"&&matches!(self.profile.as_str(),"E03"|"E04"|"E05"|"E06")&&
                     same_inventory(&self.dependencies_before,&old.dependencies_after))) {
             return Err("E_STALE: competence predecessor identity or dependency vector".into());
         }

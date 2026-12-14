@@ -6,7 +6,7 @@ use sha2::{Digest as _,Sha256};
 
 impl NativeSession{
     pub(crate) fn phone_edition(&self,profile:&str,resolver:&str,b:&mut Budget<'_>)->Result<()>{
-        let role=match profile{"E03"=>"produce/geometry","E05"=>"produce/sound","E06"=>"produce/voice",
+        let role=match profile{"E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice",
             _=>return Err("E_SCOPE: complete production observer unavailable".into())};
         let m=&self.source.reader.manifest().manifest;
         if m.exports.keys().filter(|name|name.starts_with("produce/")).map(String::as_str).collect::<Vec<_>>()!=[role]{
@@ -181,7 +181,7 @@ impl NativeSession{
                 .ok_or("E_INCOMPLETE: resolver record")?
         };
         let pin=format!("{}:{}",self.source.revision(),resolver_hash);
-        let role=match profile{"E03"=>"produce/geometry","E05"=>"produce/sound","E06"=>"produce/voice",
+        let role=match profile{"E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice",
             _=>return Err("E_SCOPE: unsupported interpreted export".into())};
         let lease=self.lease();
         let task=operative::digest("phone-resolution-input",&json!([profile,utterance]))?;
@@ -211,6 +211,10 @@ impl NativeSession{
         if fields.len()!=if profile=="E06"{3}else{2}{return Err("E_SCOPE: unexpected interpreter fields".into())}
         let mut case=json!({"brief":operative::field(&intent["inputs"],"instruction")?});
         if profile=="E03"{case["argument"]=json!(operative::field(&intent["inputs"],"construction")?);}
+        else if profile=="E04"{
+            let rate=intent["inputs"]["frameRate"].as_u64().filter(|n|(1..=65535).contains(n)).ok_or("E_CLOCK: resolved frame rate")?;
+            case["argument"]=json!(rate);
+        }
         else if profile=="E05"{case["argument"]=json!(operative::field(&intent["inputs"],"score")?);}
         else{
             if !intent["inputs"]["phones"].is_array()||!intent["inputs"]["notes"].is_array(){

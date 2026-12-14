@@ -27,6 +27,8 @@ pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
     match profile{
         "E03"=>Ok(Scope{whole,profile:"E03",role:"produce/geometry",metric:"exported-shape-loss",
             check:"preserve-reopened-surface-and-rig",instrument:"measured-geometry-and-reopened-glb"}),
+        "E04"=>Ok(Scope{whole,profile:"E04",role:"produce/animation",metric:"displayed-motion-and-continuity",
+            check:"protect-timing-camera-coverage-and-regional-paths",instrument:"complete-independent-apng-sequence"}),
         "E05"=>Ok(Scope{whole,profile:"E05",role:"produce/sound",metric:"delivered-arrangement-path",
             check:"protect-stereo-window-continuation-and-return",instrument:"sealed-wav-and-arranged-pcm24"}),
         "E06"=>Ok(Scope{whole,profile:"E06",role:"produce/voice",metric:"delivered-vocal-path",
@@ -36,6 +38,7 @@ pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
 }
 impl Scope{
     pub fn conditions(&self,rows:&[Value])->Result<BTreeSet<String>>{
+        if self.whole&&self.profile=="E04"{return Ok(BTreeSet::from(["window".into(),"camera".into(),"cuts".into()]))}
         if self.whole&&self.profile=="E05"{return Ok(BTreeSet::from(["window".into(),"development".into(),"reprise".into()]))}
         if self.whole&&self.profile=="E06"{return Ok(BTreeSet::from(["automatic-speech".into(),"speech".into(),"singing".into()]))}
         if self.profile=="E06"{return Ok(BTreeSet::from(["speech".into(),"singing".into()]))}
@@ -47,6 +50,11 @@ impl Scope{
                 Some("K01")=>"K01",Some("K02")=>"K02",Some("K03")=>"K03",Some("K04")=>"K04",
                 Some("K05")=>"K05",Some("K06")=>"K06",Some("K07")=>"K07",
                 _=>return Err("E_TYPE: expected Knowledge family".into())
+            }
+        }else if self.whole&&self.profile=="E04"{
+            match row["target"].as_str(){
+                Some("window")=>"window",Some("camera")=>"camera",Some("cuts")=>"cuts",
+                _=>return Err("E_TYPE: unsupported Animation condition".into())
             }
         }else if self.whole&&self.profile=="E05"{
             match row["target"].as_str(){
@@ -67,6 +75,8 @@ pub(super) fn revision()->String{
         include_bytes!("native_probe_motion.rs").as_slice(),include_bytes!("native_probe_topology.rs").as_slice(),
         include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),include_bytes!("native_phone_edition.rs").as_slice(),include_bytes!("operative/conversation.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
         include_bytes!("native_phone_sound.rs").as_slice(),include_bytes!("native_sound_sequence.rs").as_slice(),include_bytes!("native_sound_controls.rs").as_slice(),
+        include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
+        include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
         include_bytes!("native_competence.rs").as_slice()].concat())
 }
 fn physical(s:&str)->Result<()>{
@@ -126,7 +136,9 @@ pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
     // pairing, or seed. Only the E08 image is a producer input.
     if s.whole&&row["case"].get("utterance").is_some(){
         let request=normalized(operative::field(&row["case"],"utterance")?);
-        let input=if s.profile=="E05"{
+        let input=if s.profile=="E04"{
+            operative::digest("phone-directed-request/1",&json!([s.profile,request,row["direction"]]))?
+        }else if s.profile=="E05"{
             operative::digest("phone-arranged-request/1",&json!([s.profile,request,row["schedule"]]))?
         }else{operative::digest("phone-observed-request/1",&json!([s.profile,request]))?};
         return Ok((operative::digest("phone-interpreted-source/1",&json!([input,row["case"],row["target"],row["media"],row["source"]]))?,input))
@@ -153,7 +165,26 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
             keys.insert(format!("text:{tag}"));
         }
     }
-    if matches!(s.profile,"E01"|"E02"|"E05"|"E06"|"E08"){
+    if s.whole&&s.profile=="E04"{
+        let page=media(a,row,b)?;
+        let witness=&page["target"];
+        if witness["apng"]!=row["source"]||witness["bytes"]!=row["apngBytes"]{
+            return Err("E_INTEGRITY: Animation source binding".into())
+        }
+        let file=animation(a,witness,b)?;
+        let pixels=crate::native_session::NativeSession::phone_animation_admit(row,witness,file,b)?;
+        for digest in [operative::field(row,"source")?,operative::field(row,"media")?,pixels.as_str()]{
+            physical(digest)?;
+            if excluded.contains(digest){return Err("E_EVIDENCE: exposed Animation or displayed frames".into())}
+            keys.insert(format!("source:{digest}"));
+        }
+        for shot in row["direction"]["shots"].as_array().ok_or("E_TYPE: shot list")?{
+            let text=operative::field(shot,"instruction")?;
+            let key=hash(normalized(text).as_bytes());
+            if excluded.contains(&key)||excluded.contains(&hash(text.as_bytes())){return Err("E_EVIDENCE: exposed shot direction".into())}
+            keys.insert(format!("text:{key}"));
+        }
+    }else if matches!(s.profile,"E01"|"E02"|"E05"|"E06"|"E08"){
         let page=media(a,row,b)?;
         for tag in ["source","media"]{
             let digest=operative::field(row,tag)?;physical(digest)?;
@@ -300,6 +331,10 @@ pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b
     let mut probe=json!({"expected":q["target"][side],"namespace":q["target"]["namespace"],
         "case":row["case"],"profile":p,"seed":vec![0u8;32]});
     if !historical{probe["target"]=row["target"].clone();}
+    if p=="E04"&&!historical&&q.get("edition").is_some(){
+        probe["direction"]=row["direction"].clone();
+        probe["target"]=media(a,row,b)?["target"].clone();
+    }
     if p=="E05"&&!historical&&q.get("edition").is_some(){probe["soundSchedule"]=row["schedule"].clone();}
     if p=="E08"||(!historical&&matches!(p,"E01"|"E02"|"E05"|"E06")){
         let mut page=media(a,row,b)?;
@@ -320,6 +355,11 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
     if s.whole&&x("verifiedExport")?!=1.{return Err("E_INCOMPLETE: verified export required".into())}
     let loss=match s.profile{
         "E03" if s.whole=>(x("width")?+x("height")?+x("depth")?+x("exportCentroid")?+bounded(x("exportArea")?))/5.,
+        "E04" if s.whole=>{
+            if x("displayFrames")?<4.{return Err("E_INCOMPLETE: complete Animation required".into())}
+            (bounded(x("trajectoryError")?)+bounded(x("stepError")?)+bounded(x("regionalMotion")?)+bounded(x("accelerationError")?)+
+                x("appearance")?+x("flicker")?+x("anchorDrift")?+x("edgeLoss")?)/8.
+        },
         "E05" if s.whole=>{
             if x("durationSamples")?!=0.||x("exportedSamples")?<128.{
                 return Err("E_INCOMPLETE: complete Sound clock required".into())
@@ -362,6 +402,11 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
     };
     if s.whole{
         if s.profile=="E03"&&(!clean(&["collapsedUV"])?||!guard(&["areaDistortion","exportCentroid","exportArea"])?){return Ok(false)}
+        if s.profile=="E04"{
+            return Ok(read(left,"displayFrames")?==read(right,"displayFrames")?&&clean(&["untrackedRegions"])?&&
+                guard(&["trajectoryError","worstFrame","stepError","accelerationError","regionalMotion","motionResidual",
+                    "unresolvedFraction","appearance","worstPicture","edgeLoss","alphaError","flicker","anchorDrift"])?)
+        }
         if s.profile=="E05"&&(!clean(&["durationSamples"])?||read(left,"exportedSamples")?!=read(right,"exportedSamples")?||
             (left.get("maxSampleJump").is_some()||right.get("maxSampleJump").is_some())&&!guard(&["maxSampleJump"])?){return Ok(false)}
         if s.profile=="E06"&&(!clean(&["phoneSequenceErrors"])?||!guard(&["clippedFraction"])?){return Ok(false)}
@@ -424,4 +469,28 @@ pub(super) fn pcm(a:&Authority,wave:&Value,b:&mut Budget<'_>)->Result<Option<Fil
     }
     if format!("{:x}",digest.finalize())!=pin{return Err("E_INTEGRITY: sealed PCM changed".into())}
     f.rewind()?;Ok(Some(f))
+}
+
+
+// Only evaluator-owned, hash-addressed APNG originals. The range decoder
+// checks the same immutable bytes again after its final presentation read.
+pub(super) fn animation(a:&Authority,witness:&Value,b:&mut Budget<'_>)->Result<File>{
+    use std::io::Seek;
+    let pin=operative::field(witness,"apng")?;physical(pin)?;
+    let dir=a.root.join("media");
+    let path=dir.join(format!("{pin}.apng"));
+    if dir.symlink_metadata()?.file_type().is_symlink()||!path.symlink_metadata()?.is_file(){
+        return Err("E_PERMISSION: isolated Animation original required".into())
+    }
+    let mut file=File::open(path)?;
+    let mut left=file.metadata()?.len();
+    if left==0||witness["bytes"]!=left{return Err("E_SHAPE: Animation original extent".into())}
+    let mut digest=Sha256::new();let mut block=[0u8;65536];
+    while left>0{
+        let n=left.min(block.len()as u64);
+        b.charge(n*8,n)?;
+        file.read_exact(&mut block[..n as usize])?;digest.update(&block[..n as usize]);left-=n;
+    }
+    if format!("{:x}",digest.finalize())!=pin{return Err("E_INTEGRITY: sealed APNG changed".into())}
+    file.rewind()?;Ok(file)
 }

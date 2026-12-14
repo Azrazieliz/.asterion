@@ -145,3 +145,61 @@ pub(super) fn measure(p:&Value,target:&Value,b:&mut Budget<'_>)->Result<Value>{
     }
     Ok(observation)
 }
+
+// Whole-production measurements operate on displayed RGBA (not the raw
+// generator tensor). Motion is reset at a declared cut, but not a native
+// window seam. Hidden RGB in fully transparent pixels cannot fake a track.
+#[derive(Default)]
+pub(super) struct Tracker{previous:Option<Vec<Level>>}
+#[derive(Clone,Copy,Default)]
+pub(super) struct Transition{
+    pub shift:[f64;2],pub regions:[[f64;2];4],pub unresolved:f64,pub residual:f64,pub unsupported:usize,
+}
+impl Tracker{
+    pub(super) fn delivered(&mut self,frame:&[u8],width:usize,height:usize,cut:bool,b:&mut Budget<'_>)->Result<Transition>{
+        let n=width.checked_mul(height).filter(|n|*n<=usize::MAX/4).ok_or("E_LIMIT: display pixels")?;
+        if width<8||height<8||frame.len()!=4*n||n>observation_capacity(b,192)?{
+            return Err("E_SHAPE: complete observable RGBA presentation required".into())
+        }
+        let mut values=vec![0.;n*3];
+        for (i,px) in frame.chunks_exact(4).enumerate(){
+            if i%1024==0{b.charge(1024*24,0)?;}
+            for c in 0..3{values[c*n+i]=f64::from(px[c])*f64::from(px[3])/65025.;}
+        }
+        let current=pyramid(0,1,width,height,&values,b)?;
+        drop(values);
+        let mut step=Transition::default();
+        if !cut{
+            let previous=self.previous.as_ref().ok_or("E_INCOMPLETE: missing previous frame")?;
+            let mut cells=[0usize;4];
+            let mut axes=[Vec::<f64>::new(),Vec::new()];
+            let mut total=0usize;
+            for y in (3..height-3).step_by(3){
+                for x in (3..width-3).step_by(3){
+                    total+=1;
+                    let Some(a)=correspondence(previous,&current,x as f64,y as f64,b)?else{continue};
+                    let Some(z)=correspondence(&current,previous,x as f64+a.shift[0],y as f64+a.shift[1],b)?else{continue};
+                    if (0..2).any(|axis|(a.shift[axis]+z.shift[axis]).abs()>1.){continue}
+                    let k=(y*2/height)*2+x*2/width;cells[k]+=1;
+                    step.residual+=a.residual;
+                    for axis in 0..2{
+                        let shift=a.shift[axis]/[width,height][axis]as f64;
+                        axes[axis].push(shift);step.regions[k][axis]+=shift;
+                    }
+                }
+            }
+            let count=axes[0].len();
+            if count==0{return Err("E_AMBIGUOUS: missing bidirectional frame support".into())}
+            b.charge(count as u64*(count.ilog2()as u64+1)*16,0)?;
+            step.unresolved=(total-count)as f64/total as f64;
+            step.residual/=count as f64;
+            step.shift=axes.map(|mut v|{v.sort_by(f64::total_cmp);(v[count/2]+v[(count-1)/2])*0.5});
+            for i in 0..4{
+                if cells[i]==0{step.unsupported+=1;}
+                for axis in 0..2{step.regions[i][axis]/=cells[i].max(1)as f64;}
+            }
+        }
+        self.previous=Some(current);
+        Ok(step)
+    }
+}
