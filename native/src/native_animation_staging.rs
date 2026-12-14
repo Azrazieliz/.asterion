@@ -22,20 +22,9 @@ pub(in super::super) fn reserve(q:&Value,stride:usize)->Result<u64>{
 
 #[derive(Clone,Copy)]
 struct Key{at:usize,channels:[f64;6]}
-struct Plane{
-    index:usize,id:String,digest:String,art:Vec<u8>,light:bool,ease:bool,path:Vec<Key>,
-    center:[f64;3],scale:f64,cos:f64,sin:f64,gain:f64,
-    sampled:u64,unblocked:u64,first:Option<usize>,last:Option<usize>,
-}
-impl Plane{
-    fn read(index:usize,row:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
-        let id=operative::field(row,"id")?;
-        if id.len()!=36||!id.bytes().enumerate().all(|(i,c)|match i{
-            8|13|18|23=>c==b'-',_=>c.is_ascii_hexdigit()&&!c.is_ascii_uppercase()
-        }){return Err("E_TYPE: E04 stable entity identifier".into())}
-        let light=match operative::field(row,"blend")?{
-            "over"=>false,"screen"=>true,_=>return Err("E_TYPE: E04 layer compositing".into())
-        };
+pub(super) struct Movement{ease:bool,path:Vec<Key>}
+impl Movement{
+    pub(super) fn read(row:&Value,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
         let ease=row["ease"].as_bool().ok_or("E_TYPE: E04 path interpolation")?;
         let source=path(row)?;
         if source.len()>duration{return Err("E_CLOCK: redundant E04 object keys".into())}
@@ -55,15 +44,9 @@ impl Plane{
             keys.push(Key{at,channels});
         }
         if keys[0].at!=0{return Err("E_CLOCK: missing initial object pose".into())}
-        b.charge(stride as u64*24,0)?;b.check()?;
-        let art=super::super::super::canvas::bytes(operative::field(row,"rgba")?,stride)?;
-        let digest=format!("{:x}",Sha256::digest(&art));
-        if operative::field(row,"sha256")?!=digest{return Err("E_IDENTITY: staged plate changed".into())}
-        Ok(Self{index,id:id.to_owned(),digest,art,light,ease,path:keys,
-            center:[0.;3],scale:1.,cos:1.,sin:0.,gain:1.,sampled:0,unblocked:0,first:None,last:None})
+        Ok(Self{ease,path:keys})
     }
-
-    fn pose(&mut self,frame:usize)->Result<()>{
+    pub(super) fn at(&self,frame:usize)->Result<[f64;6]>{
         let next=self.path.partition_point(|k|k.at<=frame);
         let a=self.path[next-1];
         let z=self.path.get(next).copied().unwrap_or(a);
@@ -71,6 +54,34 @@ impl Plane{
         let f=if self.ease{t*t*(3.-2.*t)}else{t};
         let values:[f64;6]=std::array::from_fn(|i|a.channels[i]*(1.-f)+z.channels[i]*f);
         if values.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: animated object pose".into())}
+        Ok(values)
+    }
+}
+struct Plane{
+    index:usize,id:String,digest:String,art:Vec<u8>,light:bool,motion:Movement,
+    center:[f64;3],scale:f64,cos:f64,sin:f64,gain:f64,
+    sampled:u64,unblocked:u64,first:Option<usize>,last:Option<usize>,
+}
+impl Plane{
+    fn read(index:usize,row:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
+        let id=operative::field(row,"id")?;
+        if id.len()!=36||!id.bytes().enumerate().all(|(i,c)|match i{
+            8|13|18|23=>c==b'-',_=>c.is_ascii_hexdigit()&&!c.is_ascii_uppercase()
+        }){return Err("E_TYPE: E04 stable entity identifier".into())}
+        let light=match operative::field(row,"blend")?{
+            "over"=>false,"screen"=>true,_=>return Err("E_TYPE: E04 layer compositing".into())
+        };
+        let motion=Movement::read(row,duration,nearest,b)?;
+        b.charge(stride as u64*24,0)?;b.check()?;
+        let art=super::super::super::canvas::bytes(operative::field(row,"rgba")?,stride)?;
+        let digest=format!("{:x}",Sha256::digest(&art));
+        if operative::field(row,"sha256")?!=digest{return Err("E_IDENTITY: staged plate changed".into())}
+        Ok(Self{index,id:id.to_owned(),digest,art,light,motion,
+            center:[0.;3],scale:1.,cos:1.,sin:0.,gain:1.,sampled:0,unblocked:0,first:None,last:None})
+    }
+
+    fn pose(&mut self,frame:usize)->Result<()>{
+        let values=self.motion.at(frame)?;
         let [x,y,z,size,angle,gain]=values;
         self.center=[x,y,z];self.scale=size;self.gain=gain;
         self.cos=libm::cos(angle.to_radians());self.sin=libm::sin(angle.to_radians());

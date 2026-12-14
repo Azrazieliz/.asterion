@@ -2,6 +2,7 @@
 //! focal plane (in half-image-height units), not inferred 3D geometry.
 //! Unsupported sight lines have transparent coverage, never invented pixels.
 use super::*;
+#[path="native_animation_optics.rs"]pub(super) mod motion;
 #[path="native_animation_staging.rs"]pub(super) mod staging;
 #[path="native_animation_surface.rs"]pub(super) mod surface;
 
@@ -107,20 +108,18 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
         return Err("E_CLOCK: E04 camera interval".into())
     }
     let stride=product(&[w,h,4])?;
-    if q["mode"]=="surface"{return surface::page(q,w,h,total,offset,count,a,z,result,b)}
+    let optics=motion::Path::read(q,total,a,z,b)?;
+    if optics.custom(){result["cameraMotion"]=json!("keyed-staged/1");}
+    if q["mode"]=="surface"{return surface::page(q,w,h,total,offset,count,&optics,result,b)}
     let depth=surface::depth(q,product(&[stride,count,2])?,b)?;
     let mut coverage=[0;2];
     let planes=super::super::canvas::bytes(operative::field(q,"plates")?,product(&[stride,count])?)?;
-    let mut stage=staging::Stage::read(q,stride,total,a[2].min(z[2]),b)?;
+    let mut stage=staging::Stage::read(q,stride,total,optics.nearest,b)?;
     let mut pixels=Vec::new();pixels.try_reserve_exact(planes.len())?;
     let mut holes=Vec::new();holes.try_reserve_exact(count)?;
     for (i,frame) in planes.chunks_exact(stride).enumerate(){
-        let t=(offset+i)as f64/(total-1).max(1)as f64;
-        let fraction=match q["interpolation"].as_str(){
-            Some("linear")=>t,Some("ease")=>t*t*(3.-2.*t),
-            _=>return Err("E_TYPE: camera interpolation".into())
-        };
-        let camera=std::array::from_fn(|j|a[j]*(1.-fraction)+z[j]*fraction);
+        if optics.custom(){b.charge(2048,0)?;}
+        let camera=optics.at(offset+i)?;
         stage.frame(offset+i,b)?;
         let mesh=depth.as_ref().map(|v|&v[i*stride*2..(i+1)*stride*2]);
         let (rgba,unseen)=project(frame,w,h,camera,&mut stage,mesh,&mut coverage,b)?;

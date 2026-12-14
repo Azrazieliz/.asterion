@@ -217,6 +217,13 @@ impl NativeSession{
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
         if q["mode"]=="movie"{return self.animation_movie(q,w,h,result,b)}
         if q["mode"]=="inspect"{b.output(&result)?;return Ok(result)}
+        let (_trajectory,reserve)=if (q["mode"]=="project"||q["mode"]=="surface")&&
+            (q.get("cameraKeys").is_some()||q.get("focus").is_some()){
+            let extra=camera::motion::reserve(q)?;
+            let combined=reserve.checked_add(extra).filter(|&n|n<=b.limits.memory_bytes)
+                .ok_or("E_RESOURCE_EXHAUSTED: E04 optical trajectory")?;
+            (Some(self.reserve_external(extra)?),combined)
+        }else{(None,reserve)};
         if q["mode"]=="surface"{
             let page=camera::surface::reserve(q)?;
             if reserve.checked_add(page).is_none_or(|n|n>b.limits.memory_bytes){

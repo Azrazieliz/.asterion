@@ -419,6 +419,34 @@ def exercise(handle, request, spans, plan, limits, revision):
     assert staged['stageEvidence'][1]['sampled'] == 64 and staged['stageEvidence'][1]['unblocked'] < 64
     assert staged['orderedRgba'] == (stage(pixels[:128], 0, front, back)['orderedRgba'] +
                                      stage(pixels[128:], 2, front, back)['orderedRgba'])
+    bend = [dict(frame=1,pose=tilt)]
+    tracked = dict(front,path=[[0,-.12,0,-.5,.3,0,1],[3,.12,0,-.5,.3,0,1]])
+    follow = {k:tracked[k] for k in ('id','path','ease')}
+    def keyed(raw, offset, **changes):
+        data = dict(mode='project', plates=raw.hex(), offset=offset, count=len(raw)//64,
+                    duration=4, interpolation='ease', to=pose, cameraKeys=bend, focus=follow,
+                    layers=[tracked], **{'from':pose})
+        return window(**dict(data,**changes))
+    frames = keyed(pixels,0)
+    assert frames['cameraMotion']=='keyed-staged/1'
+    assert frames['orderedRgba']==(keyed(pixels[:128],0)['orderedRgba']+
+                                   keyed(pixels[128:],2)['orderedRgba'])
+    # At frame zero the view through the target (x=-.12,z=-.5)
+    # intersects the backdrop at x=-.24. No extra clock for tracking.
+    lead = [0,0,1,-.24,0,0,90]
+    ramp = b''.join(bytes((i*16,0,0,255)) for i in range(16))
+    fixed = stage(ramp,0,tracked)
+    first_focus = window(mode='project',plates=ramp.hex(),offset=0,count=1,
+                         duration=4, interpolation='ease',to=pose,layers=[tracked],**{'from':lead})
+    assert keyed(ramp,0)['orderedRgba']==first_focus['orderedRgba']!=fixed['orderedRgba']
+    for change in [dict(cameraKeys=bend+bend),dict(cameraKeys=[dict(frame=3,pose=tilt)]),
+                   dict(layers=[back]),dict(focus=dict(follow,path=front['path']))]:
+        try:
+            keyed(pixels,0,**change)
+        except Fault:
+            pass
+        else:
+            raise AssertionError('Ambiguous E04 optical path accepted')
     for invalid in [front, dict(back, sha256='00'*32), dict(back, path=[[0,0,0,-1,2,0,1]]),
                     dict(back, path=[[1,0,0,0,2,0,1]]), dict(back, blend='unknown')]:
         try:
@@ -445,7 +473,8 @@ def exercise(handle, request, spans, plan, limits, revision):
     assert '00ff00ff' in seen['orderedRgba']
     covered = window(**dict(scene,layers=[dict(front,path=[[0,0,0,-.7,2,0,1]])]))
     assert covered['surfaceEvidence']['sampled']>0 and covered['surfaceEvidence']['unblocked']==0
-    for change in [dict(offset=1), dict(surface=dict(mesh,consumed=0)),dict(surface=dict(mesh,sha256='0'*64))]:
+    for change in [dict(offset=1),dict(cameraKeys=bend),
+                   dict(focus={k:back[k] for k in ('id','path','ease')}), dict(surface=dict(mesh,consumed=0)),dict(surface=dict(mesh,sha256='0'*64))]:
         try:
             window(**dict(scene,**change))
         except Fault:

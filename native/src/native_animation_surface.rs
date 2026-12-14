@@ -7,9 +7,11 @@ use sha2::Digest as _;
 const FACE:usize=3*5*4;
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn clock(q:&Value)->Result<String>{
-    Ok(digest(&serde_json::to_vec(&json!([
+    let legacy=digest(&serde_json::to_vec(&json!([
         q["from"],q["to"],q["interpolation"],q["duration"],q["offset"],q["count"]
-    ]))?))
+    ]))?);
+    if q.get("cameraKeys").is_none()&&q.get("focus").is_none(){return Ok(legacy)}
+    Ok(digest(&serde_json::to_vec(&json!(["keyed-staged/1",legacy,q["cameraKeys"],q["focus"]]))?))
 }
 pub(in super::super) fn reserve(q:&Value)->Result<u64>{
     let n=operative::field(q,"triangles")?.len();
@@ -242,7 +244,7 @@ impl<'a> SurfaceTrack<'a>{
 }
 
 pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize,
-        eye:[f64;7],end:[f64;7],mut result:Value,b:&mut Budget<'_>)->Result<Value>{
+        optics:&motion::Path,mut result:Value,b:&mut Budget<'_>)->Result<Value>{
     let first=usize::try_from(q["firstTriangle"].as_u64().ok_or("E_RANGE: first triangle")?)?;
     let total_faces=positive(&q["totalTriangles"])?;
     let page=operative::field(q,"triangles")?;
@@ -265,7 +267,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         for &v in &local{
             if (v as f32)as f64!=v{return Err("E_INTEGRITY: planted point is not an exact GLB vertex scalar".into());}
         }
-        let opening=Shot::new(center,diagonal,track.at(0)?,eye)?;
+        let opening=Shot::new(center,diagonal,track.at(0)?,optics.at(0)?)?;
         let world=opening.point(local);
         if !world.iter().all(|v|v.is_finite())||world[2]<=opening.eye[2]||world[2]>0.{
             return Err("E_GEOMETRY: planted point falls outside the shot depth".into())
@@ -313,12 +315,8 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         if !observed&&stop==total_faces{return Err("E_INTEGRITY: no projected triangle uses the exact planted point".into());}
     }
     for (frame,sample) in buffer.chunks_exact_mut(width*2).enumerate(){
-        let t=(offset+frame)as f64/(total-1).max(1)as f64;
-        let u=match q["interpolation"].as_str(){
-            Some("linear")=>t,Some("ease")=>t*t*(3.-2.*t),_=>return Err("E_TYPE: camera interpolation".into())
-        };
-        let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,
-            std::array::from_fn(|k|eye[k]*(1.-u)+end[k]*u))?;
+        if optics.custom(){b.charge(2048,0)?;}
+        let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,optics.at(offset+frame)?)?;
         if let Some((local,world))=anchor{
             shot.pin(local,world)?;
             if check_support{shot.support_plane=Some(world[1]);}
