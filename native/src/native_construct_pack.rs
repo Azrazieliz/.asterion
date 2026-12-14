@@ -7,6 +7,76 @@ pub(super) struct Pack {
     input: std::fs::File,
     offset: u64,
     extent: u64,
+    repeats: Option<Repeats>,
+}
+
+// A compact pack stores only literal bytes followed by a strictly ordered
+// table of (logical offset, length, earlier literal offset) in big-endian
+// u64s. MAX denotes exact zeroes. No expression, path, nested reference or
+// cache lookup is possible. At most one row and one checked chunk are live.
+// The signed logical descriptors are unchanged, including repeated chunks.
+const ROW:u64=24;
+const FORMAT:&str="nexus-verified-pack-runs/1";
+#[derive(Clone,Copy)]
+struct Run{start:u64,bytes:u64,prior:u64}
+struct Repeats{
+    payload:u64,
+    physical:u64,
+    literal:u64,
+    index:u64,
+    expected:[u8;32],
+    digest:Sha256,
+    row:Option<Run>,
+}
+impl Repeats{
+    fn load(&mut self,input:&mut std::fs::File,at:u64,b:&mut operative::Budget<'_>)->Result<()> {
+        if self.row.is_some()||self.index==self.physical{return Ok(())}
+        b.charge(ROW*4,ROW)?;
+        let mut record=[0u8;ROW as usize];
+        input.seek(SeekFrom::Start(self.index))?;
+        input.read_exact(&mut record)?;
+        self.index=self.index.checked_add(ROW).filter(|n|*n<=self.physical).ok_or("E_INTEGRITY: pack run extent")?;
+        self.digest.update(record);
+        let row=Run{start:u64::from_be_bytes(record[..8].try_into()?),
+            bytes:u64::from_be_bytes(record[8..16].try_into()?),
+            prior:u64::from_be_bytes(record[16..].try_into()?)};
+        if row.start<at||!(64..=1<<20).contains(&row.bytes){
+            return Err("E_INTEGRITY: overlapping, empty or oversized pack run".into());
+        }
+        self.row=Some(row);
+        Ok(())
+    }
+    fn expand(&mut self,input:&mut std::fs::File,mut at:u64,end:u64,mut out:&mut [u8],
+              b:&mut operative::Budget<'_>)->Result<()> {
+        while at<end{
+            b.check()?;
+            self.load(input,at,b)?;
+            let next=self.row.map_or(end,|r|r.start.min(end));
+            if next>at{
+                let length=(next-at).min(1<<20);
+                let tail=self.literal.checked_add(length).filter(|n|*n<=self.payload)
+                    .ok_or("E_INTEGRITY: missing private pack literal")?;
+                let (dest,rest)=out.split_at_mut(usize::try_from(length)?);
+                input.seek(SeekFrom::Start(self.literal))?;
+                input.read_exact(dest)?;
+                self.literal=tail;out=rest;at+=length;
+            }else{
+                let row=self.row.take().ok_or("E_INTERNAL: missing pack run")?;
+                if row.start!=at||row.bytes>end-at{return Err("E_INTEGRITY: pack run crosses a signed chunk".into())}
+                let (dest,rest)=out.split_at_mut(usize::try_from(row.bytes)?);
+                if row.prior==u64::MAX{dest.fill(0);}
+                else{
+                    if row.prior.checked_add(row.bytes).is_none_or(|n|n>self.literal){
+                        return Err("E_INTEGRITY: pack run is not an earlier checked literal".into());
+                    }
+                    input.seek(SeekFrom::Start(row.prior))?;
+                    input.read_exact(dest)?;
+                }
+                out=rest;at+=row.bytes;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Pack {
@@ -17,8 +87,11 @@ impl Pack {
         let Some(value) = value else {
             return Ok(None);
         };
+        let compact=value["format"]==FORMAT;
         if value.as_object().is_none_or(|row| {
-            row.len() != 2 || !row.contains_key("path") || !row.contains_key("bytes")
+            !row.contains_key("path") || !row.contains_key("bytes") ||
+                if compact{row.len()!=5||!row.contains_key("payloadBytes")||!row.contains_key("indexSha256")}
+                else{row.len()!=2}
         }) {
             return Err("E_TYPE: exact private source pack locator".into());
         }
@@ -36,14 +109,22 @@ impl Pack {
         }
         let input = std::fs::File::open(path)?;
         let observed = input.metadata()?;
-        if !observed.is_file() || observed.len() != extent {
+        let physical=observed.len();
+        if !observed.is_file()||(!compact&&physical!=extent){
             return Err("E_INTEGRITY: selected private pack extent differs".into());
         }
-        Ok(Some(Self {
-            input,
-            offset: 0,
-            extent,
-        }))
+        let repeats=if compact{
+            let payload=value["payloadBytes"].as_u64().ok_or("E_TYPE: pack payload extent")?;
+            let index=physical.checked_sub(payload).filter(|n|*n>0&&*n%ROW==0)
+                .ok_or("E_INTEGRITY: incomplete private pack index")?;
+            if physical>=extent||index/ROW>(extent-payload)/64||
+                extent.checked_add(index).is_none_or(|n|n>=budget.limits.read_bytes.saturating_sub(budget.read_bytes)){
+                return Err("E_RESOURCE_EXHAUSTED: inadmissible compact pack or read envelope".into())
+            }
+            Some(Repeats{payload,physical,literal:0,index:payload,digest:Sha256::new(),row:None,
+                expected:decode_hex::<32>(operative::field(value,"indexSha256")?)?})
+        }else{None};
+        Ok(Some(Self {input,offset:0,extent,repeats}))
     }
 
     pub(super) fn read(
@@ -91,9 +172,13 @@ impl Pack {
         let n = usize::try_from(length)?;
         let mut data = Vec::new();
         data.try_reserve_exact(n)?;
-        (&mut self.input).take(length).read_to_end(&mut data)?;
-        if data.len() != n
-            || format!("{:x}", Sha256::digest(&data))
+        data.resize(n,0);
+        if let Some(repeats)=&mut self.repeats {
+            repeats.expand(&mut self.input,self.offset,end,&mut data,budget)?;
+        }else{
+            self.input.read_exact(&mut data)?;
+        }
+        if format!("{:x}", Sha256::digest(&data))
                 != operative::field(descriptor, "expectedSha256")?
         {
             return Err("E_INTEGRITY: acquired packed chunk changed".into());
@@ -104,8 +189,16 @@ impl Pack {
 
     pub(super) fn finish(mut self, budget: &mut operative::Budget<'_>) -> Result<()> {
         budget.charge(1, 1)?;
+        let physical=if let Some(r)=self.repeats{
+            if r.row.is_some()||r.index!=r.physical||r.literal!=r.payload||
+                <[u8;32]>::from(r.digest.finalize())!=r.expected{
+                return Err("E_INTEGRITY: incomplete or changed private pack run coverage".into());
+            }
+            self.input.seek(SeekFrom::Start(r.physical))?;
+            r.physical
+        }else{self.extent};
         if self.offset != self.extent
-            || self.input.metadata()?.len() != self.extent
+            || self.input.metadata()?.len() != physical
             || self.input.read(&mut [0u8; 1])? != 0
         {
             return Err(
@@ -161,6 +254,37 @@ mod tests {
         assert!(pack
             .read(&row(0, b"xbc"), ReadLimits::default(), &mut b)
             .is_err());
+        Ok(())
+    }
+
+    fn packed(path:&std::path::Path,prior:u64)->Result<Value>{
+        let mut raw=vec![7u8;64];
+        raw.extend_from_slice(b"end");
+        let mut table=Vec::new();
+        for n in [64u64,64,prior,128,64,u64::MAX]{table.extend_from_slice(&n.to_be_bytes());}
+        raw.extend_from_slice(&table);std::fs::write(path,raw)?;
+        Ok(json!({"path":path,"bytes":195,"format":FORMAT,"payloadBytes":67,
+            "indexSha256":format!("{:x}",Sha256::digest(&table))}))
+    }
+    #[test]
+    fn compact_pack_checks_logical_bytes_and_disallows_nonliteral_references()->Result<()> {
+        let dir=tempfile::tempdir()?;
+        let path=dir.path().join("pack");
+        let cancel=AtomicBool::new(false);
+        let mut b=operative::Budget::new(operative::Limits::default(),&cancel);
+        let mut expected=vec![7u8;128];
+        expected.extend_from_slice(&[0u8;64]);expected.extend_from_slice(b"end");
+        let mut locator=packed(&path,0)?;
+        let mut pack=Pack::open(Some(&locator),&mut b)?.unwrap();
+        assert_eq!(pack.read(&row(0,&expected),ReadLimits::default(),&mut b)?,expected);
+        pack.finish(&mut b)?;
+        locator["indexSha256"]=json!("00".repeat(32));
+        let mut pack=Pack::open(Some(&locator),&mut b)?.unwrap();
+        pack.read(&row(0,&expected),ReadLimits::default(),&mut b)?;
+        assert!(pack.finish(&mut b).is_err());
+        let invalid=packed(&path,64)?;
+        let mut pack=Pack::open(Some(&invalid),&mut b)?.unwrap();
+        assert!(pack.read(&row(0,&expected),ReadLimits::default(),&mut b).is_err());
         Ok(())
     }
 }
