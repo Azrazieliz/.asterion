@@ -29,6 +29,10 @@ pub(super) fn depth(q:&Value,n:usize,b:&mut Budget<'_>)->Result<Option<Vec<u8>>>
     if stage["camera"]!=clock(q)?||stage["consumed"]!=total{
         return Err("E_CLOCK: incomplete surface or changed shot".into())
     }
+    if stage.get("supportPlaneChecked").is_some()&&
+        (stage["supportPlaneChecked"]!=true||stage.get("anchorWorld").is_none()){
+        return Err("E_INTEGRITY: E04 support plane missing its actual planted witness".into())
+    }
     if stage.get("anchorWorld").is_some()||stage.get("anchorObserved").is_some(){
         let world=vecn::<3>(&stage["anchorWorld"])?;
         if stage["anchorObserved"]!=true||world[2]>0.{
@@ -58,7 +62,7 @@ fn turn(degrees:f64)->[f64;2]{let t=degrees.to_radians();[libm::cos(t),libm::sin
 
 struct Shot {
     center:[f64;3],scale:f64,origin:[f64;3],pitch:[f64;2],yaw:[f64;2],roll:[f64;2],
-    eye:[f64;3],right:[f64;3],down:[f64;3],forward:[f64;3],lens:f64,bank:[f64;2],
+    eye:[f64;3],right:[f64;3],down:[f64;3],forward:[f64;3],lens:f64,bank:[f64;2],support_plane:Option<f64>,
 }
 impl Shot{
     fn new(center:[f64;3],diagonal:f64,placement:[f64;7],camera:[f64;7])->Result<Self>{
@@ -72,7 +76,7 @@ impl Shot{
         let down=cross(forward,right);
         Ok(Self{center,scale:span/diagonal,origin:[ox,oy,oz],
             pitch:turn(pitch),yaw:turn(yaw),roll:turn(roll),eye:[x,y,-d],
-            right,down,forward,lens:libm::tan(field.to_radians()*0.5),bank:turn(bank)})
+            right,down,forward,lens:libm::tan(field.to_radians()*0.5),bank:turn(bank),support_plane:None})
     }
     // From glTF (+Y up, -Z view) to shot (+Y down, +Z view).
     fn transform_local(&self,v:[f64;3])->[f64;3]{
@@ -111,6 +115,14 @@ impl Shot{
             return Err("E_GEOMETRY: E03 UV".into())
         }
         let point=self.point([v[0],v[1],v[2]]);
+        // Y grows downward in shot space. For a piecewise planar triangle,
+        // testing all three posed vertices tests the full observed triangle,
+        // even if the camera won't see it. No contact is guessed on the
+        // unobserved back or between sampled poses.
+        if let Some(plane)=self.support_plane{
+            let tolerance=16.*f64::EPSILON*point[1].abs().max(plane.abs()).max(1.);
+            if point[1]>plane+tolerance{return Err("E_CONTACT: posed E04 surface crosses its support plane".into());}
+        }
         let delta:[f64;3]=std::array::from_fn(|k|point[k]-self.eye[k]);
         if !point.iter().all(|x|x.is_finite())||point[2]<=self.eye[2]||point[2]>0.{
             return Err("E_GEOMETRY: surface falls outside the shot depth".into())
@@ -260,6 +272,10 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         }
         Ok((local,world))
     }).transpose()?;
+    let check_support=match q["placement"].get("checkSupport"){
+        None=>false,Some(Value::Bool(true)) if anchor.is_some()=>true,
+        _=>return Err("E_PERMISSION: E04 support requires the actual planted-point scope".into())
+    };
     let camera=clock(q)?;
     let mesh=operative::field(q,"meshSha256")?;
     if mesh.len()!=64||!mesh.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_TYPE: E03 identity".into())}
@@ -273,6 +289,9 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         let before=&q["previousSurface"];
         if before["consumed"]!=first||before["total"]!=total_faces||before["camera"]!=camera||before["geometry"]!=geometry{
             return Err("E_STALE: E03 motion continuation".into())
+        }
+        if check_support&&before["supportPlaneChecked"]!=true{
+            return Err("E_INTEGRITY: E04 support check cannot inherit unchecked prior triangle pages".into())
         }
         if let Some((_local,world))=anchor{
             if vecn::<3>(&before["anchorWorld"])?!=world{return Err("E_CLOCK: E04 planted point changed between pages".into());}
@@ -300,7 +319,10 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         };
         let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,
             std::array::from_fn(|k|eye[k]*(1.-u)+end[k]*u))?;
-        if let Some((local,world))=anchor{shot.pin(local,world)?;}
+        if let Some((local,world))=anchor{
+            shot.pin(local,world)?;
+            if check_support{shot.support_plane=Some(world[1]);}
+        }
         for (k,face) in bytes.chunks_exact(FACE).enumerate(){
             if k%64==0{b.check()?;}
             shot.render(face,sample,&tex,w,h,b)?;
@@ -313,6 +335,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     if let Some((_local,world))=anchor{
         result["surface"]["anchorObserved"]=json!(observed);
         result["surface"]["anchorWorld"]=json!(world);
+        if check_support{result["surface"]["supportPlaneChecked"]=json!(true);}
     }
     b.output(&result)?;Ok(result)
 }
@@ -335,4 +358,17 @@ mod planted_tests{
         }
         assert_ne!(opening.point([0.2,0.1,-0.3]),closing.point([0.2,0.1,-0.3]));
     }
+    #[test]
+    fn the_actual_vertex_cannot_cross_an_opt_in_support_plane(){
+        let mut shot=Shot::new([0.,0.,0.],1.,[0.,0.,-0.5,0.5,0.,0.,0.],
+            [0.,0.,2.,0.,0.,0.,55.]).unwrap();
+        let witness=[0.,-0.2,0.];
+        shot.support_plane=Some(shot.point(witness)[1]);
+        let encode=|y:f32|{
+            [0f32,y,0.,0.,0.].into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>()
+        };
+        assert!(shot.vertex(&encode(-0.1)).is_ok());
+        assert!(shot.vertex(&encode(-0.4)).is_err());
+    }
+
 }

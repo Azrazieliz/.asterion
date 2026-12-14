@@ -142,6 +142,9 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
             // anchor is witnessed by the real projected position stream.
             result["surfaceEvidence"]["anchorObserved"]=q["surface"]["anchorObserved"].clone();
             result["surfaceEvidence"]["anchorWorld"]=q["surface"]["anchorWorld"].clone();
+            if q["surface"].get("supportPlaneChecked").is_some(){
+                result["surfaceEvidence"]["supportPlaneChecked"]=q["surface"]["supportPlaneChecked"].clone();
+            }
         }
     }
     result["unobservedPixels"]=json!(holes);
