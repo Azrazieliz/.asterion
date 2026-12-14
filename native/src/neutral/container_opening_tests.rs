@@ -369,3 +369,30 @@ fn selective_result_cannot_keep_separately_admissible_chunks_under_one_small_gra
     let result=selective_read_metered(&reader,&refs,raw,available+size as u64+1,&cancel,&debit).unwrap();
     assert_eq!(result.len(),2);assert_eq!(paid.get()-before,raw+2*RECORD_BYTES);
 }
+
+#[test]
+fn exact_older_commit_uses_only_its_physical_prefix_and_never_claims_a_preserved_whole_file()->Result<()>{
+    let fixture=fixture()?;let cancel=AtomicBool::new(false);
+    let first=Reader::open_revision(&fixture.path,ReadLimits::default(),fixture.first,|m|fixture.trust.authorize(m))?;
+    let extent=first.commit().committed_end;
+    assert!(extent<first.recovery().physical_bytes);
+    let open=|revision,end|Reader::open_locked_prefix(&fixture.path,ReadLimits::default(),revision,end,
+        |m|fixture.trust.authorize(m),1<<20,&cancel,&|_,_|Ok(()));
+    let mut selected=open(fixture.first,extent)?;
+    assert!(selected.restart_path().is_none());
+    let source=std::fs::read(&fixture.path)?;
+    let expected=Digest(Sha256::digest(&source[..extent as usize]).into());
+    let mut budget=crate::operative::Budget::new(crate::operative::Limits{work:1<<20,read_bytes:1<<20,
+        memory_bytes:32<<20,..Default::default()},&cancel);
+    assert_eq!(selected.locked_commit_digest(&mut budget)?,expected);
+    assert_eq!(budget.read_bytes,extent);
+    assert!(selected.verify_preserved_file(expected,&mut budget).is_err());
+    assert_eq!(selected.preserved_sha256(),None);
+    assert!(open(fixture.last,extent).is_err());
+    assert!(open(fixture.first,extent+1).is_err());
+    assert!(open(fixture.first,extent-1).is_err());
+    assert!(open(fixture.first,source.len() as u64+1).is_err());
+    cancel.store(true,Ordering::Release);
+    assert!(selected.locked_commit_digest(&mut budget).is_err());
+    Ok(())
+}

@@ -636,7 +636,28 @@ impl NativeSession {
             }
             Ok(Digest::from_str(value.as_str().ok_or("E_TYPE: exact preserved baseline digest")?)?)
         }).transpose()?;
-        let mut reader=if let Some(expected)=preserved{
+        let mut reader=if !options["canonicalRead"].is_null(){
+            if inspect||preserved.is_some()||options["compute"]!=false||options["edit"]!=false||
+                !options["signingKeyFile"].is_null()||!options["dependencies"].is_null()||
+                options["construct"]==true||!options["publication"].is_null()||task_runtime.is_some(){
+                return Err("E_PERMISSION: canonical history is a trusted read-only opening".into());
+            }
+            let cap=opening.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: canonical read options")?;
+            let limits=edit::read_limits(cap)?;
+            let pin=&options["canonicalRead"];
+            let opened=opening.with_memory_cap(cap,|b|match pin["mode"].as_str(){
+                Some("head") if options["revision"].is_null()=>crate::native_open::reader_current_locked(path,limits,&trust,b),
+                Some("prefix")=>{
+                    let revision=Digest::from_str(operative::field(options,"revision")?)?;
+                    let expected=Digest::from_str(operative::field(pin,"sha256")?)?;
+                    let end=pin["bytes"].as_u64().ok_or("E_TYPE: retained K07 commit extent")?;
+                    crate::native_open::reader_catalog_prefix(path,limits,revision,end,expected,&trust,b)
+                },
+                _=>Err("E_SCOPE: exact retained K07 prefix or current head required".into()),
+            })?;
+            if opened.manifest().manifest.profile!=Some(Profile::Knowledge(7)){return Err("E_SCOPE: canonical reads require K07".into());}
+            opened
+        }else if let Some(expected)=preserved{
             let cap=opening.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: preserved baseline opening options")?;
             let revision=Digest::from_str(operative::field(options,"revision")?)?;
             let limits=edit::read_limits(cap)?;

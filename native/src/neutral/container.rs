@@ -519,6 +519,56 @@ impl Reader {
         let mut reader=Self::from_backing_metered(file,limits,&authorize,authority,required,Some((maximum_read,cancel)),charge)?;
         reader.preserved_locked=preserved;reader.restart_path=Some(path.to_owned());Ok(reader)
     }
+    /// A selected immutable trailer in an append-only file. The exact
+    /// physical prefix and signed revision are obligatory: no footer scan,
+    /// fallback to a retained logical manifest, or use of successor bytes.
+    /// This historical handle is deliberately not a restart or whole-file pin.
+    pub(crate) fn open_locked_prefix(path:&Path,limits:ReadLimits,revision:Digest,end:u64,
+        authorize:impl Fn(&SignedManifest)->Result<()>,maximum:u64,cancel:&AtomicBool,charge:&OpeningDebit<'_>)->Result<Self>{
+        limits.validate()?;
+        let mut file=Backing::physical(File::open(path)?);
+        file.lock_preserved_file()?;
+        let physical=file.len()?;
+        if end<HEADER_BYTES+TRAILER_BYTES||end>physical{
+            return Err("E_STALE: missing committed prefix".into());
+        }
+        let mut source=MeteredPhysicalRead{file:&mut file,read:0,reserved:0,maximum,cancel,charge};
+        let work=|amount|charge(amount,0);work(256)?;header(&mut source)?;
+        let (commit,directory,manifest,actual)=candidate(&mut source,end-TRAILER_BYTES,end,limits,&authorize,Some(revision),&work)?;
+        let recovery=Recovery{physical_bytes:physical,ignored_tail_bytes:physical-end,rejected_footer_candidates:0,
+            scan_bytes:0,metadata_read_bytes:source.read,metadata_reserved_bytes:source.reserved,retained_logical_revision:false};
+        drop(source);
+        Ok(Self{file:Mutex::new(file),restart_path:None,limits,directory,manifest,revision:actual,commit,
+            authority:AuthorityState::Authorized,recovery,preserved_locked:true,preserved_sha256:None,
+            admitted_indexes:Mutex::new(BTreeMap::new())})
+    }
+    /// Hash the selected committed span on the same locked file. This is
+    /// distinct from verify_preserved_file: it never sets preserved_sha256.
+    pub(crate) fn locked_commit_digest(&self,b:&mut crate::operative::Budget<'_>)->Result<Digest>{
+        b.check()?;
+        let occupied=self.resident_bytes()?.checked_add(32<<10).ok_or("E_LIMIT: committed prefix digest workspace")?;
+        let mut left=self.commit.committed_end;
+        if occupied>b.limits.memory_bytes||left>b.limits.read_bytes.saturating_sub(b.read_bytes)||
+            left>b.limits.work.saturating_sub(b.work){
+            return Err("E_RESOURCE_EXHAUSTED: committed prefix read".into());
+        }
+        if !self.preserved_locked||self.recovery.retained_logical_revision{
+            return Err("E_PERMISSION: exact locked physical commit required".into());
+        }
+        let mut file=self.file.lock().map_err(|_|"E_INTERNAL: locked physical source")?;
+        let physical=self.recovery.physical_bytes;
+        if physical.checked_sub(left)!=Some(self.recovery.ignored_tail_bytes)||file.len()?!=physical{
+            return Err("E_STALE: committed span changed during opening".into());
+        }
+        let mut digest=Sha256::new();let mut block=[0u8;16<<10];
+        file.seek(SeekFrom::Start(0))?;
+        while left!=0{
+            let n=left.min(block.len() as u64);
+            b.charge(n,n)?;file.read_exact(&mut block[..n as usize])?;digest.update(&block[..n as usize]);left-=n;
+        }
+        if file.len()?!=physical{return Err("E_STALE: committed span moved during read".into());}
+        b.check()?;Ok(Digest(digest.finalize().into()))
+    }
     pub fn open(path: impl AsRef<Path>, limits: ReadLimits, authorize: impl Fn(&SignedManifest) -> Result<()>) -> Result<Self> {
         Self::from_file(File::open(path)?, limits, &authorize, AuthorityState::Authorized, None,None)
     }

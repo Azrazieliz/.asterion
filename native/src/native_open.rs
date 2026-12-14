@@ -25,6 +25,22 @@ pub(super) fn reader_current_locked(path:&Path,limits:ReadLimits,trust:&TrustedK
     Reader::open_metered_with_physical_lock(path,limits,None,AuthorityState::Authorized,
         |manifest|trust.authorize_metered(manifest,&|work|charge(work,0)),maximum,cancel,&charge,true)
 }
+/// Only the read-only K07 opening uses this path. The physical extent,
+/// digest, authority and revision must all agree, even after later appends.
+pub(super) fn reader_catalog_prefix(path:&Path,limits:ReadLimits,revision:Digest,end:u64,expected:Digest,
+                                    trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Reader>{
+    let reader={
+        b.check()?;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();
+        let budget=RefCell::new(&mut *b);let charge=|work,read|budget.borrow_mut().charge(work,read);
+        Reader::open_locked_prefix(path,limits,revision,end,|manifest|trust.authorize_metered(manifest,&|work|charge(work,0)),
+            maximum,cancel,&charge)?
+    };
+    if reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Knowledge(7))||
+        reader.locked_commit_digest(b)?!=expected{
+        return Err("E_STALE: exact retained canonical prefix does not match".into());
+    }
+    Ok(reader)
+}
 pub(crate) fn reader_preserved(path:&Path,limits:ReadLimits,revision:Digest,expected:Digest,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Reader>{
     let mut reader={
         b.check()?;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();

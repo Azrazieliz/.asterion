@@ -66,6 +66,32 @@ fn settle(local:&Budget<'_>,outer:&mut Budget<'_>,shared_reads:bool)->Result<()>
     outer.output_bytes=output;outer.branches=branches;Ok(())
 }
 
+/// An embedded research permission belongs to an exact migrated writer,
+/// not every file sharing that namespace. Recheck each effective K07 open:
+/// an already open E09 pane must not outlive a stop-and-restore cycle.
+/// The research intent, owner signature, reviewed aliases and per-operation
+/// head CAS are independent checks; this receipt grants none of them.
+fn require_research_writer(runtime:&Value,taxonomy:&Value,owned:&Value)->Result<()>{
+    let writer=&owned["nativeMigration"];
+    let review=&writer["installedReview"];
+    let grant=&runtime["canonicalWriteScope"];
+    if grant.is_null()&&review.is_null(){return Ok(());}
+    let research=&runtime["research"];
+    let selected=&research["taxonomy"];
+    if writer["mode"]!="local-k07"||writer["legacyWritesEnabled"]!=false||
+        review["schema"]!="asterion.k07-verified-transfer/1"||review["freezeReceipt"]!=writer["freezeReceipt"]||
+        grant["schema"]!="nexus-k07-research-writer/1"||grant["namespace"]!=taxonomy["namespace"]||
+        grant["baseline"]!=writer["preMigrationRevision"]||grant["reviewDigest"]!=review["reviewDigest"]||
+        grant["reviewer"]!=review["issuer"]||grant["freezeReceipt"]!=writer["freezeReceipt"]||
+        grant["reconciliation"]!=writer["lastRecovery"]["reconciliationReceipt"]||
+        grant["researchRevision"]!=selected["revision"]||research["ownerSubmissionGrant"]!=true||
+        research["canonicalAdmissionGrant"]!=true||
+        ["namespace","path","signingKeyFile"].iter().any(|key|selected[*key]!=taxonomy[*key]){
+        return Err("E_AUTHORITY: research admission needs this live reviewed K07 writer and exact opening grant".into());
+    }
+    Ok(())
+}
+
 impl NativeSession{
     fn collection_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("collection")).ok_or("E_PERMISSION: no opening host native collection grant")?;
@@ -129,6 +155,11 @@ impl NativeSession{
         }
         let root=session.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: actual K07 source scope")?;
         let owned=&root["payload"]["data"]["taxonomy"];
+        if write{
+            if let Some(runtime)=self.task_runtime.as_ref().filter(|v|v["research"].is_object()||!v["canonicalWriteScope"].is_null()){
+                require_research_writer(runtime,taxonomy,owned)?;
+            }
+        }
         if !owned["externalAuthority"].is_null(){
             if configuration["externalAssociationGrant"]!=true&&configuration["legacyCanonicalInteropGrant"]!=true{
                 return Err("E_PERMISSION: a standard native K07 workflow cannot target a legacy mirror".into());
@@ -355,5 +386,31 @@ impl NativeSession{
             }
         }
         journal.collection_page(operative::field(run,"id")?,operative::field(run,"scope")?,&run["cursor"],page,&result["receipt"],b)?;Ok(())
+    }
+}
+
+#[cfg(test)]
+mod migrated_research_writer_tests{
+    use super::*;
+    #[test]
+    fn writer_approval_is_not_portable_across_recovery_or_standalone_namesakes()->Result<()>{
+        let selected=json!({"namespace":"taxonomy","path":"private-working-file","signingKeyFile":"owner","revision":"reviewed"});
+        let mut host=json!({"research":{"ownerSubmissionGrant":true,"canonicalAdmissionGrant":true,"taxonomy":selected},
+            "canonicalWriteScope":{"schema":"nexus-k07-research-writer/1","namespace":"taxonomy","baseline":"base",
+                "reviewDigest":"review","reviewer":"other","freezeReceipt":"freeze","researchRevision":"reviewed"}});
+        let mut owned=json!({"nativeMigration":{"mode":"local-k07","legacyWritesEnabled":false,"freezeReceipt":"freeze",
+            "preMigrationRevision":"base","installedReview":{"schema":"asterion.k07-verified-transfer/1",
+                "freezeReceipt":"freeze","reviewDigest":"review","issuer":"other"}}});
+        require_research_writer(&host,&selected,&owned)?;
+        assert!(require_research_writer(&host,&selected,&json!({})).is_err());
+        let mut wrong=selected.clone();wrong["path"]=json!("unrelated");
+        assert!(require_research_writer(&host,&wrong,&owned).is_err());
+        owned["nativeMigration"]["lastRecovery"]=json!({"reconciliationReceipt":"new"});
+        assert!(require_research_writer(&host,&selected,&owned).is_err());
+        host["canonicalWriteScope"]["reconciliation"]=json!("new");
+        require_research_writer(&host,&selected,&owned)?;
+        host["research"]["canonicalAdmissionGrant"]=json!(false);
+        assert!(require_research_writer(&host,&selected,&owned).is_err());
+        Ok(())
     }
 }

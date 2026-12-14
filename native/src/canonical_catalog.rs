@@ -1299,7 +1299,27 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     let profile=projection(&cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/8)?)?)?;
     if profile["id"]!=root.to_string(){return Err("E_INTEGRITY: canonical profile identity".into());}
     held.set(crate::native_program::value_bytes(&profile,memory,0)?.checked_mul(2).filter(|v|*v<memory/3).ok_or("E_RESOURCE_EXHAUSTED: canonical profile/index retention")?);
-    let taxonomy=&profile["payload"]["data"]["taxonomy"];let catalog=Catalog::load(&store,&taxonomy["canonicalIndex"])?;
+    let taxonomy=&profile["payload"]["data"]["taxonomy"];
+    if q["mode"]=="transfer-binding"{
+        let active=&taxonomy["nativeMigration"];
+        let review=&active["installedReview"];
+        require_mutable_native_view(taxonomy)?;
+        if active["mode"]!="local-k07"||active["legacyWritesEnabled"]!=false||
+            review["schema"]!="asterion.k07-verified-transfer/1"||review["readyRevision"]!=active["activationParent"]||
+            review["freezeReceipt"]!=active["freezeReceipt"]||reader.recovery().ignored_tail_bytes!=0||
+            reader.recovery().retained_logical_revision{
+            return Err("E_AUTHORITY: complete active migrated K07 required".into());
+        }
+        let mut result=json!({"schema":"asterion.k07-transfer-binding/1","namespace":namespace.to_string(),
+            "revision":revision,"baseline":active["preMigrationRevision"],"readyRevision":active["activationParent"],
+            "issuer":review["issuer"],"reviewDigest":review["reviewDigest"],"freezeReceipt":review["freezeReceipt"],
+            "reconciliation":active["lastRecovery"]["reconciliationReceipt"],
+            "bytes":reader.commit().committed_end,"ownerWrite":false});
+        drop(store);drop(profile);drop(chunk);
+        result["sha256"]=json!(reader.locked_commit_digest(budget)?.to_string());
+        budget.output(&result)?;return Ok(result);
+    }
+    let catalog=Catalog::load(&store,&taxonomy["canonicalIndex"])?;
     let mode=operative::field(q,"mode")?;let mut entries=Vec::new();let mut next=Value::Null;let mut count:u64;let mut state="available";
     if mode=="namespaces"{
         let wanted=q["name"].as_str().map(normalize).transpose()?;
