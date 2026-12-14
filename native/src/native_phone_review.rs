@@ -9,6 +9,7 @@ use unicode_normalization::UnicodeNormalization;
 
 pub(super) enum Next { Progress(Value), Evaluate(Value) }
 #[path="native_phone_modalities.rs"]mod modalities;
+#[path="native_phone_creator.rs"]mod creator;
 const CONDITION:&str="independent-family";
 // Exact evaluator shipped in the preceding phone release. Only grants without
 // a generation field can use its retained metrics and replay projection.
@@ -46,6 +47,12 @@ fn edition_vector(q:&Value,side:&str,b:&mut Budget<'_>)->Result<BTreeMap<String,
     let session=open(q,side,b)?;
     session.phone_edition(operative::field(q,"profile")?,resolver,b)?;
     let rules=binding["operators"].as_array().ok_or("E_INCOMPLETE: exact approved Knowledge")?;
+    if q["profile"]=="E09"{
+        if !rules.is_empty(){return Err("E_SCOPE: composition does not consume external study parents".into())}
+        drop(session);
+        creator::vector(q,&pins,b)?;
+        return Ok(pins)
+    }
     let mut keys=BTreeSet::new();
     for rule in rules{
         b.charge(2048,0)?;
@@ -90,7 +97,7 @@ fn width(q:&Value)->usize{
 fn dependencies(index:usize,stride:usize)->&'static str{
     if index%stride==0||stride==4&&index%stride==2{"baseline"}else{"candidate"}
 }
-fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Option<String>,b:&mut Budget<'_>)->Result<()>{
+fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Option<String>,b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<()>{
     let (namespace,candidate,baseline)=target(q,a,b)?;
     let owner=NamespaceId::from_str(&namespace)?;
     let producer=native_construct::trust(&q["producerTrust"])?;
@@ -106,6 +113,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     if sensor.whole&&rows.iter().any(|r|r["case"]["utterance"].as_str().is_none_or(|s|s.trim().is_empty())){
         return Err("E_SCOPE: an independent language request is required for every production case".into())
     }
+    if sensor.whole&&sensor.profile=="E09"{creator::freeze(q,rows,a,b,flag)?;}
     if sensor.whole&&sensor.profile=="E08"{
         let rules=q["edition"]["candidate"]["operators"].as_array().ok_or("E_TYPE: exact evaluation roster")?;
         let mut people=BTreeSet::new();
@@ -233,7 +241,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         return Err("E_INCOMPLETE: 12 independent families per observation condition required".into())
     }
     if sensor.profile=="E07"&&labels.len()!=3{return Err("E_INCOMPLETE: all three relation labels required".into())}
-    if sensor.profile=="E09"&&population.keys().any(|k|!related.contains(k)){return Err("E_INCOMPLETE: relational proposal assertion required".into())}
+    if sensor.profile=="E09"&&!sensor.whole&&population.keys().any(|k|!related.contains(k)){return Err("E_INCOMPLETE: relational proposal assertion required".into())}
     partition.validate_bounded(b)?;
     let partition_digest=operative::digest("evidence-partition",&serde_json::to_value(&partition)?)?;
     let limits:Limits=serde_json::from_value(q["budget"].clone())?;
@@ -331,6 +339,11 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
             let held=crate::native_program::value_bytes(&probe,b.limits.memory_bytes,0)?;
             let cap=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: sealed observation input")?;
             b.with_memory_cap(cap,|b|{
+                if q["profile"]=="E09"&&q.get("edition").is_some(){
+                    let mut value=creator::observe(q,side,&probe["case"],row,a,id,index,b,flag)?;
+                    if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
+                    return Ok(value)
+                }
                 let mut session=open(q,side,b)?;
                 if q.get("edition").is_some()&&q["profile"]=="E08"{
                     let path=modalities::identification_original(a,&probe["original"],b)?;
@@ -402,6 +415,7 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
         if observation["resolvedInput"]!=digest{return Err("E_INTEGRITY: missing matched interpretation".into())}
         value.output_digests.insert("asterion.request.resolve".into(),digest);
     }
+    if sensor.whole&&sensor.profile=="E09"{creator::verify(a,&allocation.id,index,observation,b)?;}
     let errors=&observation["errors"];
     value.losses.insert(sensor.metric.into(),modalities::loss(&sensor,errors,row)?);
     value.output_digests.insert(sensor.role.into(),operative::field(observation,"outputDigest")?.into());
@@ -581,11 +595,13 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         }
     }
     let Some(allocation)=state.allocations.get_mut(&id)else{
-        freeze(q,&id,rows,a,state,parent,b)?;
+        freeze(q,&id,rows,a,state,parent,b,flag.clone())?;
         return Ok(progress(&id,"reserved",0,total))
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            !(allocation.policy.evaluator_revision=="f2f58c2e68bb83644432d488e26f794647292fd5068648d37e812e32d285ba4e"&&
+                !(q["profile"]=="E09"&&q.get("edition").is_some()))&&
             !(allocation.policy.evaluator_revision=="dc24b904d477bbc899ce329cf5014eeea9f08be1142d6ea00d7ed639f4e84e5d"&&
                 !(q["profile"]=="E08"&&q.get("edition").is_some()))&&
             allocation.policy.evaluator_revision!="a4995659ac2aa2fce3e70480bf6498d9d09add5469101c7e423a13da35f80714"&&

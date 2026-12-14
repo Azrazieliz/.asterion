@@ -37,6 +37,8 @@ pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
             check:"protect-stereo-window-continuation-and-return",instrument:"sealed-wav-and-arranged-pcm24"}),
         "E07"=>Ok(Scope{whole,profile:"E07",role:"produce/document",metric:"controlled-report-order-and-revision",
             check:"protect-chronology-conclusion-correction-and-relation",instrument:"independent-literal-chronology-and-retained-passages"}),
+        "E09"=>Ok(Scope{whole,profile:"E09",role:"nativeVisualStudy/K03",metric:"issued-composition-usefulness",
+            check:"protect-consumer-and-beat-absence-and-competing-composition",instrument:"private-signed-k03-reopened-through-e01"}),
         "E08"=>Ok(Scope{whole,profile:"E08",role:"produce/identification",metric:"visible-support-and-roster",
             check:"protect-instance-geometry-and-appearance-abstention",instrument:"original-and-frozen-visible-instances-with-open-set-roster"}),
         "E06"=>Ok(Scope{whole,profile:"E06",role:"produce/voice",metric:"delivered-vocal-path",
@@ -49,6 +51,7 @@ impl Scope{
         if self.whole&&matches!(self.profile,"E01"|"E02"){return Ok(BTreeSet::from(["progressive-creation".into(),"protected-edit".into()]))}
         if self.whole&&self.profile=="E04"{return Ok(BTreeSet::from(["window".into(),"camera".into(),"cuts".into()]))}
         if self.whole&&self.profile=="E05"{return Ok(BTreeSet::from(["window".into(),"development".into(),"reprise".into()]))}
+        if self.whole&&self.profile=="E09"{return Ok(BTreeSet::from(["retained-composition".into(),"unfamiliar-composition".into()]))}
         if self.whole&&self.profile=="E08"{return Ok(BTreeSet::from(["known-appearance".into(),"unknown-appearance".into(),"multiple-instances".into()]))}
         if self.whole&&self.profile=="E07"{return Ok(BTreeSet::from(["ordered-report".into(),"selected-revision".into()]))}
         if self.whole&&self.profile=="E06"{return Ok(BTreeSet::from(["automatic-speech".into(),"speech".into(),"singing".into()]))}
@@ -56,7 +59,12 @@ impl Scope{
         rows.iter().map(|row|Ok(self.condition(row)?.to_owned())).collect()
     }
     pub fn condition(&self,row:&Value)->Result<&'static str>{
-        Ok(if self.profile=="E09"{
+        Ok(if self.whole&&self.profile=="E09"{
+            match operative::field(row,"condition")?{
+                "retained-composition"=>"retained-composition","unfamiliar-composition"=>"unfamiliar-composition",
+                _=>return Err("E_SCOPE: separate preservation and unfamiliar composition conditions required".into())
+            }
+        }else if self.profile=="E09"{
             match row["case"]["argument"].as_str(){
                 Some("K01")=>"K01",Some("K02")=>"K02",Some("K03")=>"K03",Some("K04")=>"K04",
                 Some("K05")=>"K05",Some("K06")=>"K06",Some("K07")=>"K07",
@@ -103,13 +111,16 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
         include_bytes!("native_phone_writing.rs").as_slice(),include_bytes!("native_writing_sequence.rs").as_slice(),
+        include_bytes!("native_phone_composition.rs").as_slice(),include_bytes!("native_phone_creator.rs").as_slice(),
+        include_bytes!("native_raster_survey.rs").as_slice(),include_bytes!("bootstrap_visual_study.rs").as_slice(),
+        include_bytes!("visual_field.rs").as_slice(),include_bytes!("visual_structure.rs").as_slice(),include_bytes!("visual_transfer.rs").as_slice(),
         include_bytes!("native_phone_identification.rs").as_slice(),include_bytes!("native_identification_route.rs").as_slice(),
         include_bytes!("native_independent_recognition.rs").as_slice(),include_bytes!("native_independent_metrics.rs").as_slice(),
         include_bytes!("knowledge_appearance.rs").as_slice(),
         include_bytes!("native_phone_visual.rs").as_slice(),include_bytes!("native_canvas.rs").as_slice(),
         include_bytes!("initial_image_study.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat())
 }
-fn physical(s:&str)->Result<()>{
+pub(super) fn physical(s:&str)->Result<()>{
     if s.len()!=64||s.bytes().any(|c|!c.is_ascii_digit()&&!(b'a'..=b'f').contains(&c)){
         return Err("E_TYPE: lower-case SHA-256 reference required".into())
     }
@@ -119,7 +130,7 @@ fn physical(s:&str)->Result<()>{
 // training/draft or ordinary probe store. Consume one immutable page at a time.
 // The writer uses Android JSON spelling: authenticate the exact bytes *before*
 // parsing, not a second serialization of the decoded numbers.
-fn media(a:&Authority,row:&Value,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn media(a:&Authority,row:&Value,b:&mut Budget<'_>)->Result<Value>{
     let pin=operative::field(row,"media")?;physical(pin)?;
     let dir=a.root.join("media");
     let path=dir.join(format!("{pin}.json"));
@@ -157,6 +168,11 @@ fn valid_tensor(value:&Value,shape:&[usize],samples:usize,b:&mut Budget<'_>)->Re
     Ok(())
 }
 pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
+    if s.profile=="E09"&&s.whole{
+        let input=operative::digest("phone-composition-input/1",&json!([row["case"]["utterance"],row["study"]["pages"],row["consumer"]["utterance"],row["canvas"]]))?;
+        let source=operative::digest("phone-composition-held/1",&json!([input,row["case"]["brief"],row["consumer"]["brief"],row["source"],row["media"],row["condition"]]))?;
+        return Ok((source,input))
+    }
     if s.profile=="E07"&&s.whole{
         let input=operative::digest("phone-controlled-input/1",&json!([row["case"]["utterance"],row["writing"],row["relation"]]))?;
         let evidence=operative::digest("phone-controlled-truth/1",&json!([input,row["case"]["brief"],row["writingTruth"],row["target"]]))?;
@@ -204,7 +220,9 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
             keys.insert(format!("text:{tag}"));
         }
     }
-    if s.whole&&s.profile=="E04"{
+    if s.whole&&s.profile=="E09"{
+        keys.extend(creator::markers(a,row,excluded,b)?);
+    }else if s.whole&&s.profile=="E04"{
         let page=media(a,row,b)?;
         let witness=&page["target"];
         if witness["apng"]!=row["source"]||witness["bytes"]!=row["apngBytes"]{
@@ -463,6 +481,7 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
         "E08" if row["target"]["absent"]==true=>(x("absenceBrier")?+x("peakFalseAlarm")?)*0.5,
         "E08" if row["target"].is_object()=>(x("maskBrier")?+x("maskOverlapLoss")?)*0.5,
         "E08"=>(x("boxBrier")?+x("softOverlapLoss")?)*0.5,
+        "E09" if s.whole=>x("downstreamLoss")?,
         "E09"=>(x("missingPaths")?+x("contradictedValues")?+x("failedRelations")?)/
             row["target"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: missing claim set")?.len()as f64,
         _=>return Err("E_TYPE: unsupported observation".into())
@@ -483,6 +502,10 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
             read(right,"framePixels")?<1048576.||read(right,"framePixels")?!=read(left,"framePixels")?||
             read(right,"areaPixels")?!=read(left,"areaPixels")?||read(right,"areaPixels")?<=0.||
             !guard(&["frameRgb","frameLight","frameChroma","frameEdge","worstRegion","worstSample","changeMap"])?){return Ok(false)}
+        if s.profile=="E09"{
+            return Ok(clean(&["absentFailure","competingFailure"])?&&
+                guard(&["downstreamLoss"])?&&preserve(&instrument("E01",true)?,left,right)?)
+        }
         if s.profile=="E08"{
             return Ok(read(left,"completeInstances")?==read(right,"completeInstances")?&&
                 clean(&["unassigned","unsupportedAppearance","appearanceMiss"])?&&

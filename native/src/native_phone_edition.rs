@@ -6,7 +6,7 @@ use sha2::{Digest as _,Sha256};
 
 impl NativeSession{
     pub(crate) fn phone_edition(&self,profile:&str,resolver:&str,b:&mut Budget<'_>)->Result<()>{
-        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document","E08"=>"produce/identification",
+        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document","E08"=>"produce/identification","E09"=>"produce/knowledge-proposal",
             _=>return Err("E_SCOPE: complete production observer unavailable".into())};
         let m=&self.source.reader.manifest().manifest;
         let required=if role=="produce/image"{vec![role,"produce/image-edit"]}else{vec![role]};
@@ -194,7 +194,7 @@ impl NativeSession{
                 .ok_or("E_INCOMPLETE: resolver record")?
         };
         let pin=format!("{}:{}",self.source.revision(),resolver_hash);
-        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document","E08"=>"produce/identification",
+        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document","E08"=>"produce/identification","E09"=>"produce/knowledge-proposal",
             _=>return Err("E_SCOPE: unsupported interpreted export".into())};
         let lease=self.lease();
         let task=operative::digest("phone-resolution-input",&json!([profile,utterance]))?;
@@ -232,6 +232,11 @@ impl NativeSession{
         if profile=="E07"{return Ok(json!({"brief":operative::field(&intent["inputs"],"captured_context")?}))}
         let mut case=json!({"brief":operative::field(&intent["inputs"],"instruction")?});
         if matches!(profile,"E01"|"E02"){return Ok(case)}
+        if profile=="E09"{
+            if intent["inputs"]["derivative"]!="K03"{return Err("E_SCOPE: composition Knowledge only".into())}
+            case["argument"]=json!("K03");
+            return Ok(case)
+        }
         if profile=="E03"{case["argument"]=json!(operative::field(&intent["inputs"],"construction")?);}
         else if profile=="E04"{
             let rate=intent["inputs"]["frameRate"].as_u64().filter(|n|(1..=65535).contains(n)).ok_or("E_CLOCK: resolved frame rate")?;
