@@ -1496,7 +1496,8 @@ fn check_discovered_term(value:&Value,budget:&mut Budget<'_>,depth:u32)->Result<
                     value["rankTolerance"]!=1e-10||value["residualTolerance"]!=1e-12){
                     return Err("E_PERMISSION: retained rank-aware affine term changed its guarded solver scope".into());
                 }
-                if !matches!(op,"linear.solve"|"linear.rowProjection"|"assert"|"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|
+                if op=="statistics.row-correlation"{super::row_correlation::check(value)?;}
+                if !matches!(op,"statistics.row-correlation"|"linear.solve"|"linear.rowProjection"|"assert"|"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|
                     "arithmetic"|"map"|"filter"|"fold"|"concat"|"let"|"length"|"sort"|"unique"|"group"|"at"){
                     return Err("E_PERMISSION: retained induction expression is outside the native discovery grammar".into());
                 }

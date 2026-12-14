@@ -53,7 +53,7 @@ fn form(term:&Value,b:&mut Budget<'_>)->Result<Option<(Value,Vec<String>)>>{
         "record"=>{let Some(fields)=term["fields"].as_object()else{return Ok(None);};for key in fields.keys(){paths.push(format!("/fields/{}",escape(key)));}},
         "get"=>{paths.push("/value".into());if !term["path"].is_string(){paths.push("/path".into());}},
         "at"=>{paths.push("/value".into());paths.push("/key".into());},
-        "length"|"not"|"map"|"filter"|"sort"|"unique"|"group"=>paths.push("/value".into()),
+        "statistics.row-correlation"|"length"|"not"|"map"|"filter"|"sort"|"unique"|"group"=>paths.push("/value".into()),
         "fold"=>{paths.push("/value".into());paths.push("/initial".into());},
         "if"|"assert"=>paths.push("/condition".into()),
         "let"|"and"|"or"|"linear.solve"|"linear.rowProjection"=>{},

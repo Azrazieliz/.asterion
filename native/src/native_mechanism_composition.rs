@@ -217,9 +217,38 @@ pub(super) fn aggregates(fields:&[Field<'_>],samples:&[Sample<'_>],b:&mut Budget
             }
         }
     }
+    // Keep the established reductions first. A remaining work/branch
+    // share may propose a dimensionless relation even when neither
+    // coordinate by itself predicts a response. No outcome is consulted.
+    let old_terms=terms.len();
+    let mut share=b.limits.work.saturating_sub(b.work)/64;
+    'correlations:for field in fields.iter().filter(|f|f.kind=="array"){
+        let mut count=0u64;
+        for sample in samples{
+            let n=typed(sample.input,field)?.as_array().ok_or("E_TYPE: paired observations")?.len();
+            count=count.checked_add(n as u64).ok_or("E_LIMIT: paired observation extent")?;
+        }
+        for (i,left) in field.row_ports.iter().enumerate().filter(|(_,r)|matches!(r.kind,"number"|"integer")){
+            for right in field.row_ports.iter().skip(i+1).filter(|r|matches!(r.kind,"number"|"integer")){
+                if left.path.is_empty()||right.path.is_empty(){continue}
+                let axis=|p:&RowPort<'_>|json!({"path":p.path,"kind":p.kind});
+                let expr=json!({"op":"statistics.row-correlation","value":input(field.path),
+                    "left":axis(left),"right":axis(right)});
+                let cost=super::super::row_correlation::work(&expr,count)?.saturating_add(8192);
+                if terms.len()>=MAX_AGGREGATES||cost>share||b.limits.branches.saturating_sub(b.branches)<=32||
+                    extent+65536>=b.limits.memory_bytes/12{partial=true;break 'correlations}
+                share-=cost;b.branch()?;
+                let values=samples.iter().map(|s|{
+                    let rows=typed(s.input,field)?.as_array().ok_or("E_TYPE: paired observations")?;
+                    Ok(super::super::row_correlation::measure(&expr,rows,b)?.unwrap_or(f64::NAN))
+                }).collect::<Result<Vec<_>>>()?;
+                push(&mut terms,MeasuredNumeric{expr,values,unit:dimensionless()},samples,&mut extent,b)?;
+            }
+        }
+    }
     let report=json!({"sameRowRelationships":terms.len()-original_count,"schema":"asterion.native-measured-aggregate-basis/1","collections":arrays,"typedPorts":ports,
         "terms":terms.len(),"retainedBytes":extent,"boundedFrontier":partial||terms.len()>=MAX_AGGREGATES,
-        "borrowedRows":total_rows,"additionalColumnStorage":"per-observation-summaries",
+        "centeredCorrelations":terms.len()-old_terms,"borrowedRows":total_rows,"additionalColumnStorage":"per-observation-summaries",
         "orderedIdentityAssumed":false,"independentAcceptance":false});
     Ok((terms,report))
 }
@@ -365,6 +394,31 @@ mod tests{
         assert_eq!(actual,json!(-2.0));
         let mut small=Budget::new(operative::Limits{work:1000,memory_bytes:128<<20,..Default::default()},&cancel);
         assert!(aggregates(&fields,&samples,&mut small).is_err());
+        Ok(())
+    }
+    #[test]fn normalized_relation_has_no_unit_and_abstains_on_constant_unseen_axis()->Result<()>{
+        let declaration=json!([{"path":"/measurements","kind":"array","semanticType":"observations","unit":"1",
+            "rowPorts":[{"path":"/x","kind":"number","semanticType":"time","unit":"s"},
+                {"path":"/y","kind":"number","semanticType":"length","unit":"m"}]}]);
+        let fields=fields(&declaration,false)?;
+        let records=[
+            json!({"measurements":[{"x":-1e308,"y":2e-250},{"x":0.,"y":0.},{"x":1e308,"y":-2e-250}]}),
+            json!({"measurements":[{"x":0.1,"y":1.},{"x":0.1,"y":2.},{"x":0.1,"y":3.}]})
+        ];
+        let samples=records.iter().enumerate().map(|(i,r)|Sample{input:r,output:r,selection:i==1,id:"measurement",root:"work"}).collect::<Vec<_>>();
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let (all,report)=aggregates(&fields,&samples,&mut b)?;
+        assert_eq!(report["centeredCorrelations"],1);
+        let term=all.iter().find(|f|f.expr["op"]=="statistics.row-correlation").ok_or("missing dimensionless measure")?;
+        assert_eq!(term.unit,"1");assert!((term.values[0]+1.).abs()<1e-12);assert!(!term.values[1].is_finite());
+        check_discovered_term(&term.expr,&mut b,0)?;
+        let mut invalid=term.expr.clone();invalid["right"]["path"]=json!("/x");
+        assert!(check_discovered_term(&invalid,&mut b,0).is_err());
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":term.expr});
+        let actual=super::super::super::execute(&program,&records[0],&mut b,&mut |_,_,_,_|Err("unexpected host call".into()))?;
+        assert_eq!(actual,json!(term.values[0]));
+        assert!(super::super::super::execute(&program,&records[1],&mut b,&mut |_,_,_,_|Err("unexpected host call".into())).is_err());
         Ok(())
     }
     #[test]fn dimensional_three_factor_law_requires_intermediate_non_target_units()->Result<()>{
