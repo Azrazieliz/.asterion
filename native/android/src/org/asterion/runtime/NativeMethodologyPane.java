@@ -20,7 +20,10 @@ final class NativeMethodologyPane {
     }
     private final Context context;
     private final JSONObject descriptor,fixed;
-    private final boolean fixedSelections,fixedControls;
+    private final boolean fixedSelections,fixedControls,distinct;
+    private final long maximum;
+    private final int minimum;
+    private final LinkedHashMap<String,Branch> branches=new LinkedHashMap<>();
     private final LinearLayout root, selected;
     private final Spinner picker;
     private final TextView count;
@@ -33,18 +36,27 @@ final class NativeMethodologyPane {
         this.context=context;this.descriptor=descriptor;
         fixed=fixedInputs==null?new JSONObject():new JSONObject(fixedInputs.toString());
         fixedSelections=fixed.has("selections");fixedControls=fixed.has("controls");
+        distinct=descriptor.optBoolean("distinctWithinCandidate",false);
+        maximum=descriptor.isNull("maximumTerms")?Long.MAX_VALUE:descriptor.getLong("maximumTerms");
+        minimum=descriptor.optInt("minimumTerms",1);
+        if(minimum<0||maximum<1||maximum<minimum)throw new IOException("Invalid Methodology slot policy.");
         root=new LinearLayout(context);root.setOrientation(LinearLayout.VERTICAL);
         selected=new LinearLayout(context);selected.setOrientation(LinearLayout.VERTICAL);
         JSONObject nodes=descriptor.getJSONObject("nodes"), entries=descriptor.getJSONObject("entries");
         JSONArray roots=descriptor.getJSONArray("roots");
-        for(int i=0;i<roots.length();i++)walk(roots.getString(i),"",nodes,entries,new HashSet<String>());
-        TextView heading=new TextView(context);heading.setText("Concept selection");root.addView(heading);
+        index(roots,nodes,entries);
+        TextView heading=new TextView(context);heading.setText("Concepts for this study");root.addView(heading);
+        TextView guidance=new TextView(context);
+        guidance.setText((descriptor.optLong("fixedCount",0)==15?"15 candidates, in three groups of five. ":"")+
+            (distinct?"Each candidate needs distinct concepts. ":"")+
+            (fixedSelections?"This operation fixes the selections.":"A branch draws from its eligible leaves. X can draw from any branch."));
+        root.addView(guidance);
         search=new EditText(context);search.setSingleLine(true);search.setHint("Find a branch or leaf");
         picker=new Spinner(context);picker.setContentDescription("Select a Methodology branch or leaf");
         Button add=new Button(context);add.setAllCaps(false);add.setText("Add selected concept or branch");
-        add.setOnClickListener(v->{int i=picker.getSelectedItemPosition();if(i>=0&&i<visible.size()){slots.add(visible.get(i));renderSelected();}});
+        add.setOnClickListener(v->{int i=picker.getSelectedItemPosition();if(i>=0&&i<visible.size())append(visible.get(i));});
         Button wildcard=new Button(context);wildcard.setAllCaps(false);wildcard.setText("Add wildcard ×");wildcard.setEnabled(!choices.isEmpty());
-        wildcard.setOnClickListener(v->{slots.add(new Choice("X","wildcard","Wildcard ×"));renderSelected();});
+        wildcard.setOnClickListener(v->append(new Choice("X","wildcard","X · any eligible concept")));
         if(!fixedSelections){
             root.addView(search);root.addView(picker);root.addView(add);root.addView(wildcard);
             if(descriptor.optBoolean("openLiteral",false)){
@@ -53,7 +65,7 @@ final class NativeMethodologyPane {
                 literal.setOnClickListener(v->{
                     String term=search.getText().toString().trim();
                     if(term.isEmpty()){search.setError("Type the fixed concept first.");return;}
-                    slots.add(new Choice(term,"fixed",term+" · fixed input",true));renderSelected();
+                    append(new Choice(term,"fixed",term+" · fixed input",true));
                 });root.addView(literal);
             }
         }
@@ -68,7 +80,7 @@ final class NativeMethodologyPane {
         if(existing!=null)for(int i=0;i<existing.length();i++){
             JSONObject row=existing.getJSONObject(i);
             String kind=row.getString("kind"), id=row.getString("value");
-            if("wildcard".equals(kind)&&"X".equals(id)){slots.add(new Choice(id,kind,"Wildcard ×"));continue;}
+            if("wildcard".equals(kind)&&"X".equals(id)){slots.add(new Choice(id,kind,"X · any eligible concept"));continue;}
             // A disappeared canonical ID must not turn into a new literal.
             if("fixed".equals(kind)&&descriptor.optBoolean("openLiteral",false)&&row.optBoolean("openLiteral",false)&&!id.trim().isEmpty()){
                 slots.add(new Choice(id,kind,id+" · fixed input",true));continue;
@@ -120,31 +132,111 @@ final class NativeMethodologyPane {
         }
     }
     View view(){return root;}
-    private int walk(String id,String parent,JSONObject nodes,JSONObject entries,Set<String> active)throws Exception{
-        if(!active.add(id))throw new IOException("Cyclic Methodology branch");
-        JSONObject node=nodes.getJSONObject(id);String path=parent+node.getString("name");
-        int insertion=choices.size(), leaves=0;
-        JSONArray children=node.getJSONArray("children"), direct=node.getJSONArray("leaves");
-        for(int i=0;i<direct.length();i++){
-            String leaf=direct.getString(i);JSONObject entry=entries.getJSONObject(leaf);
-            if(entry.getBoolean("eligible")){choices.add(new Choice(leaf,"fixed",path+" / "+entry.getString("name")));leaves++;}
+    // Only one object per pinned identity. Shared branches can occur along
+    // many paths: expanding every path both biases the visible list and can
+    // exhaust Android's UI stack before the owner can make a choice.
+    private static final class Branch {
+        final String name;
+        final JSONArray children,leaves;
+        int next;
+        boolean done,eligible;
+        Branch(JSONObject node)throws JSONException{
+            name=node.getString("name");children=node.getJSONArray("children");leaves=node.getJSONArray("leaves");
         }
-        for(int i=0;i<children.length();i++)leaves+=walk(children.getString(i),path+" / ",nodes,entries,active);
-        if(leaves>0)choices.add(insertion,new Choice(id,"constrained",path+" · any eligible concept"));
-        active.remove(id);return leaves;
+    }
+    private void index(JSONArray roots,JSONObject nodes,JSONObject entries)throws Exception{
+        ArrayDeque<String> stack=new ArrayDeque<>();
+        LinkedHashMap<String,Choice> ordered=new LinkedHashMap<>();
+        for(int r=0;r<roots.length();r++){
+            String rootId=roots.getString(r);
+            if(branches.containsKey(rootId))continue;
+            stack.push(rootId);
+            while(!stack.isEmpty()){
+                String id=stack.peek();
+                Branch branch=branches.get(id);
+                if(branch==null){
+                    if(entries.has(id))throw new IOException("A Methodology branch and leaf share the same ID.");
+                    branch=new Branch(nodes.getJSONObject(id));branches.put(id,branch);
+                    ordered.put(id,new Choice(id,"constrained",branch.name+" · any eligible leaf"));
+                    for(int i=0;i<branch.leaves.length();i++){
+                        String leaf=branch.leaves.getString(i);
+                        if(nodes.has(leaf))throw new IOException("Branch listed as a Methodology leaf.");
+                        JSONObject entry=entries.getJSONObject(leaf);
+                        if(!entry.getBoolean("eligible"))continue;
+                        branch.eligible=true;
+                        if(!ordered.containsKey(leaf))ordered.put(leaf,new Choice(leaf,"fixed",entry.getString("name")+" · "+leaf));
+                    }
+                }
+                if(branch.next<branch.children.length()){
+                    String childId=branch.children.getString(branch.next);
+                    Branch child=branches.get(childId);
+                    if(child==null){stack.push(childId);continue;}
+                    if(!child.done)throw new IOException("Cyclic Methodology branch");
+                    branch.eligible|=child.eligible;branch.next++;
+                }else{
+                    branch.done=true;stack.pop();
+                    if(!branch.eligible)ordered.remove(id);
+                }
+            }
+        }
+        choices.addAll(ordered.values());
     }
     private void filter(){
         String query=search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        Set<String> matches=new HashSet<>();ArrayDeque<Branch> pending=new ArrayDeque<>();
+        for(Choice choice:choices){
+            if(!query.isEmpty()&&!(choice.label+" "+choice.id).toLowerCase(Locale.ROOT).contains(query))continue;
+            if(matches.add(choice.id)&&branches.containsKey(choice.id))pending.add(branches.get(choice.id));
+        }
+        // A shared leaf remains findable under every parent, independent
+        // of which route to it was encountered first.
+        while(!query.isEmpty()&&!pending.isEmpty()){
+            Branch branch=pending.remove();
+            for(int i=0;i<branch.leaves.length();i++)matches.add(branch.leaves.optString(i));
+            for(int i=0;i<branch.children.length();i++){
+                String id=branch.children.optString(i);
+                if(matches.add(id))pending.add(branches.get(id));
+            }
+        }
         visible.clear();ArrayList<String> labels=new ArrayList<>();
-        for(Choice choice:choices)if((choice.label+" "+choice.id).toLowerCase(Locale.ROOT).contains(query)){visible.add(choice);labels.add(choice.label);}
+        for(Choice choice:choices)if(matches.contains(choice.id)){visible.add(choice);labels.add(choice.label);}
         picker.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));
     }
+    private void append(Choice choice){
+        if(slots.size()>=maximum){search.setError("This Methodology accepts at most "+maximum+" concepts.");return;}
+        if(distinct&&"fixed".equals(choice.kind)){
+            for(Choice slot:slots)if("fixed".equals(slot.kind)&&slot.id.equals(choice.id)){
+                search.setError("This concept is already selected. Choose a different one.");return;
+            }
+        }
+        search.setError(null);slots.add(choice);renderSelected();
+    }
+    private void move(int from,int to){
+        if(from<0||from>=slots.size()||to<0||to>=slots.size())return;
+        Collections.swap(slots,from,to);renderSelected();
+    }
     private void renderSelected(){
-        selected.removeAllViews();count.setText(slots.size()+(fixedSelections?" concept slots bound by this operation":" selected concept slots"));
+        selected.removeAllViews();
+        String target=maximum==Long.MAX_VALUE?"at least "+minimum:minimum==maximum?""+minimum:minimum+"–"+maximum;
+        count.setText(slots.size()+(fixedSelections?" concepts fixed":" selected · "+target+" needed"));
         for(int i=0;i<slots.size();i++){
-            if(fixedSelections){TextView row=new TextView(context);row.setText(slots.get(i).label);selected.addView(row);continue;}
-            final int index=i;Button remove=new Button(context);remove.setAllCaps(false);
-            remove.setText(slots.get(i).label+" · Remove");remove.setOnClickListener(v->{slots.remove(index);renderSelected();});selected.addView(remove);
+            Choice slot=slots.get(i);
+            TextView row=new TextView(context);row.setText((i+1)+". "+slot.label);selected.addView(row);
+            if(fixedSelections)continue;
+            final int index=i;
+            LinearLayout actions=new LinearLayout(context);actions.setOrientation(LinearLayout.HORIZONTAL);
+            for(int delta:new int[]{-1,1}){
+                Button change=new Button(context);change.setAllCaps(false);change.setText(delta<0?"Earlier":"Later");
+                change.setContentDescription("Move "+slot.label+(delta<0?" earlier":" later"));
+                change.setEnabled(index+delta>=0&&index+delta<slots.size());
+                change.setOnClickListener(v->move(index,index+delta));
+                actions.addView(change,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));
+            }
+            Button remove=new Button(context);remove.setAllCaps(false);remove.setText("Remove");
+            remove.setContentDescription("Remove "+slot.label);
+            remove.setOnClickListener(v->{slots.remove(index);search.setError(null);renderSelected();});
+            actions.addView(remove,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));
+            selected.addView(actions);
         }
     }
     static double initialScore(JSONObject declaration,JSONObject existing,String id)throws Exception{
@@ -167,7 +259,11 @@ final class NativeMethodologyPane {
     void bind(JSONObject inputs)throws Exception{
         JSONArray selections=new JSONArray();
         if(!fixedSelections){
+            if(slots.size()>maximum)throw new IOException("Reduce the selection to "+maximum+" concepts.");
+            Set<String> fixedIds=new HashSet<>();
             for(Choice choice:slots){
+                if(distinct&&"fixed".equals(choice.kind)&&!fixedIds.add(choice.id))
+                    throw new IOException("Choose a distinct concept for each fixed slot.");
                 JSONObject slot=new JSONObject().put("kind",choice.kind).put("value",choice.id);
                 if(choice.literal)slot.put("openLiteral",true);
                 selections.put(slot);
@@ -178,6 +274,6 @@ final class NativeMethodologyPane {
             if(autonomous.contains(entry.getKey()))controls.put(entry.getKey(),"X");
             else controls.put(entry.getKey(),entry.getValue());
         }
-        bindFields(inputs,fixed,selections,controls,descriptor.isNull("fixedCount")?null:descriptor.getLong("fixedCount"),descriptor.optInt("minimumTerms",1));
+        bindFields(inputs,fixed,selections,controls,descriptor.isNull("fixedCount")?null:descriptor.getLong("fixedCount"),minimum);
     }
 }

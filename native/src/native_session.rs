@@ -1524,6 +1524,56 @@ impl NativeSession {
                 Ok(result)
             }
             "derivativeProfiles"=>crate::derivatives::request(&Value::Null,&q),
+            "methodologySelect"=>{
+                // A selection cannot borrow a different file's taxonomy or
+                // expose its fragments through a retained output-only view.
+                if self.output_only||self.foreign_request(&q)||
+                    self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(2)){
+                    return Err("E_PERMISSION: open the exact Methodology for selection".into())
+                }
+                if q.get("expected").is_some_and(|v|v!=self.source.revision()){
+                    return Err("E_REVISION_CONFLICT: Methodology selection changed".into())
+                }
+                let exports=&self.source.reader.manifest().manifest.exports;
+                if q["selections"].as_array().is_some_and(|rows|rows.iter().any(|v|v.get("kind").is_some())){
+                    // Use the signed draw for a Laboratory-format selection,
+                    // including its own branch resolution and seed policy.
+                    // No grants, predecessor handles or unrequested controls
+                    // are synthesized when the operation needs more inputs.
+                    if !exports.contains_key("methodology.select")||!self.compute||self.source.reader.authority()!=AuthorityState::Authorized||
+                        q.get("controls").is_some()||q.get("phase").is_some()||
+                        q["selections"].as_array().is_none_or(|v|v.iter().any(|r|!r["kind"].is_string())){
+                        return Err("E_SCOPE: use the complete signed Laboratory form".into())
+                    }
+                    let mut task=json!({"operation":"methodology.select","inputs":{}});
+                    for name in ["selections","count","seed"]{task["inputs"][name]=q[name].take();}
+                    let mut invocation=self.invoke_metered(&task,&mut b,cancel.clone())?;
+                    let mut result=invocation["result"].take();
+                    if result["producedArtwork"]!=false||result["taxonomyUnchanged"]!=true||!result["candidates"].is_array(){
+                        return Err("E_INTEGRITY: signed selection must be nonproducing".into())
+                    }
+                    result["pin"]=json!({"namespace":self.source.namespace(),"revision":self.source.revision()});
+                    b.output(&result)?;
+                    Ok(result)
+                }else{
+                    // Historical inspection requests use the selector only,
+                    // not a snapshot of every object, result, clip and task.
+                    let export=exports.get("asterion.profile").ok_or("E_INCOMPLETE: Methodology profile")?;
+                    let mut root=self.source.record("objects",&export.object.to_string(),&mut b)?
+                        .ok_or("E_INCOMPLETE: Methodology profile record")?;
+                    let bytes=crate::native_program::value_bytes(&root,b.limits.memory_bytes,0)?;
+                    let _held=self.reserve_external(bytes)?;
+                    let cap=b.limits.memory_bytes.checked_sub(bytes).filter(|n|*n>=65536)
+                        .ok_or("E_RESOURCE_EXHAUSTED: Methodology selector profile")?;
+                    let mut snapshot=json!({"namespace":self.source.namespace(),"revision":self.source.revision()});
+                    let name=if root.get("payload").is_some(){"payload"}else{"value"};
+                    snapshot["data"]=root.get_mut(name).and_then(|v|v.get_mut("data"))
+                        .ok_or("E_INCOMPLETE: Methodology data")?.take();
+                    let result=b.with_memory_cap(cap,|b|crate::knowledge_native::methodology_select_bounded(&snapshot,&q,b))?;
+                    b.output(&result)?;
+                    Ok(result)
+                }
+            }
             // Actual K02 constructions go through the same file-owned gate
             // as direct and resumed Laboratory production. Preserve the legacy
             // projection only for descriptor-only non-Broad diagnostics.

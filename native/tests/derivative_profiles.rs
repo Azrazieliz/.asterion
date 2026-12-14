@@ -307,3 +307,30 @@ fn taxonomy_uses_current_order_and_keeps_unknown_character_candidates(){
     assert_eq!(result["candidates"].as_array().unwrap().len(),2);assert!(result["identity"].is_null());
     assert!(result["eliminations"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn methodology_multi_slot_selection_does_not_consume_a_later_required_identity(){
+    let mut source=method();
+    source["data"]["methodology"]["selectionPolicy"]["distinctWithinCandidate"]=json!(true);
+    for seed in [0,7,82,179]{
+        let selected=knowledge_native::methodology_select(&source,&json!({"count":15,"seed":seed,
+            "selections":["X","X{Joint system}",{"leaf":"SC2"}]})).unwrap();
+        for candidate in selected["candidates"].as_array().unwrap(){
+            let slots=&candidate["bindings"];
+            assert_eq!(slots[0]["eligiblePool"],json!(["SC1"]));
+            assert_eq!(slots[1]["identity"],"SC3");
+            assert_eq!(slots[2]["identity"],"SC2");
+        }
+    }
+    assert!(knowledge_native::methodology_select(&source,&json!({"count":15,"seed":7,"selections":["SC2","SC2"]})).is_err());
+}
+
+#[test]
+fn malformed_methodology_branch_is_not_an_open_literal_or_an_unbounded_recursive_walk(){
+    let mut source=method();
+    let choice=knowledge_native::methodology_select(&source,&json!({"count":15,"seed":7,
+        "selections":[{"branch":"unknown"}]})).unwrap();
+    assert_eq!(choice["state"],"clarification-required");
+    source["data"]["methodology"]["taxonomy"]["nodes"]["SF1"]["children"]=json!(["BC1"]);
+    assert!(knowledge_native::methodology_select(&source,&json!({"count":15,"seed":7,"selections":["X"]})).is_err());
+}

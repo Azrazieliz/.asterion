@@ -71,4 +71,43 @@ public final class NativeMethodologyLockedInputsTest extends InstrumentationTest
             catch(java.io.IOException expected){assertTrue(expected.getMessage().contains("unavailable"));}
         }catch(Exception error){throw new AssertionError(error);}
     });}
+
+    private static <T extends View> T first(View view,Class<T> type){
+        if(type.isInstance(view))return type.cast(view);
+        if(view instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++){
+                T match=first(group.getChildAt(i),type);if(match!=null)return match;
+            }
+        }
+        return null;
+    }
+    public void testSharedLeavesAppearOnceAndRemainSearchableViaBothBranches()throws Throwable{runTestOnUiThread(()->{
+        try{
+            JSONObject form=descriptor();
+            form.getJSONObject("nodes").put("n2",new JSONObject().put("name","Second route")
+                .put("children",new JSONArray()).put("leaves",new JSONArray().put("c")));
+            form.getJSONArray("roots").put("n2");
+            NativeMethodologyPane pane=new NativeMethodologyPane(getInstrumentation().getTargetContext(),form,new JSONObject(),null);
+            android.widget.Spinner choices=first(pane.view(),android.widget.Spinner.class);
+            android.widget.EditText search=first(pane.view(),android.widget.EditText.class);
+            assertEquals(3,choices.getAdapter().getCount());
+            for(String query:new String[]{"Second route","Branch"}){
+                search.setText(query);
+                assertEquals(2,choices.getAdapter().getCount());
+            }
+        }catch(Exception error){throw new AssertionError(error);}
+    });}
+    public void testSignedMultiplicityAndDistinctSlotsNeverSilentlyDropRetainedChoices()throws Throwable{runTestOnUiThread(()->{
+        try{
+            JSONObject concept=new JSONObject().put("kind","fixed").put("value","c");
+            JSONObject defaults=new JSONObject().put("selections",new JSONArray().put(concept).put(concept));
+            for(JSONObject form:new JSONObject[]{descriptor().put("maximumTerms",1),descriptor().put("distinctWithinCandidate",true)}){
+                NativeMethodologyPane pane=new NativeMethodologyPane(getInstrumentation().getTargetContext(),form,defaults,null);
+                JSONObject actual=new JSONObject();
+                try{pane.bind(actual);fail("A disallowed saved selection was silently submitted");}
+                catch(java.io.IOException expected){assertFalse(actual.has("selections"));}
+            }
+        }catch(Exception error){throw new AssertionError(error);}
+    });}
 }

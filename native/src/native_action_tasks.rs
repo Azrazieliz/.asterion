@@ -158,10 +158,15 @@ fn methodology_form(method:&Value,open:bool,b:&mut Budget<'_>)->Result<Value>{
         b.charge(crate::native_program::value_bytes(&control,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
         if controls.insert(id.into(),control).is_some(){return Err("E_IDENTITY: duplicate Methodology control".into());}
     }
+    let policy=&method["selectionPolicy"];
+    let minimum=if open&&policy["grandConvergence"].is_object(){0u64}
+        else if policy["phaseOnePopulation"]==15{2}else{1};
+    let maximum=policy.get("maximumTerms").map(|limit|
+        limit.as_u64().filter(|n|*n>0&&*n>=minimum&&*n<=9_007_199_254_740_991)
+            .ok_or("E_TYPE: actual Methodology maximum primary slots")).transpose()?;
     Ok(json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,"openLiteral":open,
-        "minimumTerms":if open&&method["selectionPolicy"]["grandConvergence"].is_object(){0}
-            else if method["selectionPolicy"]["phaseOnePopulation"]==15{2}else{1},
-        "fixedCount":method["selectionPolicy"]["phaseOnePopulation"].as_u64().filter(|n|*n==15)}))
+        "minimumTerms":minimum,"maximumTerms":maximum,"distinctWithinCandidate":policy["distinctWithinCandidate"]==true,
+        "fixedCount":policy["phaseOnePopulation"].as_u64().filter(|n|*n==15)}))
 }
 
 impl NativeSession{
