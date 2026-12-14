@@ -12,6 +12,7 @@ use sha2::{Digest as HashDigest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},io::Read,
     path::{Path,PathBuf},str::FromStr,sync::atomic::{AtomicBool,Ordering}};
 #[path="native_phone_review.rs"]mod phone;
+#[path="native_phone_envelope.rs"]mod envelope;
 #[path="native_evolution_review.rs"]mod quality_review;
 #[path="native_learning_diagnosis.rs"]pub(crate) mod diagnosis;
 
@@ -329,6 +330,12 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
 }
 pub(crate) fn phone_review(q:&Value,cancel:std::sync::Arc<AtomicBool>,parent:&mut Budget<'_>)->Result<Value>{
     if q["operation"]!="phoneReview"{return Err("E_PERMISSION: private observation operation required".into())}
+    // Only the independent host port can open this immutable grant.
+    // Account the reads, digest and structural parser before the report.
+    let restored=if q.get("sealedRequest").is_some(){
+        Some(envelope::reopen(q,&cancel,parent)?)
+    }else{None};
+    let q=restored.as_ref().unwrap_or(q);
     let mut limits=parent.limits.clone();
     limits.work=limits.work.saturating_sub(parent.work);
     limits.read_bytes=limits.read_bytes.saturating_sub(parent.read_bytes);

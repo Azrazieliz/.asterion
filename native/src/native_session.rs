@@ -1513,7 +1513,8 @@ impl NativeSession {
                 }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
-                    let projection=operative::Projection::new(&self.snapshot_metered(&mut b,Some(cancel.clone()))?)?;operative::query(&projection,&q,&self.lease(),self.now,&mut b)
+                    let retained=RetainedOutputRecords{namespace:self.source.namespace(),revision:self.source.revision(),records:&self.generated};
+                    operative::query(&retained,&q,&self.lease(),self.now,&mut b)
                 }else{
                     let transient=TaskObjects{records:self.generated.clone(),buffers:self.artifacts.clone()};
                     operative::query(&RuntimeSnapshot{source:&self.source,transient:Some(&transient)},&q,&self.lease(),self.now,&mut b)
@@ -2431,6 +2432,77 @@ struct NativeRouter {
 }
 #[derive(Clone)]
 struct TaskObjects{records:Arc<BTreeMap<String,Value>>,buffers:Arc<BTreeMap<String,NativeBuffer>>}
+/// The retained-output view is isolated from its source package. Do not
+/// build a second copy of every retained record just to open one resource
+/// receipt or the next result page, or fall through to source lookup.
+struct RetainedOutputRecords<'a>{
+    namespace:&'a str,revision:&'a str,records:&'a BTreeMap<String,Value>,
+}
+impl RetainedOutputRecords<'_>{
+    fn admits(kind:&str)->Result<bool>{
+        match kind{
+            "objects"=>Ok(true),"relations"|"assertions"|"mechanisms"=>Ok(false),
+            _=>Err("E_TYPE: semantic kind".into()),
+        }
+    }
+    fn cost(id:&str,value:&Value,remaining:u64,b:&mut Budget<'_>)->Result<u64>{
+        b.check()?;
+        let(memory,encoded)=crate::native_program::canonical_extent(value,remaining,0)?;
+        let extent=memory.checked_add(id.len() as u64).and_then(|v|v.checked_add(256)).filter(|v|*v<=remaining)
+            .ok_or("E_RESOURCE_EXHAUSTED: retained output result page")?;
+        b.charge(memory.div_ceil(64)+1,encoded)?;
+        Ok(extent)
+    }
+}
+impl Snapshot for RetainedOutputRecords<'_>{
+    fn namespace(&self)->&str{self.namespace}
+    fn revision(&self)->&str{self.revision}
+    fn record(&self,kind:&str,id:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        b.charge(1,0)?;
+        if !Self::admits(kind)?{return Ok(None);}
+        let Some(value)=self.records.get(id)else{return Ok(None);};
+        Self::cost(id,value,b.limits.memory_bytes,b)?;
+        Ok(Some(value.clone()))
+    }
+    fn scan(&self,kind:&str,after:Option<&str>,limit:usize,b:&mut Budget<'_>)->Result<Vec<(String,Value)>>{
+        use std::ops::Bound::{Excluded,Unbounded};
+        b.check()?;
+        if !Self::admits(kind)?{return Ok(Vec::new());}
+        let mut page=Vec::new();
+        let mut remaining=b.limits.memory_bytes;
+        for(id,value)in self.records.range::<str,_>((after.map_or(Unbounded,Excluded),Unbounded)).take(limit){
+            remaining-=Self::cost(id,value,remaining,b)?;
+            page.try_reserve(1)?;
+            page.push((id.clone(),value.clone()));
+        }
+        Ok(page)
+    }
+    fn related(&self,_id:&str,_role:Option<&str>,b:&mut Budget<'_>)->Result<Vec<Value>>{
+        b.check()?;Ok(Vec::new())
+    }
+}
+#[cfg(test)]
+mod retained_output_query_fixtures{
+    use super::*;
+    #[test]
+    fn small_page_and_single_get_do_not_materialize_unrequested_outputs(){
+        let records=BTreeMap::from([
+            ("a".into(),json!({"payload":"one"})),
+            ("b".into(),json!({"payload":"two"})),
+            ("c".into(),json!({"payload":"x".repeat(64*1024)})),
+        ]);
+        let source=RetainedOutputRecords{namespace:"asterion:neutral",revision:"test",records:&records};
+        let mut limits=Limits::default();limits.memory_bytes=4096;
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(limits,&cancel);
+        assert_eq!(source.scan("objects",Some("a"),1,&mut b).unwrap()[0].0,"b");
+        assert_eq!(source.record("objects","a",&mut b).unwrap().unwrap()["payload"],"one");
+        assert!(source.record("objects","c",&mut b).is_err());
+        assert!(source.scan("mechanisms",None,5,&mut b).unwrap().is_empty());
+        assert!(source.related("a",None,&mut b).unwrap().is_empty());
+        cancel.store(true,Ordering::Release);
+        assert!(source.record("objects","missing",&mut b).is_err());
+    }
+}
 struct RuntimeSnapshot<'a>{source:&'a PackageSnapshot,transient:Option<&'a TaskObjects>}
 impl Snapshot for RuntimeSnapshot<'_>{
     fn namespace(&self)->&str{self.source.namespace()}fn revision(&self)->&str{self.source.revision()}
