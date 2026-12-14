@@ -169,11 +169,12 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
             "periodic":closed,"sourceFrames":rows.len(),"duplicateEndpointFrame":false}),b)?;
         let id=em.object("identity","native:representation",json!({"title":brief,"purpose":brief,"mechanism":mechanism}),b)?;
         let dynamics=em.object("dynamics","native:representation",json!({"title":"Action phase","motion":report["motion"],"mechanism":mechanism}),b)?;
-        let links=em.object("tracked","native:representation",json!({"title":"Reversible local displacements","grid":[4,4],
+        let links=em.object("tracked","native:representation",json!({"title":"Reversible local displacements","grid":[4,4],"regionMask":report["motion"]["regionMask"],
             "samples":rows.iter().map(|r|json!({"sha256":r.root,"briefAffinity":r.alignment})).collect::<Vec<_>>(),
             "operation":"motion.condition","unknown":report["motion"]["unresolvedTiles"]}),b)?;
         let range=em.object("transfer","native:representation",json!({"title":"Transfer timing to observed target activity",
-            "minimumFrames":3,"preserves":["endpoints"],"unknown":["physical scale","joint identity","contact"]}),b)?;
+            "minimumFrames":3,"preserves":["endpoints"],"unknown":["physical scale","joint identity","contact"],
+            "combination":"Shared frame rate and length, identical overlapping observations, one target clock."}),b)?;
         return Ok((json!({"motion.identity":[id],"motion.loops":[loop_id],"motion.dynamics":[dynamics],
             "motion.interactions":[links],"motion.variation":[range]}),
             json!({"motion":{"drivers":report["motion"]["drivers"],"periodic":report["motion"]["cycle"]["allDriversPeriodic"],"timeUnit":"second"}}),roots))
@@ -502,8 +503,13 @@ impl NativeSession{
              json!({"artist":assessment,"comparisons":pairs,"briefAffinity":affinity,"independentQuality":"unevaluated"}))
         }else if profile=="K06"{
             let fps=q["fps"].as_u64().filter(|n|(1..=240).contains(n)).ok_or("E_RANGE: original frame rate")? as u32;
+            let regions=match q.get("motionRegions"){
+                None=>u16::MAX,
+                Some(v)=>v.as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v!=0)
+                    .ok_or("E_RANGE: choose at least one of sixteen Motion regions")?,
+            };
             let endpoint_identity=rows.first().zip(rows.last()).is_some_and(|(first,last)|first.root==last.root);
-            let (law,report)=crate::knowledge_media::observe(&rows.iter().map(|r|r.raw.clone()).collect::<Vec<_>>(),fps,endpoint_identity,b)?;
+            let (law,report)=crate::knowledge_media::observe(&rows.iter().map(|r|r.raw.clone()).collect::<Vec<_>>(),fps,endpoint_identity,regions,b)?;
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{
         let (model,mut report)=fit(profile,&rows,b)?;

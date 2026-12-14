@@ -26,6 +26,10 @@ pub(crate) struct Motion{
     phase:Vec<f64>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     correspondence:Option<u8>,
+    // Only complete, exactly closed new acquisitions may wrap a shot.
+    // Historical laws remain finite even if their opening looks similar.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    cycle:Option<bool>,
 }
 impl Motion{
     fn validate(&self)->Result<()>{
@@ -45,9 +49,10 @@ impl Motion{
 // unrelated point that later crosses the same screen cell. Missing matches
 // terminate that trajectory. A selected, repeated source endpoint and
 // an exactly closed, full-span trajectory are both required for a cycle.
-fn drivers(frames:&[Vec<u8>],fps:u32,closed:bool,b:&mut Budget<'_>)->Result<Value>{
+fn drivers(frames:&[Vec<u8>],fps:u32,closed:bool,regions:u16,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({});
     for k in 0..16{
+        if regions&(1u16<<k)==0{continue}
         let origin=[4+8*(k%4),4+8*(k/4)];
         let mut point=origin.map(|v|v as f64);
         let mut path=vec![[0.;2]];
@@ -90,38 +95,44 @@ fn path_driver(target:&str,origin:[i32;2],path:&[[f64;2]],fps:u32,closed:bool)->
     driver
 }
 
-pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     let mut tracks=Vec::new();let mut phase=vec![0.];let mut total=0.;
-    if !(4..=16).contains(&frames.len())||frames.iter().any(|v|v.len()!=4096){return Err("E_SHAPE: motion projections".into())}
+    if regions==0||!(4..=16).contains(&frames.len())||frames.iter().any(|v|v.len()!=4096){return Err("E_SHAPE: motion projections".into())}
     let mut coordination=Vec::new();
     let mut speeds=Vec::new();let mut uncertain=Vec::new();
     for pair in frames.windows(2){
         let mut margins=Vec::new();
-        let mut vectors=Vec::new();let mut energy=0.;let mut count=0;
+        let mut vectors=Vec::new();let mut energy=0.;let mut count=0;let mut supported=0;
         for k in 0..16{
             let (x,y)=(4+8*(k%4),4+8*(k/4));
             let measured=motion_match::reciprocal(&pair[0],&pair[1],x,y,b)?;
+            if measured.is_some(){supported+=1;}
+            // Source coverage is checked before masking. An omitted region
+            // is unknown to the transfer, never a zero velocity constraint.
+            let measured=measured.filter(|_|regions&(1u16<<k)!=0);
             margins.push(measured.map(|(_,margin)|margin));
             let displacement=measured.map(|(step,_)|step.map(|v|v/32.));
             if let Some([dx,dy])=displacement{energy+=dx*dx+dy*dy;count+=1;}
             vectors.push(displacement);
         }
-        if count<2{return Err("E_INCONCLUSIVE: too few reversible motion correspondences in an interval".into())}
+        if supported<2{return Err("E_INCONCLUSIVE: too few reversible motion correspondences in an interval".into())}
+        if count==0{return Err("E_INCONCLUSIVE: no selected region could be tracked in an interval".into())}
         coordination.push(motion_match::coordination(&vectors,&margins,b)?);
         let speed=libm::sqrt(energy/count as f64);
         total+=speed;phase.push(total);speeds.push(speed*fps as f64);
-        uncertain.push(16-count);tracks.push(vectors);
+        uncertain.push(regions.count_ones()as usize-count);tracks.push(vectors);
     }
     if total<=0.{return Err("E_INCONCLUSIVE: no measurable movement".into())}
     for v in &mut phase{*v/=total;}
-    let m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1)};m.validate()?;
+    let mut m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1),cycle:None};m.validate()?;
     let events=events::describe(&m,b)?;
     let closed=endpoint_identity&&frames.first()==frames.last();
-    let tracks=drivers(frames,fps,closed,b)?;
+    let tracks=drivers(frames,fps,closed,regions,b)?;
     let rows=tracks.as_object().ok_or("E_INTEGRITY: observed motion drivers")?;
     let cyclic=rows.values().filter(|r|r["basis"]=="observed-periodic-hermite").count();
     let complete=!rows.is_empty()&&cyclic==rows.len();
-    let report=json!({"motion":{"activity":events,"drivers":tracks,"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
+    if complete{m.cycle=Some(true);}
+    let report=json!({"motion":{"activity":events,"drivers":tracks,"regionMask":regions,"phase":m.phase,"rmsSpeed":speeds,"unresolvedTiles":uncertain,
         "cycle":{"sameSourceEndpoint":closed,"periodicDrivers":cyclic,"allDriversPeriodic":complete,
             "observedFrames":frames.len(),"playedFrames":frames.len()-usize::from(closed),
             "seam":"matching controls and first derivatives required","physicalContact":"unknown"},
@@ -282,28 +293,84 @@ fn retime(values:&mut [Value],w:usize,h:usize,t:usize,m:&Motion,gain:f64,b:&mut 
     }
     Ok(())
 }
+// Coalesce evidence before retiming. Sequential warps would change the
+// second study's input and silently let the order of selection win. The
+// measured motion grid is a set of observations, not an additive force field.
+fn compose(rows:&[&Value],b:&mut Budget<'_>)->Result<(Motion,f64)>{
+    let mut combined=None::<Motion>;let mut strength=0.;
+    let mut owners=std::collections::BTreeSet::new();
+    for row in rows{
+        b.check()?;
+        let gain=row["strength"].as_f64().filter(|x|(0.0..=1.0).contains(x)).ok_or("E_RANGE: phase strength")?;
+        let m:Motion=serde_json::from_value(row["model"].clone())?;
+        m.validate()?;
+        if rows.len()==1{return Ok((m,gain))}
+        b.charge(m.tracks.len()as u64*2048,0)?;
+        let ns=row["namespace"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: missing K06 namespace")?;
+        if row["profile"]!="K06"||row["revision"].as_str().is_none_or(str::is_empty)||
+            !owners.insert(ns)||m.correspondence!=Some(1){
+            return Err("E_CONFLICT: combine only distinct pinned K06 studies in the observed screen basis".into())
+        }
+        if let Some(law)=&mut combined{
+            if law.fps!=m.fps||law.tracks.len()!=m.tracks.len()||strength!=gain||law.cycle!=m.cycle{
+                return Err("E_CONFLICT: Motion studies need matching rates, frame counts, loop policy and transfer strength".into())
+            }
+            for (i,(target,source)) in law.tracks.iter_mut().zip(&m.tracks).enumerate(){
+                for (k,(dst,src)) in target.iter_mut().zip(source).enumerate(){
+                    match (*dst,*src){
+                        (Some(a),Some(z)) if a!=z=>return Err(format!(
+                            "E_CONFLICT: Motion disagrees at interval {}, row {}, column {}. Choose matching movement or separate regions.",
+                            i+1,k/4+1,k%4+1).into()),
+                        (None,Some(_))=>*dst=*src,
+                        _=>{},
+                    }
+                }
+            }
+        }else{combined=Some(m);strength=gain;}
+    }
+    let mut law=combined.ok_or("E_INCOMPLETE: Motion sources")?;
+    // Same estimator as the standalone study. Unknown cells contribute
+    // neither evidence nor mass. Coincident evidence contributes once.
+    law.phase.clear();law.phase.push(0.);
+    let mut distance=0.;
+    for interval in &law.tracks{
+        let mut energy=0.;let mut n=0;
+        for [x,y] in interval.iter().flatten(){energy+=x*x+y*y;n+=1;}
+        distance+=libm::sqrt(energy/n as f64);
+        law.phase.push(distance);
+    }
+    if distance<=0.{return Err("E_INCONCLUSIVE: no shared motion timing".into())}
+    for t in &mut law.phase{*t/=distance;}
+    law.validate()?;
+    Ok((law,strength))
+}
+
+#[path="knowledge_motion_window.rs"]mod window;
+pub(crate) use window::{animation_plate,retime_window};
+
 pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}
-    let ops=models.as_array().filter(|r|r.len()<=5).ok_or("E_TYPE: clip Knowledge")?;
+    let ops=models.as_array().ok_or("E_TYPE: clip Knowledge")?;
     if ops.is_empty(){return Ok(tensor)}
     let shape=tensor["shape"].as_array().filter(|s|s.len()==5&&s[0]==1&&s[1]==4).ok_or("E_TYPE: NCTHW animation")?;
     let dim=|i:usize|shape[i].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: animation dimension");
     let (t,h,w)=(dim(2)? as usize,dim(3)? as usize,dim(4)? as usize);
     let plane=t.checked_mul(h).and_then(|x|x.checked_mul(w)).filter(|&n|n<=1<<24).ok_or("E_LIMIT: clip samples")?;
     let values=tensor["values"].as_array_mut().filter(|v|v.len()==plane*4).ok_or("E_SHAPE: animation samples")?;
-    let extent=crate::native_program::value_bytes(models,1<<20,0)?;
-    let needed=extent*4+t as u64*180+plane as u64*40+(w*h)as u64*320+65536;
+    let extent=crate::native_program::value_bytes(models,b.limits.memory_bytes/4,0)?;
+    let needed=extent.saturating_mul(4).saturating_add(t as u64*180+plane as u64*40+(w*h)as u64*320+65536);
     if needed>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: clip Knowledge".into())}
     b.charge(plane as u64*160,0)?;
-    let mut visual=Vec::new();let mut motion=false;
+    let mut visual=Vec::new();let mut motion=Vec::new();
     for row in ops{
-        if row["model"]["kind"]=="Motion"{
-            if motion||t<3{return Err("E_CONFLICT: one timing law requires at least three frames".into())}
-            motion=true;
-            let m:Motion=serde_json::from_value(row["model"].clone())?;m.validate()?;
-            let gain=row["strength"].as_f64().filter(|x|(0.0..=1.0).contains(x)).ok_or("E_RANGE: phase strength")?;
-            if gain>0.{retime(values,w,h,t,&m,gain,b)?;}
-        }else{visual.push(row.clone());}
+        if row["model"]["kind"]=="Motion"{motion.push(row);}
+        else if visual.len()<4{visual.push(row.clone());}
+        else{return Err("E_CONFLICT: one visual rule per non-Motion role".into())}
+    }
+    if !motion.is_empty(){
+        if t<3{return Err("E_CONFLICT: motion timing requires at least three frames".into())}
+        let (law,gain)=compose(&motion,b)?;
+        if gain>0.{retime(values,w,h,t,&law,gain,b)?;}
     }
     if !visual.is_empty(){
         let roster=Value::Array(visual);let n=w*h;
@@ -359,5 +426,41 @@ mod observed_cycle_tests{
         q["native"]["regions"][0]["frame"]=json!("normalised-screen-xy-down");
         let retargeted=motion_evaluate(&s,&q).unwrap();
         assert_eq!(retargeted["native"]["regions"][0]["points"][0]["position"][0].as_f64(),Some(0.3125));
+    }
+}
+
+#[cfg(test)]
+mod motion_stack_tests{
+    use super::*;
+    use crate::operative::Limits;
+    use std::sync::atomic::AtomicBool;
+
+    fn row(name:&str,k:usize,values:[f64;3])->Value{
+        let mut tracks=vec![vec![None::<[f64;2]>;16];3];
+        for (i,frame) in tracks.iter_mut().enumerate(){frame[k]=Some([values[i],0.]);}
+        json!({"profile":"K06","namespace":name,"revision":"pinned","strength":1.,
+            "model":{"kind":"Motion","fps":24,"correspondence":1,"tracks":tracks,"phase":[0.,0.3,0.7,1.]}})
+    }
+    #[test]
+    fn matching_overlaps_count_once_and_disjoint_tracks_share_one_clock(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let left=row("a",2,[0.125,0.,0.]);let right=row("b",8,[0.,0.,0.125]);
+        let same=row("c",2,[0.125,0.,0.]);
+        let (one,_)=compose(&[&left,&right],&mut b).unwrap();
+        let (other,_)=compose(&[&right,&same,&left],&mut b).unwrap();
+        assert_eq!(one.tracks,other.tracks);assert_eq!(one.phase,other.phase);
+        assert_eq!(one.phase,vec![0.,0.5,0.5,1.]);
+        assert_eq!(one.tracks[0][5],None);
+    }
+    #[test]
+    fn reject_inconsistent_overlaps_duplicate_revisions_and_clocks(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let first=row("a",2,[0.125,0.,0.]);
+        let mut other=row("b",2,[-0.125,0.,0.]);
+        assert!(compose(&[&first,&other],&mut b).err().unwrap().to_string().contains("row 1, column 3"));
+        assert!(compose(&[&first,&first],&mut b).is_err());
+        other=row("b",9,[0.,0.,0.125]);
+        other["model"]["fps"]=json!(12);
+        assert!(compose(&[&first,&other],&mut b).is_err());
     }
 }

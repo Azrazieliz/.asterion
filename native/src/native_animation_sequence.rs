@@ -356,7 +356,7 @@ impl NativeSession{
         }else{"flow"};
         let mut evolved=call(field,args,b)?;
         let mut decoded=call("decode",json!({"latent":evolved["outputs"]["state"].take()}),b)?;
-        let clip=crate::knowledge_media::animation(decoded["outputs"]["media"].take(),&q["knowledge"],b)?;
+        let clip=crate::knowledge_media::animation_plate(decoded["outputs"]["media"].take(),q,b)?;
         if clip["shape"]!=json!([1,4,frames,h,w]){return Err("E_SHAPE: E04 NCTHW decoder extent".into())}
         let values=clip["values"].as_array().filter(|v|v.len()==samples).ok_or("E_SHAPE: E04 decoded samples")?;
         let mut rgba=Vec::new();rgba.try_reserve_exact(samples)?;
@@ -366,8 +366,28 @@ impl NativeSession{
                 rgba.push(((finite(&values[ch*(samples/4)+pixel])?.clamp(-1.,1.)+1.)*127.5).round()as u8);
             }
         }
+        drop(clip);
         let (start,loss)=if let Some(ref previous)=prior{splice(&mut rgba,previous,stride,b)?}else{(0,0.)};
         b.charge(samples as u64*12,0)?;b.check()?;
+        if let Some(clock)=q.get("motionClock"){
+            // Absolute cut time begins AFTER the seam. An unused decoder
+            // tail beyond a drawing key or cut cannot affect the observed
+            // motion. Clamp against the authored interval, not draft size.
+            let total=positive(&clock["frames"])?;
+            let at=usize::try_from(clock["offset"].as_u64().ok_or("E_CLOCK: Motion offset")?)?;
+            if clock.as_object().is_none_or(|v|v.len()!=3)||(at!=0)!=prior.is_some(){
+                return Err("E_CLOCK: mismatched E04 Motion continuation".into())
+            }
+            let left=total.checked_sub(at).filter(|&n|n>0).ok_or("E_CLOCK: E04 Motion after cut")?;
+            let mut visible=(frames-start).min(left);
+            if let Some(k)=&keys{
+                if k.offset>at||k.duration-k.offset>left{return Err("E_CLOCK: drawing outside E04 Motion".into())}
+                visible=visible.min(k.duration-k.offset);
+            }
+            crate::knowledge_media::retime_window(&mut rgba[start*stride..(start+visible)*stride],
+                w,h,&q["knowledge"],clock,b)?;
+            result["motionClock"]=clock.clone();
+        }
         if let Some(keys)=&keys{
             result["decodedBeforeKeysSha256"]=json!(format!("{:x}",Sha256::digest(&rgba[start*stride..])));
             keys.constrain(&mut rgba[start*stride..],stride,b)?;

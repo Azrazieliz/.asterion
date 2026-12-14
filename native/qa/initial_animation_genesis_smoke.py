@@ -525,7 +525,17 @@ def exercise(handle, request, spans, plan, limits, revision):
     assert directed['orderedRgba'][:128] == keys['from'] and directed['orderedRgba'][256:384] == keys['to']
     joined = window(previous=prior, keys=dict(keys, offset=2))
     assert joined['orderedRgba'][:128] == keys['to']
+    # One actual sample remains after the seam. A full decoder window
+    # must not overflow the authored shot or move the final drawing.
+    timing = dict(offset=2,frames=3,fps=30)
+    law = dict(kind='Motion',fps=24,tracks=[[[.01,0]]*16]*3,phase=[0,.3,.7,1])
+    study = [dict(model=law, profile='K06',strength=1)]
+    timed = window(previous=prior,keys=dict(keys,offset=2),motionClock=timing,knowledge=study)
+    assert timed['motionClock']==timing and timed['orderedRgba'][:128]==keys['to']
     for invalid in [dict(previous=prior[:-2]), dict(anchor='ff'), dict(keys=dict(keys, offset=2)),
+                    dict(previous=prior,motionClock=timing),dict(motionClock=timing,knowledge=study),
+                    dict(previous=prior,motionClock=dict(timing,offset=3),knowledge=study),
+                    dict(previous=prior,motionClock=timing,knowledge=study,keys=dict(keys,offset=1)),
                     dict(keys=dict(keys, duration=0)), dict(keys=dict(keys, to='00')),
                     dict(previous=prior, anchor=pixels[:64].hex(), recall=2),
                     dict(expected='ff'*32), dict(mode='overwrite')]:
