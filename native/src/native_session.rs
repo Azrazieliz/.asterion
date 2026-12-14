@@ -1238,6 +1238,7 @@ impl NativeSession {
             "nativeRasterSurvey"=>self.raster_survey(&q,&mut b),
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeAnimationSequence"=>self.animation_sequence(&q,&mut b,cancel.clone()),
+            "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),
             "nativeSoundSequence"=>self.sound_sequence(&q,&mut b,cancel.clone()),
             "nativeVoicePhrase"=>self.voice_phrase(&q,&mut b,cancel.clone()),
             "nativeLearningOrigin"=>self.learning_origin(&q,&mut b),

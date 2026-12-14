@@ -2,6 +2,7 @@
 //! never enters the producer. Only unlinked evaluator scratch, no identity decision or authority
 //! to promote an edition is available here.
 use super::*;
+#[path="native_writing_sequence.rs"]mod writing_sequence;
 #[path="native_phone_visual.rs"]mod phone_visual;
 type CanvasFiles=(Option<std::fs::File>,std::fs::File,std::fs::File);
 #[path="native_phone_edition.rs"]mod edition;
