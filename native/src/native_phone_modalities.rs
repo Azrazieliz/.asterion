@@ -27,6 +27,8 @@ pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
     match profile{
         "E03"=>Ok(Scope{whole,profile:"E03",role:"produce/geometry",metric:"exported-shape-loss",
             check:"preserve-reopened-surface-and-rig",instrument:"measured-geometry-and-reopened-glb"}),
+        "E05"=>Ok(Scope{whole,profile:"E05",role:"produce/sound",metric:"delivered-arrangement-path",
+            check:"protect-stereo-window-continuation-and-return",instrument:"sealed-wav-and-arranged-pcm24"}),
         "E06"=>Ok(Scope{whole,profile:"E06",role:"produce/voice",metric:"delivered-vocal-path",
             check:"aligned-phones-pitch-and-export",instrument:"paired-phrase-and-reopened-wav"}),
         _=>Err("E_SCOPE: no complete production instrument for this edition".into())
@@ -34,6 +36,7 @@ pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
 }
 impl Scope{
     pub fn conditions(&self,rows:&[Value])->Result<BTreeSet<String>>{
+        if self.whole&&self.profile=="E05"{return Ok(BTreeSet::from(["window".into(),"development".into(),"reprise".into()]))}
         if self.whole&&self.profile=="E06"{return Ok(BTreeSet::from(["automatic-speech".into(),"speech".into(),"singing".into()]))}
         if self.profile=="E06"{return Ok(BTreeSet::from(["speech".into(),"singing".into()]))}
         rows.iter().map(|row|Ok(self.condition(row)?.to_owned())).collect()
@@ -44,6 +47,11 @@ impl Scope{
                 Some("K01")=>"K01",Some("K02")=>"K02",Some("K03")=>"K03",Some("K04")=>"K04",
                 Some("K05")=>"K05",Some("K06")=>"K06",Some("K07")=>"K07",
                 _=>return Err("E_TYPE: expected Knowledge family".into())
+            }
+        }else if self.whole&&self.profile=="E05"{
+            match row["target"].as_str(){
+                Some("window")=>"window",Some("development")=>"development",Some("reprise")=>"reprise",
+                _=>return Err("E_TYPE: unsupported Sound condition".into())
             }
         }else if self.profile=="E06"{
             if self.whole&&row["case"]["argument"].as_array().is_some_and(Vec::is_empty){"automatic-speech"}else if row["case"]["notes"].as_array().ok_or("E_TYPE: vocal schedule")?.is_empty(){"speech"}else{"singing"}
@@ -58,6 +66,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_modalities.rs").as_slice(),include_bytes!("native_phone_output.rs").as_slice(),
         include_bytes!("native_probe_motion.rs").as_slice(),include_bytes!("native_probe_topology.rs").as_slice(),
         include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),include_bytes!("native_phone_edition.rs").as_slice(),include_bytes!("operative/conversation.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
+        include_bytes!("native_phone_sound.rs").as_slice(),include_bytes!("native_sound_sequence.rs").as_slice(),
         include_bytes!("native_competence.rs").as_slice()].concat())
 }
 fn physical(s:&str)->Result<()>{
@@ -116,7 +125,10 @@ pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
     // A reference WAV, expected tree or image must not change the input,
     // pairing, or seed. Only the E08 image is a producer input.
     if s.whole&&row["case"].get("utterance").is_some(){
-        let input=operative::digest("phone-observed-request/1",&json!([s.profile,normalized(operative::field(&row["case"],"utterance")?)]))?;
+        let request=normalized(operative::field(&row["case"],"utterance")?);
+        let input=if s.profile=="E05"{
+            operative::digest("phone-arranged-request/1",&json!([s.profile,request,row["schedule"]]))?
+        }else{operative::digest("phone-observed-request/1",&json!([s.profile,request]))?};
         return Ok((operative::digest("phone-interpreted-source/1",&json!([input,row["case"],row["target"],row["media"],row["source"]]))?,input))
     }
     let image=if s.profile=="E08"{row.get("media")}else{None};
@@ -199,6 +211,24 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
                 let wave=&page["target"];
                 let rate=if s.profile=="E06"{8000}else{16000};
                 if wave["sampleRate"]!=rate{return Err("E_SHAPE: independent audio clock".into())}
+                if s.profile=="E05"&&s.whole{
+                    let frames=wave["shape"][2].as_u64().ok_or("E_SHAPE: stereo clock")?;
+                    let schedule=operative::field(row,"schedule")?;
+                    if wave["signal"]!="exported-pcm/1"||wave.get("pcm").is_none()||
+                        crate::native_session::NativeSession::phone_sound_condition(case,schedule,frames)?!=s.condition(row)?{
+                        return Err("E_INTEGRITY: Sound schedule, condition or complete waveform".into())
+                    }
+                    if schedule!="window"{
+                        // Exposure to even part of a candidate phrase disqualifies a held-out family.
+                        for phrase in operative::field(case,"argument")?.split(['/','|']){
+                            let key=hash(normalized(phrase).as_bytes());
+                            if excluded.contains(&key)||excluded.contains(&hash(phrase.trim().as_bytes())){
+                                return Err("E_EVIDENCE: exposed Sound phrase".into())
+                            }
+                            keys.insert(format!("text:{key}"));
+                        }
+                    }
+                }
                 if pcm(a,wave,b)?.is_some(){
                     let digest=operative::field(wave,"pcm")?;
                     if excluded.contains(digest)||row["pcmBytes"]!=4*wave["shape"][2].as_u64().ok_or("E_SHAPE: PCM extent")?{
@@ -270,6 +300,7 @@ pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b
     let mut probe=json!({"expected":q["target"][side],"namespace":q["target"]["namespace"],
         "case":row["case"],"profile":p,"seed":vec![0u8;32]});
     if !historical{probe["target"]=row["target"].clone();}
+    if p=="E05"&&!historical&&q.get("edition").is_some(){probe["soundSchedule"]=row["schedule"].clone();}
     if p=="E08"||(!historical&&matches!(p,"E01"|"E02"|"E05"|"E06")){
         let mut page=media(a,row,b)?;
         let field=if p=="E08"{"image"}else{"target"};
@@ -289,6 +320,18 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
     if s.whole&&x("verifiedExport")?!=1.{return Err("E_INCOMPLETE: verified export required".into())}
     let loss=match s.profile{
         "E03" if s.whole=>(x("width")?+x("height")?+x("depth")?+x("exportCentroid")?+bounded(x("exportArea")?))/5.,
+        "E05" if s.whole=>{
+            if x("durationSamples")?!=0.||x("exportedSamples")?<128.{
+                return Err("E_INCOMPLETE: complete Sound clock required".into())
+            }
+            let window=bounded(x("energyContour")?)+bounded(x("scaleBands")?)+bounded(x("periodicity")?)+bounded(x("recurrence")?);
+            if s.condition(row)?=="window"{window/4.}else{
+                if x("recurrencePairs")?==0.{return Err("E_INCOMPLETE: temporal comparisons".into())}
+                let _=x("maxSampleJump")?;
+                (window+bounded(x("pitchClassPath")?)+bounded(x("onsetPath")?)+bounded(x("thematicRecurrence")?)+
+                    bounded(x("sectionDynamics")?)+bounded(x("sectionRecurrence")?))/9.
+            }
+        },
         "E06" if s.whole=>(bounded(x("pitchContour")?)+bounded(x("articulationEnvelope")?)+bounded(x("periodicity")?)+
             bounded(x("energyContour")?)+bounded(x("vocalBandPath")?)+bounded(x("phoneSequenceErrors")?))/6.,
         "E01"=>(x("rgbError")?+x("edgeError")?)*0.5,
@@ -319,6 +362,8 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
     };
     if s.whole{
         if s.profile=="E03"&&(!clean(&["collapsedUV"])?||!guard(&["areaDistortion","exportCentroid","exportArea"])?){return Ok(false)}
+        if s.profile=="E05"&&(!clean(&["durationSamples"])?||read(left,"exportedSamples")?!=read(right,"exportedSamples")?||
+            (left.get("maxSampleJump").is_some()||right.get("maxSampleJump").is_some())&&!guard(&["maxSampleJump"])?){return Ok(false)}
         if s.profile=="E06"&&(!clean(&["phoneSequenceErrors"])?||!guard(&["clippedFraction"])?){return Ok(false)}
     }
     if matches!(s.profile,"E05"|"E06")&&(left.get("levelError").is_some()||right.get("levelError").is_some()){

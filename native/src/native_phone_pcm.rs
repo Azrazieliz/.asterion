@@ -88,7 +88,7 @@ impl Structure{
     }
 }
 
-pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,
+pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,file:std::fs::File,
                       b:&mut Budget<'_>,c:&AtomicBool)->Result<Value>{
     let payload=&result["objects"][1]["payload"];
     let actual=target["signal"]=="exported-pcm/1";
@@ -96,6 +96,28 @@ pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,mut file
         let (shape,out)=tensor(&payload["audio"],3,observation_capacity(b,160)?)?;
         (shape,out,0.)
     };
+    measure(payload,target,voice,rate,file,b,actual,shape,&out,clip,|start,n,channels,stride,b|{
+        b.check()?;
+        let mut block=Vec::with_capacity(n*channels);
+        for channel in 0..channels{
+            let offset=channel*stride+start;
+            block.extend_from_slice(&out[offset..offset+n]);
+        }
+        Ok(block)
+    })
+}
+
+// A sequence's source advances the same signed producer with its own
+// previously emitted audio. It cannot access the sealed comparison file.
+pub(super) fn sequence(target:&Value,frames:usize,rate:usize,file:std::fs::File,b:&mut Budget<'_>,
+    mut render:impl FnMut(usize,usize,&mut Budget<'_>)->Result<Vec<f64>>)->Result<Value>{
+    measure(&Value::Null,target,false,rate,file,b,true,vec![1,2,frames],&[],0.,
+        |start,n,_,_,b|render(start,n,b))
+}
+
+fn measure(payload:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,b:&mut Budget<'_>,
+    actual:bool,shape:Vec<usize>,out:&[f64],clip:f64,
+    mut delivered:impl FnMut(usize,usize,usize,usize,&mut Budget<'_>)->Result<Vec<f64>>)->Result<Value>{
     let mut music=if actual&&!voice{
         if b.limits.memory_bytes<1<<20{return Err("E_RESOURCE_EXHAUSTED: music comparison".into())}
         Some(Structure{ring:vec![[Event::default();2];256],count:0,chroma:0.,accent:0.,returns:0.,comparisons:0})
@@ -125,10 +147,9 @@ pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,mut file
         let block=&mut buffer[..4*m];
         b.charge((n+m)as u64*128,block.len()as u64)?;
         file.read_exact(block)?;digest.update(&*block);
-        let mut y=vec![0.;2*m];let mut x=Vec::with_capacity(n*2);
+        let mut y=vec![0.;2*m];let x=delivered(start,n,2,shape[2],b)?;
+        if x.len()!=2*n{return Err("E_INCOMPLETE: delivery block length".into())}
         for channel in 0..2{
-            let offset=channel*shape[2]+start;
-            x.extend_from_slice(&out[offset..offset+n]);
             for i in 0..m{
                 let pos=4*i+2*channel;
                 y[channel*m+i]=f64::from(i16::from_le_bytes([block[pos],block[pos+1]]))/32768.;

@@ -4,6 +4,7 @@
 use super::*;
 #[path="native_phone_edition.rs"]mod edition;
 #[path="native_phone_pcm.rs"]mod phone_pcm;
+#[path="native_phone_sound.rs"]mod phone_sound;
 #[path="native_phone_output.rs"]mod phone_output;
 #[path="native_probe_motion.rs"]mod motion_evidence;
 
@@ -577,6 +578,14 @@ impl NativeSession{
                 decode_hex::<32>(operative::field(rule,"sha256")?)?;
                 operative::field(rule,"namespace")?;
                 operative::field(rule,"revision")?;
+            }
+        }
+        if profile==5&&q.get("editionTarget").is_some(){
+            if pcm.is_none()||target["signal"]!="exported-pcm/1"||target["sampleRate"]!=16000{
+                return Err("E_EVIDENCE: complete Sound edition requires isolated reference PCM".into())
+            }
+            if q["soundSchedule"]!="window"{
+                return phone_sound::observe(self,q,pcm.ok_or("E_EVIDENCE: reference PCM")?,b,cancel.clone())
             }
         }
         let visible=|r:&Value,b:&mut Budget<'_>|->Result<Value>{

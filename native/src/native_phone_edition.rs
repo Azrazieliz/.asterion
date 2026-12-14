@@ -6,7 +6,7 @@ use sha2::{Digest as _,Sha256};
 
 impl NativeSession{
     pub(crate) fn phone_edition(&self,profile:&str,resolver:&str,b:&mut Budget<'_>)->Result<()>{
-        let role=match profile{"E03"=>"produce/geometry","E06"=>"produce/voice",
+        let role=match profile{"E03"=>"produce/geometry","E05"=>"produce/sound","E06"=>"produce/voice",
             _=>return Err("E_SCOPE: complete production observer unavailable".into())};
         let m=&self.source.reader.manifest().manifest;
         if m.exports.keys().filter(|name|name.starts_with("produce/")).map(String::as_str).collect::<Vec<_>>()!=[role]{
@@ -32,6 +32,18 @@ impl NativeSession{
 pub(super) fn observe(profile:u8,result:&Value,case:&Value,target:&Value,errors:&mut Value,b:&mut Budget<'_>,c:&AtomicBool)->Result<()>{
     let artifact=&array(&result["artifacts"],1)?[0];
     let payload=&result["objects"][1]["payload"];
+    if profile==5{
+        // phone_pcm::delivered has already authenticated and decoded the
+        // entire artifact. Do not retain a second WAV-sized copy here.
+        if target!="window"||artifact["mime"]!="audio/wav"||payload["instruction"]!=case["brief"]||
+            payload["score"]!=case["argument"]||errors["durationSamples"]!=0||
+            errors["exportedSamples"].as_u64().is_none_or(|n|n<128||payload["audio"]["shape"][2]!=n)||
+            errors["clippedFraction"].as_f64().is_none(){
+            return Err("E_INTEGRITY: Sound window request, complete delivered PCM and reference clock required".into())
+        }
+        errors["verifiedExport"]=json!(1);
+        return Ok(())
+    }
     let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes/2,b.limits.work.saturating_sub(b.work));
     let bytes=crate::owned_codec::checked_source_bytes(artifact,&mut numeric,c);
     b.record_observed(numeric.work,0,false)?;
@@ -169,7 +181,7 @@ impl NativeSession{
                 .ok_or("E_INCOMPLETE: resolver record")?
         };
         let pin=format!("{}:{}",self.source.revision(),resolver_hash);
-        let role=match profile{"E03"=>"produce/geometry","E06"=>"produce/voice",
+        let role=match profile{"E03"=>"produce/geometry","E05"=>"produce/sound","E06"=>"produce/voice",
             _=>return Err("E_SCOPE: unsupported interpreted export".into())};
         let lease=self.lease();
         let task=operative::digest("phone-resolution-input",&json!([profile,utterance]))?;
@@ -196,9 +208,10 @@ impl NativeSession{
             return Err("E_UNRESOLVED: expected exactly one matching creative intent".into())
         }
         let fields=intent["inputs"].as_object().ok_or("E_TYPE: resolved production fields")?;
-        if fields.len()!=if profile=="E03"{2}else{3}{return Err("E_SCOPE: unexpected interpreter fields".into())}
+        if fields.len()!=if profile=="E06"{3}else{2}{return Err("E_SCOPE: unexpected interpreter fields".into())}
         let mut case=json!({"brief":operative::field(&intent["inputs"],"instruction")?});
         if profile=="E03"{case["argument"]=json!(operative::field(&intent["inputs"],"construction")?);}
+        else if profile=="E05"{case["argument"]=json!(operative::field(&intent["inputs"],"score")?);}
         else{
             if !intent["inputs"]["phones"].is_array()||!intent["inputs"]["notes"].is_array(){
                 return Err("E_TYPE: expected complete vocal instructions".into())
