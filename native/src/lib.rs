@@ -153,6 +153,22 @@ pub fn canonical(v: &Value) -> Result<String> {
 mod legacy;
 mod legacy_metadata;
 mod schema;
+/// Install an upper bound without relaxing an existing connection policy.
+/// sqlite3_limit returns the *old* limit and can silently clamp the requested
+/// value. A zero expression-depth hard limit means no enforcement at all.
+pub(crate) fn restrict_sqlite(db: &Connection, kind: Limit, requested: i32) -> Result<()> {
+    if requested <= 0 {
+        return Err("E_RESOURCE: invalid SQLite ceiling".into());
+    }
+    let ceiling = requested.min(db.limit(kind)?);
+    db.set_limit(kind, ceiling)?;
+    let installed = db.limit(kind)?;
+    if installed <= 0 || installed > ceiling {
+        return Err(format!("E_RESOURCE: SQLite {kind:?} ceiling not enforced").into());
+    }
+    Ok(())
+}
+
 pub struct Package(Connection, Option<legacy::Legacy>);
 impl Package {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -167,7 +183,7 @@ impl Package {
         }
         drop(file);
         let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let _ = c.set_limit(Limit::SQLITE_LIMIT_LENGTH, (META + CHUNK) as i32);
+        restrict_sqlite(&c, Limit::SQLITE_LIMIT_LENGTH, (META + CHUNK) as i32)?;
         c.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA mmap_size=0; PRAGMA cache_size=-2048;",
         )?;

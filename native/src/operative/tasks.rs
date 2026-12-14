@@ -385,10 +385,14 @@ impl Journal{
         let flags=if writable{OpenFlags::SQLITE_OPEN_READ_WRITE|OpenFlags::SQLITE_OPEN_CREATE}else{OpenFlags::SQLITE_OPEN_READ_ONLY};
         let storage=bounded_store::Registration::new(root,Some(policy.max_store_bytes),writable)?;
         let db=storage.connect(flags)?;db.busy_timeout(std::time::Duration::from_millis(0))?;
+        use rusqlite::limits::Limit;
+        // Bound both writable and recovery readers before any schema work.
+        let row_max=i32::try_from(policy.max_record_bytes.max(BLOB_BYTES as u64)+65536)?;
+        crate::restrict_sqlite(&db,Limit::SQLITE_LIMIT_LENGTH,row_max)?;
+        crate::restrict_sqlite(&db,Limit::SQLITE_LIMIT_SQL_LENGTH,65536)?;
+        crate::restrict_sqlite(&db,Limit::SQLITE_LIMIT_EXPR_DEPTH,64)?;
         db.pragma_update(None,"foreign_keys",true)?;db.pragma_update(None,"trusted_schema",false)?;db.pragma_update(None,"cache_size",-2048i64)?;db.pragma_update(None,"temp_store","FILE")?;
         db.pragma_update(None,"mmap_size",0i64)?;
-        db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,i32::try_from(policy.max_record_bytes.max(BLOB_BYTES as u64)+65536)?);
-        db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH,65536);db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH,64);
         if writable{
             db.pragma_update(None,"journal_mode","WAL")?;db.pragma_update(None,"synchronous","FULL")?;
             db.pragma_update(None,"wal_autocheckpoint",128u64)?;db.pragma_update(None,"journal_size_limit",policy.max_store_bytes/8)?;
@@ -1086,6 +1090,42 @@ impl Drop for Watchdog{fn drop(&mut self){self.stop();}}
 #[cfg(test)]
 mod attempt_accounting_fixtures{
     use super::*;
+    #[test]
+    fn journal_installs_sqlite_ceilings_for_writers_and_recovery() -> Result<()> {
+        use rusqlite::limits::Limit::*;
+        let directory = tempfile::tempdir()?;
+        let cancel = AtomicBool::new(false);
+        let mut budget = Budget::new(Limits::default(), &cancel);
+        let policy = Policy { max_record_bytes: 4096, ..Policy::default() };
+        for writable in [true, false] {
+            let journal = Journal::open(directory.path(), policy.clone(), writable, &mut budget)?;
+            for (kind, ceiling) in [
+                (SQLITE_LIMIT_LENGTH, BLOB_BYTES as i32 + 65536),
+                (SQLITE_LIMIT_SQL_LENGTH, 65536),
+                (SQLITE_LIMIT_EXPR_DEPTH, 64),
+            ] {
+                assert!((1..=ceiling).contains(&journal.db.limit(kind)?));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_ceilings_never_relax_and_fail_closed_when_not_installable() -> Result<()> {
+        use rusqlite::limits::Limit::*;
+        let db = Connection::open_in_memory()?;
+        let kind = SQLITE_LIMIT_SQL_LENGTH;
+        crate::restrict_sqlite(&db, kind, 4096)?;
+        let installed = db.limit(kind)?;
+        assert!((1..=4096).contains(&installed));
+        crate::restrict_sqlite(&db, kind, 65536)?;
+        assert_eq!(db.limit(kind)?, installed);
+        assert!(crate::restrict_sqlite(&db, kind, -1).is_err());
+        // SQLite refuses an effective string bound smaller than its row header.
+        assert!(crate::restrict_sqlite(&db, SQLITE_LIMIT_LENGTH, 1).is_err());
+        Ok(())
+    }
+
     struct Boundary;
     impl Admission for Boundary{
         fn validate(&self,_:&TaskSpec,_:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{b.charge(1,0)}
