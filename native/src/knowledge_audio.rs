@@ -3,6 +3,7 @@
 use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 
+#[path="knowledge_audio_stream.rs"] pub(crate) mod stream;
 type Bands=[f64;4];
 pub(crate) struct Recording{pub samples:Vec<f64>,pub rate:u32}
 pub(crate) fn read(raw:&[u8],b:&mut Budget<'_>)->Result<Recording>{
@@ -99,8 +100,6 @@ fn dynamics_gain(pairs:&[[Option<f64>;2]])->f64{
 }
 pub(crate) fn select(pairs:&[Bands],levels:&[[Option<f64>;2]],control:&Recording,goal:Bands,prior:&Value,
     b:&mut Budget<'_>)->Result<(Value,Value)>{
-    let (offset,mut report)=fit(pairs)?;
-    let exponent=dynamics_gain(levels);
     let reference=levels.last().ok_or("E_INCOMPLETE: audio selection pair")?[1];
     let evaluate=|model:&Value,b:&mut Budget<'_>|->Result<(f64,Option<f64>)>{
         b.charge(control.samples.len() as u64*256,0)?;
@@ -112,12 +111,40 @@ pub(crate) fn select(pairs:&[Bands],levels:&[[Option<f64>;2]],control:&Recording
         let error=(0..4).map(|c|(goal[c]-current[c]).abs()).sum::<f64>()/4.;
         Ok((error,reference.zip(dynamics(&samples,control.rate)).map(|(r,v)|(r-v).abs())))
     };
+    let (models,report)=proposals(pairs,levels,prior)?;
+    let errors=models.iter().map(|model|evaluate(&model.1,b)).collect::<Result<Vec<_>>>()?;
+    choose(models,errors,report,levels,prior.is_object())
+}
+
+// Shared prospective model set and loss policy for the historical inline
+// and the streamed, full-recording route. The final pair is never a fit pair.
+type ErrorPair=(f64,Option<f64>);
+type Proposal=(f64,Value);
+fn proposals(pairs:&[Bands],levels:&[[Option<f64>;2]],prior:&Value)->Result<(Vec<Proposal>,Value)>{
+    if pairs.len()<3||levels.len()!=pairs.len(){return Err("E_INCOMPLETE: matched training and selection pairs".into())}
+    let (offset,report)=fit(pairs)?;
+    let exponent=dynamics_gain(levels);
+    let mut models=Vec::new();
+    for (weight,level) in [(0.,0.),(0.5,0.),(1.,0.),(0.,exponent),(0.5,exponent),(1.,exponent)]{
+        if exponent==0.&&models.len()>=3{break}
+        models.push((weight,json!({"kind":"ArtistContrast","offset":offset.map(|v|v*weight),"levelExponent":level})));
+    }
+    if prior.is_object(){models.push((0.,prior.clone()));}
+    Ok((models,report))
+}
+
+fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<ErrorPair>,mut report:Value,
+    levels:&[[Option<f64>;2]],prior:bool)->Result<(Value,Value)>{
+    if models.len()!=evaluated.len(){return Err("E_INTEGRITY: incomplete audio comparison".into())}
+    if prior{
+        models.pop();
+        let (error,spread)=evaluated.pop().ok_or("E_INCOMPLETE: previous artist comparison")?;
+        report["previous"]=json!({"bandMAE":error,"levelSpreadError":spread});
+    }
     let mut alternatives=Vec::new();
     let mut best=None;let mut baseline=None;
-    for (weight,level) in [(0.,0.),(0.5,0.),(1.,0.),(0.,exponent),(0.5,exponent),(1.,exponent)]{
-        if exponent==0.&&alternatives.len()>=3{break}
-        let model=json!({"kind":"ArtistContrast","offset":offset.map(|v|v*weight),"levelExponent":level});
-        let errors=evaluate(&model,b)?;
+    for ((weight,model),errors) in models.into_iter().zip(evaluated){
+        let level=&model["levelExponent"];
         let base=*baseline.get_or_insert(errors);
         let improvement=errors.0+1e-6<base.0||matches!((errors.1,base.1),(Some(a),Some(z)) if a+1e-6<z);
         let preserves=errors.0<=base.0+1e-6&&match (errors.1,base.1){
@@ -131,10 +158,6 @@ pub(crate) fn select(pairs:&[Bands],levels:&[[Option<f64>;2]],control:&Recording
         }
     }
     let (_,choice,model)=best.ok_or("E_INCONCLUSIVE: no rendered correction improved the paired control without regression")?;
-    if prior.is_object(){
-        let (error,spread)=evaluate(prior,b)?;
-        report["previous"]=json!({"bandMAE":error,"levelSpreadError":spread});
-    }
     report["offset"]=model["offset"].clone();
     report["levelExponent"]=model["levelExponent"].clone();
     report["levelRanges"]=json!(levels);
@@ -187,6 +210,15 @@ fn voicing(mono:&[f64],rate:u32,b:&mut Budget<'_>)->Result<Vec<f64>>{
     Ok(support)
 }
 
+fn transfer_scale(i:usize,rate:u32,levels:&[f64],exponent:f64)->f64{
+    if exponent==0.||levels.is_empty(){return 1.}
+    let step=(rate/100) as f64;
+    let p=((i as f64+0.5)/step-0.5).clamp(0.,(levels.len()-1)as f64);
+    let j=(p as usize).min(levels.len()-2);let f=p-j as f64;
+    let local=(1.-f)*levels[j]+f*levels[j+1];
+    libm::exp((exponent*local).clamp(-0.69,0.69))
+}
+
 pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}
     let ops=models.as_array().filter(|v|v.len()<=1).ok_or("E_CONFLICT: one auditory role required")?;
@@ -229,12 +261,7 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         for (i,x) in channel.iter_mut().enumerate(){
             if i%4096==0{b.check()?}
             let y=filter(x.as_f64().ok_or("E_TYPE: audio")?);
-            let scale=if levels.is_empty(){1.}else{
-                let p=((i as f64+0.5)/step-0.5).clamp(0.,(levels.len()-1)as f64);
-                let j=(p as usize).min(levels.len()-2);let f=p-j as f64;
-                let local=(1.-f)*levels[j]+f*levels[j+1];
-                libm::exp((exponent*local).clamp(-0.69,0.69))
-            };
+            let scale=transfer_scale(i,rate,&levels,exponent);
             let wet=scale*y.iter().zip(gains).map(|(a,g)|a*g).sum::<f64>();
             let result=if vocal{
                 let t=((i as f64+0.5)/step-0.5).clamp(0.,(periodic.len()-1)as f64);

@@ -1,0 +1,334 @@
+//! K05 reads exact private recordings, never a caller path. The embedding
+//! host separately grants the complete ordered list at E09 opening. The
+//! candidate holds only typed chunks, regular record data and source hashes;
+//! the host must bind those chunks back to the same bytes before signing.
+use super::*;
+use crate::neutral::{ChunkKind,Digest};
+use sha2::{Digest as Hash,Sha256};
+use std::{collections::BTreeSet,fs::File,io::{self,BufReader,Read},path::PathBuf,
+    sync::atomic::{AtomicBool,Ordering}};
+
+const PAGE:u64=1<<20;
+const DEMO:usize=24_000;
+pub(crate) struct Roster{
+    directory:PathBuf,tracks:Vec<(String,u64)>,pub workspace:u64,contour_bytes:u64,
+}
+pub(crate) struct Measurement{
+    pub bands:Bands,pub spread:Option<f64>,pub projection:Vec<f64>,
+    pub observation:Value,pub descriptors:Vec<Value>,
+    levels:Vec<f64>,spec:Spec,
+}
+#[derive(Copy,Clone,PartialEq,Eq)]
+struct Spec{rate:u32,frames:usize,channels:usize}
+impl Roster{
+    pub(crate) fn open(grant:&Value,q:&Value,b:&mut Budget<'_>)->Result<Self>{
+        if grant["schema"]!="asterion.artist-originals/1"||grant["expected"]!=q["expected"]||
+            grant["target"]!=q["target"]||grant["originals"]!=q["originals"]||q["derivative"]!="K05"||
+            grant.as_object().is_none_or(|r|r.len()!=5){
+            return Err("E_PERMISSION: exact Artist source order, attribution, owner and revision required".into())
+        }
+        let directory=PathBuf::from(crate::operative::field(grant,"directory")?);
+        if !directory.is_absolute()||directory.file_name().and_then(|n|n.to_str())!=Some("nexus-artist-v1")||
+            directory.canonicalize()?!=directory||!std::fs::symlink_metadata(&directory)?.file_type().is_dir(){
+            return Err("E_PERMISSION: canonical private Artist originals required".into())
+        }
+        let rows=q["originals"].as_array().filter(|a|a.len()>=6&&a.len()%2==0)
+            .ok_or("E_INCOMPLETE: two teaching pairs and a separate selection pair")?;
+        let mut unique=BTreeSet::new();let mut tracks=Vec::new();let mut pages=0u64;
+        for (i,row) in rows.iter().enumerate(){
+            b.branch()?;
+            let sha=crate::operative::field(row,"sha256")?;
+            let bytes=row["bytes"].as_u64().filter(|n|*n>=44).ok_or("E_TYPE: complete recording length")?;
+            if sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))||
+                row.as_object().is_none_or(|r|r.len()!=2+i%2)||!unique.insert(sha)||
+                (if i%2==0{row.get("attribution").is_some()}else{row["attribution"]!=rows[1]["attribution"]||
+                    row["attribution"].as_str().is_none_or(|a|a.trim().is_empty()||a.len()>1024)}){
+                return Err("E_CONFLICT: exact distinct recordings and one attribution required".into())
+            }
+            pages=pages.checked_add(bytes.div_ceil(PAGE)).ok_or("E_LIMIT: Artist source page count")?;
+            tracks.push((sha.to_owned(),bytes));
+        }
+        // Full examples travel in the ordinary neutral chunk closure, never
+        // octet JSON. Leave space for the separate applied demonstration.
+        if pages>=100_000{return Err("E_LIMIT: neutral construction chunk envelope".into())}
+        let metadata=pages.checked_mul(16<<10).and_then(|n|n.checked_add(tracks.len() as u64*(32<<10)))
+            .and_then(|n|n.checked_add(12<<20)).ok_or("E_LIMIT: Artist stream descriptors")?;
+        let contour_bytes=b.limits.memory_bytes/8;
+        let workspace=metadata.checked_add(contour_bytes).filter(|n|*n<=b.limits.memory_bytes/2)
+            .ok_or("E_RESOURCE_EXHAUSTED: signed Artist examples and streaming workspace")?;
+        Ok(Self{directory,tracks,workspace,contour_bytes})
+    }
+    fn visit<T>(&self,index:usize,describe:bool,b:&mut Budget<'_>,
+        process:impl FnOnce(Spec,&mut dyn Iterator<Item=Result<f64>>,&mut Budget<'_>)->Result<T>)->Result<(T,Vec<Value>)>{
+        let (sha,bytes)=self.tracks.get(index).ok_or("E_SCOPE: Artist recording ordinal")?;
+        let path=self.directory.join(format!("{sha}.wav"));
+        if path.canonicalize()?!=path||!std::fs::symlink_metadata(&path)?.file_type().is_file(){
+            return Err("E_PERMISSION: expected sealed private Artist source".into())
+        }
+        let file=File::open(path)?;
+        if file.metadata()?.len()!=*bytes{return Err("E_INTEGRITY: selected WAV changed".into())}
+        b.charge(bytes.checked_mul(6).ok_or("E_LIMIT: WAV original authentication")?,*bytes)?;
+        let mut input=BufReader::with_capacity(65536,Checked{
+            file,cancel:b.cancellation(),expected:sha,total:*bytes,remaining:*bytes,offset:0,describe,
+            hash:Sha256::new(),page:Vec::with_capacity(if describe{PAGE as usize}else{0}),descriptors:Vec::new(),
+        });
+        let value={
+            let mut wave=hound::WavReader::new(&mut input)?;
+            let spec=wave.spec();
+            let header=Spec{rate:spec.sample_rate,channels:spec.channels as usize,frames:wave.duration()as usize};
+            if !(8000..=192000).contains(&header.rate)||!(1..=2).contains(&header.channels)||
+                !(8..=32).contains(&spec.bits_per_sample)||wave.len()as u64>*bytes||
+                header.frames<header.rate as usize/10||wave.len()as u64!=header.frames as u64*header.channels as u64{
+                return Err("E_TYPE: complete finite mono or stereo WAV at 8–192 kHz required".into())
+            }
+            let count=header.frames as u64/(header.rate as u64/100);
+            // The second pass has a source contour, up to seven observations,
+            // and one sorted working copy. All are 10 ms averages, never PCM.
+            if count.checked_mul(10*8).is_none_or(|n|n>self.contour_bytes){
+                return Err("E_RESOURCE_EXHAUSTED: Artist exact envelope and comparison memory".into())
+            }
+            let mut samples:Box<dyn Iterator<Item=Result<f64>>+'_>=if spec.sample_format==hound::SampleFormat::Float{
+                Box::new(wave.samples::<f32>().map(|s|->Result<f64>{Ok(s? as f64)}))
+            }else{
+                let scale=(1u64<<(spec.bits_per_sample-1))as f64;
+                Box::new(wave.samples::<i32>().map(move|s|->Result<f64>{Ok(s? as f64/scale)}))
+            };
+            let mut mono=(0..header.frames).map(|_|->Result<f64>{
+                let mut sum=0.;
+                for _ in 0..header.channels{
+                    let x=samples.next().ok_or("E_INTEGRITY: truncated Artist observations")??;
+                    if !x.is_finite()||x.abs()>8.{return Err("E_NUMERIC: invalid channel sample".into())}
+                    sum+=x/header.channels as f64;
+                }
+                Ok(sum)
+            });
+            let value=process(header,&mut mono,b)?;
+            if mono.next().is_some(){return Err("E_INTEGRITY: incomplete full-work analysis".into())}
+            value
+        };
+        // Include ancillary chunks and trailing bytes in the original's
+        // evidence digest, not just frames decoded by the WAV reader.
+        io::copy(&mut input,&mut io::sink())?;
+        Ok((value,input.into_inner().finish()?))
+    }
+    pub(crate) fn measure(&self,index:usize,width:usize,channels:usize,b:&mut Budget<'_>)->Result<Measurement>{
+        if !(1..=65536).contains(&width)||!(1..=2).contains(&channels){
+            return Err("E_SHAPE: compact E09 audio projection".into())
+        }
+        let ((spec,bands,spread,levels,projection),descriptors)=self.visit(index,true,b,|spec,pcm,b|{
+            b.charge(spec.frames as u64*96,0)?;
+            let mut measure=Survey::new(spec)?;
+            let mut projection=Vec::new();projection.try_reserve_exact(width*channels)?;
+            for (i,x) in pcm.enumerate(){
+                if i%4096==0{b.check()?}
+                let v=x?;
+                // Preserve the E09 compact feature contract. Unlike this
+                // projection, the fit and control comparison use every frame.
+                while projection.len()<width&&(projection.len()as u64*spec.frames as u64/width as u64)==i as u64{
+                    projection.push(v);
+                }
+                measure.push(v);
+            }
+            if projection.len()!=width{return Err("E_INTEGRITY: incomplete learned audio projection".into())}
+            if channels==2{projection.extend_from_within(..width);}
+            let (bands,spread,levels)=measure.finish()?;
+            Ok((spec,bands,spread,levels,projection))
+        })?;
+        let observation=json!({"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
+            "sampleRate":spec.rate,"measurement":"complete mono fold-down","learnedProjectionFrames":width,
+            "levelWindows":levels.len(),"control":index%2==0,"selection":index>=self.tracks.len()-2});
+        Ok(Measurement{spec,bands,spread,projection,observation,descriptors,levels})
+    }
+    pub(crate) fn select(&self,control:&Measurement,pairs:&[Bands],levels:&[[Option<f64>;2]],
+        target:Bands,prior:&Value,b:&mut Budget<'_>)->Result<(Value,Value,Vec<u8>)>{
+        let index=self.tracks.len()-2;
+        let reference=levels.last().ok_or("E_EVIDENCE: missing Artist comparison")?[1];
+        let (models,report)=proposals(pairs,levels,prior)?;
+        // A short, explicitly labelled audition around the loudest window
+        // is taken *after* rendering. Its source and all measured controls
+        // remain complete in the Knowledge revision.
+        let count=DEMO.min(control.spec.frames);
+        let peak=control.levels.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|t|t.0).unwrap_or(0);
+        let start=(peak*(control.spec.rate as usize/100)).saturating_sub(count/2).min(control.spec.frames-count);
+        let ((errors,mut previews),_)=self.visit(index,false,b,|spec,pcm,b|{
+            if spec!=control.spec{return Err("E_INTEGRITY: changed Artist control shape".into())}
+            b.charge((spec.frames as u64).checked_mul(48+176*models.len()as u64).ok_or("E_LIMIT: Artist rendering")?,0)?;
+            let mut variants=Vec::new();
+            for (_,model) in &models{
+                let offset=model["offset"].as_array().filter(|a|a.len()==4&&model["kind"]=="ArtistContrast")
+                    .ok_or("E_TYPE: acoustic operator")?;
+                let mut gains=[0.;4];
+                for i in 0..4{
+                    let v=offset[i].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: acoustic coefficient")?;
+                    gains[i]=libm::exp(v.clamp(-0.69,0.69));
+                }
+                let exponent=match model.get("levelExponent"){
+                    None=>0.,Some(v)=>v.as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_TYPE: dynamic coefficient")?,
+                };
+                variants.push((gains,exponent,Survey::new(spec)?,Vec::<i16>::with_capacity(count)));
+            }
+            let mut split=split(spec.rate);
+            for (i,x) in pcm.enumerate(){
+                if i%2048==0{b.check()?}
+                let bands=split(x?);
+                for (gains,exponent,summary,demo) in &mut variants{
+                    let scale=transfer_scale(i,spec.rate,&control.levels,*exponent);
+                    let y=scale*bands.iter().zip(*gains).map(|(a,g)|a*g).sum::<f64>();
+                    let value=(y as f32 as f64).clamp(-1.,1.);
+                    summary.push(value);
+                    if (start..start+count).contains(&i){demo.push((value*32767.).round()as i16);}
+                }
+            }
+            let mut errors=Vec::new();let mut previews=Vec::new();
+            for (_,_,summary,demo) in variants{
+                let (bands,spread,_)=summary.finish()?;
+                let error=(0..4).map(|k|(target[k]-bands[k]).abs()).sum::<f64>()/4.;
+                errors.push((error,reference.zip(spread).map(|(x,y)|(x-y).abs())));
+                previews.push(demo);
+            }
+            Ok((errors,previews))
+        })?;
+        let (model,mut report)=choose(models,errors,report,levels,prior.is_object())?;
+        let chosen=usize::try_from(report["selected"].as_u64().ok_or("E_INTEGRITY: Artist selection")?)?;
+        let selected=previews.get_mut(chosen).filter(|p|p.len()==count).ok_or("E_INTEGRITY: incomplete Artist audition")?;
+        let mut cursor=io::Cursor::new(Vec::new());
+        let mut writer=hound::WavWriter::new(&mut cursor,hound::WavSpec{sample_rate:control.spec.rate,channels:1,
+            bits_per_sample:16,sample_format:hound::SampleFormat::Int})?;
+        for sample in selected.drain(..){writer.write_sample(sample)?;}
+        writer.finalize()?;
+        report["audition"]=json!({"firstFrame":start,"frames":count,"controlFrames":control.spec.frames,
+            "excerpt":count<control.spec.frames,"sampleRate":control.spec.rate});
+        report["selectionSha256"]=json!([self.tracks[index].0,self.tracks[index+1].0]);
+        report["measuredFrames"]=json!(control.spec.frames);
+        Ok((model,report,cursor.into_inner()))
+    }
+}
+
+struct Checked<'a>{
+    file:File,cancel:&'a AtomicBool,expected:&'a str,total:u64,remaining:u64,offset:u64,describe:bool,
+    hash:Sha256,page:Vec<u8>,descriptors:Vec<Value>,
+}
+impl Checked<'_>{
+    fn flush(&mut self){
+        if self.page.is_empty(){return}
+        self.descriptors.push(json!({"kind":6,"artistOriginal":self.expected,"sourceOffset":self.offset,
+            "length":self.page.len(),"expectedDigest":Digest::chunk(ChunkKind::NATIVE,&self.page).to_string(),
+            "expectedSha256":format!("{:x}",Sha256::digest(&self.page))}));
+        self.offset+=self.page.len()as u64;
+        self.page.clear();
+    }
+    fn finish(mut self)->Result<Vec<Value>>{
+        self.flush();
+        if self.remaining!=0||self.file.metadata()?.len()!=self.total||(self.describe&&self.offset!=self.total)||
+            format!("{:x}",self.hash.finalize())!=self.expected{
+            return Err("E_INTEGRITY: Artist original changed or incomplete".into())
+        }
+        Ok(self.descriptors)
+    }
+}
+impl Read for Checked<'_>{
+    fn read(&mut self,buf:&mut [u8])->io::Result<usize>{
+        if self.cancel.load(Ordering::Acquire){return Err(io::Error::other("E_CANCELLED: Artist study"))}
+        if self.remaining==0||buf.is_empty(){return Ok(0)}
+        let max=buf.len().min(self.remaining.min(65536) as usize);
+        let n=self.file.read(&mut buf[..max])?;
+        if n==0{return Err(io::Error::new(io::ErrorKind::UnexpectedEof,"truncated Artist WAV"))}
+        self.remaining-=n as u64;self.hash.update(&buf[..n]);
+        if self.describe{
+            let mut next=&buf[..n];
+            while !next.is_empty(){
+                let count=(PAGE as usize-self.page.len()).min(next.len());
+                self.page.extend_from_slice(&next[..count]);next=&next[count..];
+                if self.page.len()==PAGE as usize{self.flush()}
+            }
+        }
+        Ok(n)
+    }
+}
+
+struct Survey{
+    filter:Box<dyn FnMut(f64)->Bands>,energy:Bands,whole:f64,local:f64,step:usize,
+    seen:usize,frames:usize,windows:Vec<f64>,
+}
+impl Survey{
+    fn new(spec:Spec)->Result<Self>{
+        let step=spec.rate as usize/100;
+        let mut windows=Vec::new();windows.try_reserve_exact(spec.frames/step)?;
+        Ok(Self{filter:Box::new(split(spec.rate)),energy:[0.;4],whole:0.,local:0.,step,
+            seen:0,frames:spec.frames,windows})
+    }
+    fn push(&mut self,x:f64){
+        let y=(self.filter)(x);
+        for k in 0..4{self.energy[k]+=y[k]*y[k];}
+        self.whole+=x*x;self.local+=x*x;self.seen+=1;
+        if self.seen%self.step==0{self.windows.push(self.local/self.step as f64);self.local=0.;}
+    }
+    fn finish(mut self)->Result<(Bands,Option<f64>,Vec<f64>)>{
+        let total=self.energy.iter().sum::<f64>();
+        if self.seen!=self.frames||!total.is_finite()||total<1e-10{return Err("E_INCONCLUSIVE: no measurable complete audio".into())}
+        let bands=self.energy.map(|v|0.5*libm::log((v/total).max(1e-8)));
+        let rms=self.whole/self.frames as f64;let floor=(rms*1e-4).max(1e-15);
+        for v in &mut self.windows{*v=0.5*libm::log((*v+floor)/(rms+floor));}
+        let mut e=self.windows.clone();e.retain(|v|*v> -4.);
+        e.sort_unstable_by(f64::total_cmp);
+        let spread=(e.len()>=8).then(||e[(e.len()-1)*9/10]-e[(e.len()-1)/10]);
+        Ok((bands,spread,self.windows))
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::operative::Limits;
+
+    fn recording(frames:usize,seed:usize)->Vec<u8>{
+        let mut out=io::Cursor::new(Vec::new());
+        let mut wave=hound::WavWriter::new(&mut out,hound::WavSpec{channels:2,sample_rate:16_000,
+            bits_per_sample:16,sample_format:hound::SampleFormat::Int}).unwrap();
+        for i in 0..frames{
+            let x=(((i+seed)%83) as i16-41)*224;
+            wave.write_sample(x).unwrap();
+            wave.write_sample(x/2).unwrap();
+        }
+        wave.finalize().unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn streamed_bands_contour_and_original_pages_match_complete_recording(){
+        let tmp=tempfile::tempdir().unwrap();
+        let root=tmp.path().canonicalize().unwrap().join("nexus-artist-v1");
+        std::fs::create_dir(&root).unwrap();
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:1_000_000_000,..Limits::default()},&cancel);
+        let mut originals=Vec::<Value>::new();
+        let raw=recording((1<<18)+117,1);
+        let key=format!("{:x}",Sha256::digest(&raw));
+        let path=root.join(format!("{key}.wav"));std::fs::write(&path,&raw).unwrap();
+        for i in 0..6{
+            let sha=if i==0{key.clone()}else{format!("{i:064x}")};
+            let mut row=json!({"sha256":sha,"bytes":raw.len()});
+            if i%2==1{row["attribution"]=json!("owner attribution");}
+            originals.push(row);
+        }
+        let mut q=json!({"expected":"revision","target":"target","originals":originals,"derivative":"K05"});
+        let grant=json!({"schema":"asterion.artist-originals/1","directory":root,"expected":"revision",
+            "target":"target","originals":originals});
+        let sources=Roster::open(&grant,&q,&mut b).unwrap();
+        let observed=sources.measure(0,1024,2,&mut b).unwrap();
+        let expected=super::super::read(&raw,&mut b).unwrap();
+        assert_eq!(observed.bands,super::super::measure(&expected.samples,expected.rate,&mut b).unwrap());
+        assert_eq!(observed.spread,super::super::dynamics(&expected.samples,expected.rate));
+        assert_eq!(observed.levels,contour(&expected.samples,expected.rate));
+        assert_eq!(observed.projection.len(),2048);
+        assert_eq!(observed.descriptors.len(),2);
+        assert_eq!(observed.descriptors[1]["sourceOffset"],PAGE);
+        assert_eq!(observed.descriptors[1]["length"],raw.len()as u64-PAGE);
+        assert_eq!(observed.descriptors[0]["expectedSha256"],format!("{:x}",Sha256::digest(&raw[..PAGE as usize])));
+        q["originals"][1]["attribution"]=json!("different");
+        assert!(Roster::open(&grant,&q,&mut b).is_err());
+        let mut changed=raw;*changed.last_mut().unwrap()^=1;
+        std::fs::write(path,&changed).unwrap();
+        assert!(sources.measure(0,1024,2,&mut b).is_err());
+    }
+}
