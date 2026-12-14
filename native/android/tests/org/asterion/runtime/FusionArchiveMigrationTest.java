@@ -1,6 +1,7 @@
 package org.asterion.runtime;
 
 import android.test.AndroidTestCase;
+import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -26,6 +27,31 @@ public final class FusionArchiveMigrationTest extends AndroidTestCase {
                 }
                 try(FileOutputStream changed=new FileOutputStream(file,true)){changed.write(0);}
                 try{original.index().close();fail("Changed archive extent was accepted");}
+                catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_STALE:"));}
+            }
+        }finally{file.delete();}
+    }
+    public void testVerifiedArchiveRejectsAnOmittedJsonAndChangesBetweenSlices()throws Exception{
+        File file=File.createTempFile("future-fusion-continuation-", ".zip", getContext().getCacheDir());
+        try{
+            try(ZipOutputStream writer=new ZipOutputStream(new FileOutputStream(file))){
+                for(String name:new String[]{"a.json","b.json"}){
+                    writer.putNextEntry(new ZipEntry(name));writer.write(new byte[]{'{','}'});writer.closeEntry();
+                }
+            }
+            JSONObject source=new JSONObject();
+            try(FusionArchiveMigration.ArchivePin original=new FusionArchiveMigration.ArchivePin(file,65536)){
+                source.put("archiveSha256",original.digest(null));
+            }
+            JSONObject members=new JSONObject().put("a.json",new JSONObject().put("bytes",2));
+            try{FusionArchiveMigration.openVerifiedArchive(file,source,members,65536,1<<20,null).close();fail("Undeclared JSON accepted");}
+            catch(IOException expected){assertTrue(expected.getMessage().contains("E_INCOMPLETE:"));}
+            members.put("b.json",new JSONObject().put("bytes",2));
+            try(FusionArchiveMigration.VerifiedArchive archive=FusionArchiveMigration.openVerifiedArchive(
+                    file,source,members,65536,1<<20,null)){
+                archive.requireCurrent();
+                try(FileOutputStream changed=new FileOutputStream(file,true)){changed.write(0);}
+                try{archive.requireCurrent();fail("Changed pinned archive extent was accepted");}
                 catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_STALE:"));}
             }
         }finally{file.delete();}
