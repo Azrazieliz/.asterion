@@ -4,6 +4,7 @@ use super::*;
 use crate::{native_session::NativeSession,neutral::identity::Profile,operative::Snapshot,
     visual_transfer::{Rgb,Transfer}};
 use std::sync::Arc;
+#[path="bootstrap_written_context.rs"]mod written_context;
 const SIDE:usize=32;
 const N:usize=SIDE*SIDE;
 struct Study {
@@ -593,6 +594,7 @@ impl NativeSession{
         // Study raw projections, before any inherited visual transfer.
         let train=match profile{"K02"=>rows.len()-2,"K03"|"K04"=>rows.len()-1,_=>rows.len()};
         let mut links=Vec::new();
+        let mut survey=written_context::Survey::default();
         let spatial=if !artist&&profile!="K06"{
             let images=rows[..train].iter().map(|row|row.raw.chunks_exact(4).map(|p|
                 std::array::from_fn(|c|p[c]as f64/255.)).collect::<Vec<Rgb>>()).collect::<Vec<_>>();
@@ -600,34 +602,19 @@ impl NativeSession{
             // as these projections. Exclude authored directives and record
             // the runner-up. A positive margin conveys no identity authority.
             for document in q["written"].as_array().into_iter().flatten(){
-                let text=nonempty(document,"text")?;
-                let mut start=0;
-                for line in text.split_inclusive('\n'){
-                    let offset=start;start+=line.len();
-                    if line.trim().is_empty()||line.trim_start().starts_with('@'){continue}
-                    let mut end=limit.min(line.len());while !line.is_char_boundary(end){end-=1;}
-                    let part=&line[..end];
-                    if part.trim().is_empty(){continue}
+                let link=survey.compare(document,&rows[..train],limit,b,|part,b|{
                     let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":part}}),b,cancel.clone())?;
                     let tokens=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: written observation tokens")?;
-                    let feature=mean_feature(&goal["result"]["context"],Some(usize::try_from(tokens)?),b)?;
-                    let mut ranked=Vec::new();
-                    for image in &rows[..train]{
-                        b.charge(feature.len()as u64*4,0)?;
-                        ranked.push((similarity(&feature,&image.feature)?,&image.root));
-                    }
-                    ranked.sort_by(|a,z|z.0.total_cmp(&a.0));
-                    if ranked[0].0>0.&&ranked[0].0>ranked[1].0{
-                        links.push(json!({"document":document["sha256"],"utf8Range":[offset,offset+end],
-                            "image":ranked[0].1,"alternative":ranked[1].1,"cosine":ranked[0].0,
-                            "margin":ranked[0].0-ranked[1].0,"identityVerified":false}));
-                    }
-                    break;
-                }
+                    mean_feature(&goal["result"]["context"],Some(usize::try_from(tokens)?),b)
+                })?;
+                if let Some(link)=link{links.push(link);}
             }
             crate::knowledge_appearance::spatial_observations(&images,b)?
         }else{Value::Null};
         crate::knowledge_grounding::attach(&mut relations,q,profile,&spatial,&bands,&report,&links,b)?;
+        if q["written"].as_array().is_some_and(|rows|!rows.is_empty())&&relations["grounding"].is_object(){
+            relations["grounding"]["contextCoverage"]=survey.coverage();
+        }
         if character{
             if let Some(bank)=q.get("surveys"){
                 let (model,assessment)=crate::knowledge_appearance::learn_regions(bank,b)?;
