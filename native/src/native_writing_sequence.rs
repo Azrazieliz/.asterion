@@ -22,7 +22,7 @@ fn excerpt(s:&str,n:usize,opening:bool)->&str{
 impl NativeSession{
     // Keep the complete owner's brief, directions, and replacement target.
     // Only the two explicitly identified continuity excerpts may contract.
-    fn writing_capture(&self,q:&Value,b:&mut Budget<'_>)->Result<(String,[usize;2])>{
+    fn writing_capture(&self,q:&Value,b:&mut Budget<'_>)->Result<(String,[usize;3])>{
         let brief=text(q,"brief")?;
         let mode=text(q,"mode")?;
         let bound=self.probe_input_slots("produce/document","tokens",b)?;
@@ -37,30 +37,41 @@ impl NativeSession{
         };
         if mode=="open"{
             if !fit(brief,b)?{return Err("E_CAPACITY: brief exceeds the signed Writing context".into())}
-            return Ok((brief.to_owned(),[0,0]))
+            return Ok((brief.to_owned(),[0,0,0]))
         }
         let direction=text(q,"direction")?;
         if mode=="revise"{
             let draft=text(q,"draft")?;
             let captured=format!("{brief}\nRevise: {direction}\nSection:\n{draft}");
             if !fit(&captured,b)?{return Err("E_CAPACITY: complete section and revision direction do not fit".into())}
-            return Ok((captured,[0,0]))
+            return Ok((captured,[0,0,0]))
         }
-        if mode!="continue"{return Err("E_TYPE: unsupported Writing section action".into())}
+        if !matches!(mode,"continue"|"revise-context"){return Err("E_TYPE: unsupported Writing section action".into())}
         let opening=text(q,"opening")?;
         let previous=text(q,"previous")?;
-        let mut keep=opening.len().max(previous.len());
+        let revised=if mode=="revise-context"{Some((text(q,"change")?,text(q,"draft")?))}else{None};
+        // Only continuity excerpts may shrink. The actual section being
+        // revised, its directive and the owner's brief are never truncated.
+        let mut keep=opening.len().max(previous.len()).max(revised.map_or(0,|(change,_)|change.len()));
         while keep!=0{
-            b.charge((opening.len()+previous.len()+brief.len()+direction.len())as u64,0)?;
+            let workload=[opening.len(),previous.len(),brief.len(),direction.len(),
+                revised.map_or(0,|(change,_)|change.len()),revised.map_or(0,|(_,draft)|draft.len())]
+                .into_iter().try_fold(0u64,|used,n|used.checked_add(n as u64).ok_or("E_LIMIT: Writing context"))?;
+            b.charge(workload,0)?;
             let start=excerpt(opening,keep,true);
             let end=excerpt(previous,keep,false);
             if start.trim().is_empty()||end.trim().is_empty(){break}
-            let capture=if opening==previous&&start==end{
-                format!("{brief}\nPrevious:\n{end}\nContinue: {direction}")
-            }else{format!("{brief}\nOpening:\n{start}\nLast:\n{end}\nContinue: {direction}")};
-            if fit(&capture,b)?{return Ok((capture,[start.len(),end.len()]))}
+            let (capture,change_len)=if let Some((change,draft))=revised{
+                let carry=excerpt(change,keep,false);
+                if carry.trim().is_empty(){break}
+                (format!("{brief}\nOpening:\n{start}\nPrevious:\n{end}\nRevised source section:\n{carry}\nRevise: {direction}\nSection:\n{draft}"),carry.len())
+            }else if opening==previous&&start==end{
+                (format!("{brief}\nPrevious:\n{end}\nContinue: {direction}"),0)
+            }else{(format!("{brief}\nOpening:\n{start}\nLast:\n{end}\nContinue: {direction}"),0)};
+            if fit(&capture,b)?{return Ok((capture,[start.len(),end.len(),change_len]))}
             keep/=2;
         }
+        if revised.is_some(){return Err("E_CAPACITY: the complete section and its revised continuity do not fit".into());}
         Err("E_CAPACITY: no room for both continuity excerpts and the full new direction".into())
     }
 
@@ -94,10 +105,11 @@ impl NativeSession{
             let literal=text(&first["value"],"text")?;
             b.charge(literal.len()as u64*16,0)?;
             let digest=operative::digest_metered("production-probe",result,&mut |n|b.charge(n,0))?;
-            let answer=json!({"schema":"asterion.writing-section/1","revision":self.source.revision(),
+            let mut answer=json!({"schema":"asterion.writing-section/1","revision":self.source.revision(),
                 "namespace":self.source.namespace(),"operationDigest":digest,"capturedSha256":input_digest,
-                "carryBytes":carry,"literalSha256":format!("{:x}",Sha256::digest(literal.as_bytes())),
+                "carryBytes":[carry[0],carry[1]],"literalSha256":format!("{:x}",Sha256::digest(literal.as_bytes())),
                 "text":literal,"complete":result["complete"]==true,"qualityAccepted":false,"canonicalWrite":false});
+            if carry[2]>0{answer["revisedContextBytes"]=json!(carry[2]);}
             b.output(&answer)?;
             Ok(answer)
         })
