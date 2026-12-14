@@ -103,7 +103,7 @@ impl Stage{
         self.layers.sort_unstable_by(|a,z|a.center[2].total_cmp(&z.center[2]).then(z.index.cmp(&a.index)));
         Ok(())
     }
-    pub(super) fn compose(&mut self,origin:[f64;3],slope:[f64;2],w:usize,h:usize,base:[u8;4])->[u8;4]{
+    pub(super) fn compose(&mut self,origin:[f64;3],slope:[f64;2],w:usize,h:usize,base:[u8;4],surface:Option<f64>)->([u8;4],bool){
         let aspect=w as f64/h as f64;
         let mut emission=[0.;3];
         let mut remaining=[1.;3];
@@ -122,6 +122,7 @@ impl Stage{
             let p=pixel(&plane.art,w,h,sx,sy);
             if p[3]==0{continue}
             plane.sampled+=1;
+            if surface.is_some_and(|z|z<plane.center[2]){continue}
             let alpha=plane.gain*p[3]as f64/255.;
             // Geometric attenuation, not evidence of recognition or quality.
             if remaining.iter().all(|a|*a*alpha*255. < 0.5){continue}
@@ -136,7 +137,7 @@ impl Stage{
             }
             trans*=1.-alpha;
         }
-        if !changed{return base}
+        if !changed{return (base,true)}
         let back=base[3]as f64/255.;
         let alpha=1.-trans*(1.-back);
         let mut result=[0;4];
@@ -146,7 +147,7 @@ impl Stage{
             }
             result[3]=(alpha*255.).round().clamp(0.,255.)as u8;
         }
-        result
+        (result,remaining.iter().any(|a|*a*255. >= 0.5))
     }
     pub(super) fn evidence(mut self)->Value{
         self.layers.sort_unstable_by_key(|v|v.index);

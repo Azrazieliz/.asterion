@@ -216,6 +216,14 @@ impl NativeSession{
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
         if q["mode"]=="movie"{return self.animation_movie(q,w,h,result,b)}
         if q["mode"]=="inspect"{b.output(&result)?;return Ok(result)}
+        if q["mode"]=="surface"{
+            let page=camera::surface::reserve(q)?;
+            if reserve.checked_add(page).is_none_or(|n|n>b.limits.memory_bytes){
+                return Err("E_RESOURCE_EXHAUSTED: E03 surface page".into())
+            }
+            let _page=self.reserve_external(page)?;
+            return camera::window(q,w,h,frames,result,b)
+        }
         if q["mode"]=="project"{
             let _stage=if q.get("layers").is_some(){
                 let extra=camera::staging::reserve(q,stride)?;

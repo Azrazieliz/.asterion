@@ -1,0 +1,206 @@
+//! Existing E04 camera, with one retained E03 rectified mesh and editable
+//! rigid motion. Triangle input is paged in original order. The host holds
+//! only the current ordered depth window, never the whole decoded mesh.
+use super::*;
+use sha2::Digest as _;
+
+const FACE:usize=3*5*4;
+fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+fn clock(q:&Value)->Result<String>{
+    Ok(digest(&serde_json::to_vec(&json!([
+        q["from"],q["to"],q["interpolation"],q["duration"],q["offset"],q["count"]
+    ]))?))
+}
+pub(in super::super) fn reserve(q:&Value)->Result<u64>{
+    let n=operative::field(q,"triangles")?.len();
+    if n==0||n%(FACE*2)!=0{return Err("E_SHAPE: E03 triangle page".into())}
+    Ok(u64::try_from(n.checked_add(65536).ok_or("E_LIMIT: surface page")?)?)
+}
+
+fn unpack(row:&Value,n:usize,b:&mut Budget<'_>)->Result<Vec<u8>>{
+    b.charge(n as u64*20,0)?;
+    let bytes=super::super::super::canvas::bytes(operative::field(row,"data")?,n)?;
+    if digest(&bytes)!=operative::field(row,"sha256")?{return Err("E_INTEGRITY: E04 surface bytes".into())}
+    Ok(bytes)
+}
+pub(super) fn depth(q:&Value,n:usize,b:&mut Budget<'_>)->Result<Option<Vec<u8>>>{
+    let Some(stage)=q.get("surface") else{return Ok(None)};
+    let total=positive(&stage["total"])?;
+    if stage["camera"]!=clock(q)?||stage["consumed"]!=total{
+        return Err("E_CLOCK: incomplete surface or changed shot".into())
+    }
+    let data=unpack(stage,n,b)?;
+    for pixel in data.chunks_exact(8){
+        let depth=f32::from_le_bytes(pixel[..4].try_into()?);
+        if pixel[7]==0{
+            if pixel.iter().any(|x|*x!=0){return Err("E_INTEGRITY: invalid empty depth pixel".into())}
+        }else if pixel[7]!=255||!depth.is_finite()||depth>0.{
+            return Err("E_GEOMETRY: invalid projected surface depth".into())
+        }
+    }
+    Ok(Some(data))
+}
+
+fn vecn<const N:usize>(row:&Value)->Result<[f64;N]>{
+    let values=row.as_array().filter(|v|v.len()==N).ok_or("E_SHAPE: E04 metric motion channels")?;
+    let mut out=[0.;N];
+    for (x,v) in out.iter_mut().zip(values){*x=finite(v)?;}
+    Ok(out)
+}
+fn dot(a:[f64;3],b:[f64;3])->f64{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn turn(degrees:f64)->[f64;2]{let t=degrees.to_radians();[libm::cos(t),libm::sin(t)]}
+
+struct Shot {
+    center:[f64;3],scale:f64,origin:[f64;3],pitch:[f64;2],yaw:[f64;2],roll:[f64;2],
+    eye:[f64;3],right:[f64;3],down:[f64;3],forward:[f64;3],lens:f64,bank:[f64;2],
+}
+impl Shot{
+    fn new(center:[f64;3],diagonal:f64,placement:[f64;7],camera:[f64;7])->Result<Self>{
+        let [ox,oy,oz,span,pitch,yaw,roll]=placement;
+        let [x,y,d,ax,ay,bank,field]=camera;
+        if !diagonal.is_finite()||diagonal<=0.||span<=0.||oz+span/2.>0.||oz-span/2.<=-d{
+            return Err("E_GEOMETRY: lit mesh must fit between the eye and backdrop".into())
+        }
+        let forward=unit([ax-x,ay-y,d])?;
+        let right=unit(cross([0.,1.,0.],forward))?;
+        let down=cross(forward,right);
+        Ok(Self{center,scale:span/diagonal,origin:[ox,oy,oz],
+            pitch:turn(pitch),yaw:turn(yaw),roll:turn(roll),eye:[x,y,-d],
+            right,down,forward,lens:libm::tan(field.to_radians()*0.5),bank:turn(bank)})
+    }
+    // [camera right, camera down, forward, world depth, U, V]
+    fn vertex(&self,row:&[u8])->Result<[f64;6]>{
+        let mut v=[0.;5];
+        for (dst,word) in v.iter_mut().zip(row.chunks_exact(4)){
+            *dst=f32::from_le_bytes(word.try_into()?)as f64;
+            if !dst.is_finite(){return Err("E_NUMERIC: non-finite E03 vertex".into())}
+        }
+        if !(0.0..=1.0).contains(&v[3])||!(0.0..=1.0).contains(&v[4]){
+            return Err("E_GEOMETRY: E03 UV".into())
+        }
+        // From glTF (+Y up, -Z view) to shot (+Y down, +Z view).
+        let x=(v[0]-self.center[0])*self.scale;
+        let y=(self.center[1]-v[1])*self.scale;
+        let z=(self.center[2]-v[2])*self.scale;
+        let [c,s]=self.pitch;let (y,z)=(y*c-z*s,y*s+z*c);
+        let [c,s]=self.yaw;let (x,z)=(x*c+z*s,z*c-x*s);
+        let [c,s]=self.roll;let (x,y)=(x*c-y*s,x*s+y*c);
+        let point=[x+self.origin[0],y+self.origin[1],z+self.origin[2]];
+        let delta:[f64;3]=std::array::from_fn(|k|point[k]-self.eye[k]);
+        if !point.iter().all(|x|x.is_finite())||point[2]<=self.eye[2]||point[2]>0.{
+            return Err("E_GEOMETRY: surface falls outside the shot depth".into())
+        }
+        let (x,y)=(dot(delta,self.right),dot(delta,self.down));
+        let [c,s]=self.bank;
+        Ok([x*c+y*s,y*c-x*s,dot(delta,self.forward),point[2],v[3],v[4]])
+    }
+
+    fn render(&self,face:&[u8],out:&mut [u8],tex:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<()>{
+        b.charge(2048,0)?;
+        let abc=[self.vertex(&face[..20])?,self.vertex(&face[20..40])?,self.vertex(&face[40..])?];
+        // Clip in camera space before dividing. Unsupported back views are
+        // transparent, never hole-filled with a reflected texture.
+        let mut polygon=[[0.;6];4];let mut n=0;
+        let near=(-self.eye[2]*1e-7).max(f64::MIN_POSITIVE);
+        for k in 0..3{
+            let a=abc[k];let z=abc[(k+1)%3];
+            if a[2]>=near{polygon[n]=a;n+=1;}
+            if (a[2]>=near)!=(z[2]>=near){
+                let t=(near-a[2])/(z[2]-a[2]);
+                polygon[n]=std::array::from_fn(|i|a[i]+t*(z[i]-a[i]));
+                polygon[n][2]=near;n+=1;
+            }
+        }
+        for v in &mut polygon[..n]{
+            let k=h as f64*0.5/(v[2]*self.lens);
+            v[0]=v[0]*k+w as f64*0.5-0.5;v[1]=v[1]*k+h as f64*0.5-0.5;
+            if v.iter().any(|x|!x.is_finite()){return Err("E_GEOMETRY: mesh projection".into())}
+        }
+        for index in 2..n{
+            let (a,m,r)=(polygon[0],polygon[index-1],polygon[index]);
+            let (u,v)=(m[0]-a[0],m[1]-a[1]);let (s,t)=(r[0]-a[0],r[1]-a[1]);
+            let area=u*t-v*s;
+            // Same front-facing convention as owned_stereo_window.
+            if area>=-1e-10||!area.is_finite(){continue}
+            let lo=a[0].min(m[0]).min(r[0]).ceil()as usize;
+            let hi=(a[0].max(m[0]).max(r[0]).floor()as usize).min(w-1);
+            if lo>hi{continue}
+            let top=a[1].min(m[1]).min(r[1]).ceil()as usize;
+            let bottom=(a[1].max(m[1]).max(r[1]).floor()as usize).min(h-1);
+            for y in top..=bottom{
+                b.charge((hi-lo+1)as u64*512,0)?;b.check()?;
+                for x in lo..=hi{
+                    let dx=x as f64-a[0];let dy=y as f64-a[1];
+                    let i=(dx*t-dy*s)/area;let j=(u*dy-v*dx)/area;
+                    if i< -1e-9||j< -1e-9||i+j>1.000000001{continue}
+                    let weights=[(1.-i-j)/a[2],i/m[2],j/r[2]];
+                    let sum=weights.iter().sum::<f64>();
+                    if !sum.is_finite()||sum<=0.{continue}
+                    let component=|k:usize|(weights[0]*a[k]+weights[1]*m[k]+weights[2]*r[k])/sum;
+                    let z=component(3)as f32;
+                    if !z.is_finite()||z>0.||(z as f64)<=self.eye[2]{continue}
+                    let start=(y*w+x)*8;
+                    let slot=&mut out[start..start+8];
+                    if slot[7]!=0&&f32::from_le_bytes(slot[..4].try_into()?)<=z{continue}
+                    let sx=(component(4)*w as f64-0.5).clamp(0.,(w-1)as f64);
+                    let sy=(component(5)*h as f64-0.5).clamp(0.,(h-1)as f64);
+                    let color=pixel(tex,w,h,sx,sy);
+                    slot[..4].copy_from_slice(&z.to_le_bytes());slot[4..7].copy_from_slice(&color[..3]);slot[7]=255;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize,
+        eye:[f64;7],end:[f64;7],mut result:Value,b:&mut Budget<'_>)->Result<Value>{
+    let first=usize::try_from(q["firstTriangle"].as_u64().ok_or("E_RANGE: first triangle")?)?;
+    let total_faces=positive(&q["totalTriangles"])?;
+    let page=operative::field(q,"triangles")?;
+    let n=page.len()/2;
+    let stop=first.checked_add(n/FACE).filter(|&n|n<=total_faces).ok_or("E_RANGE: E03 triangle cursor")?;
+    b.charge(n as u64*20,0)?;b.check()?;
+    let bytes=super::super::super::canvas::bytes(page,n)?;
+    let page_digest=digest(&bytes);
+    if page_digest!=operative::field(q,"pageSha256")?{return Err("E_INTEGRITY: E03 page mismatch".into())}
+    let width=product(&[w,h,4])?;
+    let tex=unpack(&q["texture"],width,b)?;
+    let center=vecn::<3>(&q["placement"]["center"])?;
+    let diagonal=finite(&q["placement"]["diagonal"])?;
+    let a=vecn::<7>(&q["placement"]["from"])?;let z=vecn::<7>(&q["placement"]["to"])?;
+    if total==1&&a!=z{return Err("E_CLOCK: mesh motion requires multiple frames".into())}
+    let camera=clock(q)?;
+    let mesh=operative::field(q,"meshSha256")?;
+    if mesh.len()!=64||!mesh.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_TYPE: E03 identity".into())}
+    let geometry=digest(&serde_json::to_vec(&json!([mesh,q["placement"],q["texture"]["sha256"]]))?);
+    let extent=product(&[width,count,2])?;
+    let mut buffer=if first==0{
+        if q.get("previousSurface").is_some(){return Err("E_CLOCK: unexpected E03 previous page".into())}
+        vec![0;extent]
+    }else{
+        let before=&q["previousSurface"];
+        if before["consumed"]!=first||before["total"]!=total_faces||before["camera"]!=camera||before["geometry"]!=geometry{
+            return Err("E_STALE: E03 motion continuation".into())
+        }
+        unpack(before,extent,b)?
+    };
+    for (frame,sample) in buffer.chunks_exact_mut(width*2).enumerate(){
+        let t=(offset+frame)as f64/(total-1).max(1)as f64;
+        let u=match q["interpolation"].as_str(){
+            Some("linear")=>t,Some("ease")=>t*t*(3.-2.*t),_=>return Err("E_TYPE: camera interpolation".into())
+        };
+        let v=if q["placement"]["ease"].as_bool().ok_or("E_TYPE: E03 easing")?{t*t*(3.-2.*t)}else{t};
+        let shot=Shot::new(center,diagonal,std::array::from_fn(|k|a[k]*(1.-v)+z[k]*v),
+            std::array::from_fn(|k|eye[k]*(1.-u)+end[k]*u))?;
+        for (k,face) in bytes.chunks_exact(FACE).enumerate(){
+            if k%64==0{b.check()?;}
+            shot.render(face,sample,&tex,w,h,b)?;
+        }
+    }
+    b.charge(buffer.len()as u64*16,0)?;
+    result["meshSha256"]=json!(mesh);result["pageSha256"]=json!(page_digest);
+    result["surface"]=json!({"camera":camera,"geometry":geometry,"consumed":stop,"total":total_faces,
+        "sha256":digest(&buffer),"data":encode(&buffer)});
+    b.output(&result)?;Ok(result)
+}

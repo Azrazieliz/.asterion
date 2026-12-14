@@ -413,6 +413,31 @@ def exercise(handle, request, spans, plan, limits, revision):
             pass
         else:
             raise AssertionError('Invalid E04 staging accepted')
+    # One metric E03 triangle and a computed camera-depth page. A closer
+    # layer covers it; a farther layer and the learned background do not.
+    import struct
+    tri = struct.pack('<15f', -.5,.5,-1,0,0, -.5,-.5,-1,0,1, .5,.5,-1,1,0)
+    tex = bytes([0,255,0,255])*16
+    lens = dict(count=1, duration=4, offset=0, interpolation='linear', to=pose, **{'from':pose})
+    motion = [0,0,-.5,.70,0,0,0]
+    mesh = window(mode='surface', triangles=tri.hex(), firstTriangle=0, totalTriangles=1,
+                  meshSha256=sha256(tri).hexdigest(), pageSha256=sha256(tri).hexdigest(),
+                  texture=dict(data=tex.hex(),sha256=sha256(tex).hexdigest()),
+                  placement=dict(center=[0,0,-1], diagonal=2**.5, ease=False, to=motion,
+                                 **{'from':motion}), **lens)['surface']
+    scene = dict(mode='project', plates=pixels[:64].hex(), surface=mesh, layers=[back], **lens)
+    seen = window(**scene)
+    assert seen['projection']=='perspective-rigid-surface/1' and seen['surfaceEvidence']['unblocked']>0
+    assert '00ff00ff' in seen['orderedRgba']
+    covered = window(**dict(scene,layers=[dict(front,path=[[0,0,0,-.7,2,0,1]])]))
+    assert covered['surfaceEvidence']['sampled']>0 and covered['surfaceEvidence']['unblocked']==0
+    for change in [dict(offset=1), dict(surface=dict(mesh,consumed=0)),dict(surface=dict(mesh,sha256='0'*64))]:
+        try:
+            window(**dict(scene,**change))
+        except Fault:
+            pass
+        else:
+            raise AssertionError('Stale E03 geometry accepted on E04 camera')
     prior = pixels[-128:].hex()
     cut = window(anchor=pixels[:64].hex())
     assert cut['sourceConditioned'] and cut['splice'] == 0 and not cut['qualityAccepted']

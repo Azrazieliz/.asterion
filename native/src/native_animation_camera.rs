@@ -3,6 +3,7 @@
 //! Unsupported sight lines have transparent coverage, never invented pixels.
 use super::*;
 #[path="native_animation_staging.rs"]pub(super) mod staging;
+#[path="native_animation_surface.rs"]pub(super) mod surface;
 
 fn unit(v:[f64;3])->Result<[f64;3]>{
     let norm=libm::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
@@ -37,10 +38,11 @@ fn pixel(plate:&[u8],w:usize,h:usize,x:f64,y:f64)->[u8;4]{
     }
     result
 }
-fn project(plate:&[u8],w:usize,h:usize,p:[f64;7],stage:&mut staging::Stage,b:&mut Budget<'_>)->Result<(Vec<u8>,usize)>{
+fn project(plate:&[u8],w:usize,h:usize,p:[f64;7],stage:&mut staging::Stage,
+        mesh:Option<&[u8]>,coverage:&mut [u64;2],b:&mut Budget<'_>)->Result<(Vec<u8>,usize)>{
     if w==0||h==0||plate.len()!=product(&[w,h,4])?{return Err("E_SHAPE: camera plate".into())}
     let neutral=p==[0.,0.,1.,0.,0.,0.,90.];
-    if neutral&&stage.len()==0{
+    if neutral&&stage.len()==0&&mesh.is_none(){
         b.charge(plate.len()as u64,0)?;
         return Ok((plate.to_vec(),0))
     }
@@ -54,7 +56,7 @@ fn project(plate:&[u8],w:usize,h:usize,p:[f64;7],stage:&mut staging::Stage,b:&mu
     let mut out=Vec::new();out.try_reserve_exact(plate.len())?;let mut outside=0usize;
     let row_cost=u64::try_from(product(&[w,stage.len().checked_add(1).ok_or("E_LIMIT: E04 tracks")?,384])?)?;
     for row in 0..h{
-        b.charge(if stage.len()==0{w as u64*256}else{row_cost},0)?;b.check()?;
+        b.charge(if stage.len()==0&&mesh.is_none(){w as u64*256}else{row_cost},0)?;b.check()?;
         let dv=((row as f64+0.5)*2./h as f64-1.)*tangent;
         for col in 0..w{
             let du=((col as f64+0.5)*2./w as f64-1.)*tangent*aspect;
@@ -72,7 +74,22 @@ fn project(plate:&[u8],w:usize,h:usize,p:[f64;7],stage:&mut staging::Stage,b:&mu
                 let sy=(v*h as f64-0.5).clamp(0.,(h-1)as f64);
                 pixel(plate,w,h,sx,sy)
             };
-            if stage.len()!=0{color=stage.compose([x,y,depth],[ray(0)/rz,ray(1)/rz],w,h,color);}
+            let mut surface=None;
+            if let Some(data)=mesh{
+                let start=(row*w+col)*8;
+                if data[start+7]==255{
+                    let z=f32::from_le_bytes(data[start..start+4].try_into()?)as f64;
+                    if z<=-depth{return Err("E_GEOMETRY: E03 depth behind camera".into())}
+                    surface=Some(z);
+                    color.copy_from_slice(&data[start+4..start+8]);
+                    coverage[0]+=1;
+                }
+            }
+            let unblocked=if stage.len()!=0{
+                let (visible,clear)=stage.compose([x,y,depth],[ray(0)/rz,ray(1)/rz],w,h,color,surface);
+                color=visible;clear
+            }else{true};
+            if surface.is_some()&&unblocked{coverage[1]+=1;}
             outside+=usize::from(beyond&&color[3]==0);
             out.extend_from_slice(&color);
         }
@@ -90,6 +107,9 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
         return Err("E_CLOCK: E04 camera interval".into())
     }
     let stride=product(&[w,h,4])?;
+    if q["mode"]=="surface"{return surface::page(q,w,h,total,offset,count,a,z,result,b)}
+    let depth=surface::depth(q,product(&[stride,count,2])?,b)?;
+    let mut coverage=[0;2];
     let planes=super::super::canvas::bytes(operative::field(q,"plates")?,product(&[stride,count])?)?;
     let mut stage=staging::Stage::read(q,stride,total,a[2].min(z[2]),b)?;
     let mut pixels=Vec::new();pixels.try_reserve_exact(planes.len())?;
@@ -102,7 +122,8 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
         };
         let camera=std::array::from_fn(|j|a[j]*(1.-fraction)+z[j]*fraction);
         stage.frame(offset+i,b)?;
-        let (rgba,unseen)=project(frame,w,h,camera,&mut stage,b)?;
+        let mesh=depth.as_ref().map(|v|&v[i*stride*2..(i+1)*stride*2]);
+        let (rgba,unseen)=project(frame,w,h,camera,&mut stage,mesh,&mut coverage,b)?;
         pixels.extend_from_slice(&rgba);holes.push(unseen);
     }
     b.charge(pixels.len()as u64*12,0)?;b.check()?;
@@ -111,6 +132,11 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
         result["stageEvidence"]=stage.evidence();
     }else{
         result["projection"]=json!("perspective-z0-plane/1");
+    }
+    if depth.is_some(){
+        result["projection"]=json!("perspective-rigid-surface/1");
+        result["surfaceEvidence"]=json!({"sha256":q["surface"]["sha256"],
+            "sampled":coverage[0],"unblocked":coverage[1]});
     }
     result["unobservedPixels"]=json!(holes);
     result["orderedRgba"]=json!(encode(&pixels));
