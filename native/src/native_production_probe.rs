@@ -1,7 +1,9 @@
 //! Prospective comparison on a self-contained signed edition. The target
-//! never enters the producer. No file write, identity decision or authority
+//! never enters the producer. Only unlinked evaluator scratch, no identity decision or authority
 //! to promote an edition is available here.
 use super::*;
+#[path="native_phone_visual.rs"]mod phone_visual;
+type CanvasFiles=(Option<std::fs::File>,std::fs::File,std::fs::File);
 #[path="native_phone_edition.rs"]mod edition;
 #[path="native_phone_pcm.rs"]mod phone_pcm;
 #[path="native_phone_sound.rs"]mod phone_sound;
@@ -517,19 +519,19 @@ impl NativeSession{
             "outputDigest":operative::digest_metered("production-probe",&output,&mut |n|b.charge(n,0))?});
         b.output(&result)?;Ok(result)
     }
-    pub(crate) fn phone_observe(&self,q:&Value,pcm:Option<std::fs::File>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+    pub(crate) fn phone_observe(&self,q:&Value,pcm:Option<std::fs::File>,canvas:Option<CanvasFiles>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         let Some(Profile::Executable(n @ 1..=9))=m.profile else{return Err("E_SCOPE: signed phone executable".into())};
         if q["profile"]!=format!("E{n:02}")||q["namespace"]!=self.source.namespace(){
             return Err("E_SCOPE: sealed operation observer".into())
         }
-        self.production_observation(q,pcm,b,cancel)
+        self.production_observation(q,pcm,canvas,b,cancel)
     }
     pub(super) fn production_probe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if q.get("editionTarget").is_some(){return Err("E_SCOPE: edition observations are private".into())}
-        self.production_observation(q,None,b,cancel)
+        self.production_observation(q,None,None,b,cancel)
     }
-    fn production_observation(&self,q:&Value,pcm:Option<std::fs::File>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+    fn production_observation(&self,q:&Value,pcm:Option<std::fs::File>,canvas:Option<CanvasFiles>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty(){
@@ -570,7 +572,7 @@ impl NativeSession{
         // a qualification nor treats the projected records as evidence.
         let knowledge=q.get("visualKnowledge");
         if let Some(rules)=knowledge{
-            if replay||preview||!matches!(profile,3..=6)||
+            if replay||preview||!(matches!(profile,3..=6)||matches!(profile,1|2)&&canvas.is_some())||
                 (q.get("editionTarget").is_none()&&(q.get("profile").is_some()||q["method"]!="nativeProductionProbe"))||q["producerNamespace"]!=self.source.namespace()||
                 !self.source.reader.preserved_sha256().is_some_and(|sha|q["producerSha256"]==sha.to_string()){
                 return Err("E_PERMISSION: projected rules require the exact development producer".into())
@@ -580,6 +582,10 @@ impl NativeSession{
                 operative::field(rule,"namespace")?;
                 operative::field(rule,"revision")?;
             }
+        }
+        if matches!(profile,1|2)&&q.get("editionTarget").is_some(){
+            return phone_visual::observe(self,profile,q,pcm.ok_or("E_EVIDENCE: sealed visual raster")?,
+                canvas.ok_or("E_EVIDENCE: isolated canvas evaluation required")?,b,&cancel)
         }
         if profile==4&&q.get("editionTarget").is_some()&&q["editionTarget"]!="window"{
             return phone_animation::observe(self,q,pcm.ok_or("E_EVIDENCE: sealed APNG")?,None,b,&cancel)

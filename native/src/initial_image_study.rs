@@ -151,7 +151,7 @@ fn walk<'a>(
     Ok(())
 }
 
-fn typed(
+pub(crate) fn typed(
     construction: &Value,
     profile: &Value,
     merges: &Value,

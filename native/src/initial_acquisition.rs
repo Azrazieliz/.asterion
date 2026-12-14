@@ -34,6 +34,7 @@ use std::{
 mod sequence;
 #[path = "initial_acquisition_store.rs"]
 mod storage;
+pub(crate) use storage::visual_fields;
 #[path = "initial_refinement.rs"]
 mod refinement;
 #[path = "initial_architecture_growth.rs"]

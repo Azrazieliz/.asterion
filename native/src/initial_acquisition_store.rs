@@ -25,6 +25,7 @@ mod geometry;
 mod animation;
 #[path = "initial_image.rs"]
 mod image;
+pub(crate) use image::visual_fields;
 #[path = "initial_original.rs"]
 mod original;
 #[path = "initial_recognition.rs"]

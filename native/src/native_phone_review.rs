@@ -224,7 +224,7 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
                 // output for an interrupted, already-frozen Writing comparison.
                 let session=open(q,side,b)?;
                 let probe=modalities::probe(q,row,a,side,false,b)?;
-                return session.phone_observe(&probe,None,b,flag)
+                return session.phone_observe(&probe,None,None,b,flag)
             }
             let mut probe=modalities::probe(q,row,a,side,false,b)?;
             let mut interpreted=None;
@@ -256,10 +256,15 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
             let cap=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: sealed observation input")?;
             b.with_memory_cap(cap,|b|{
                 let session=open(q,side,b)?;
-                let reference=if q["profile"]=="E04"&&q.get("edition").is_some(){
+                let mut canvas=None;
+                let reference=if q.get("edition").is_some()&&matches!(q["profile"].as_str(),Some("E01"|"E02")){
+                    let (truth,source)=modalities::visual(a,&probe["canvas"],&probe["target"],b)?;
+                    canvas=Some((source,modalities::scratch(a,id,index,0)?,modalities::scratch(a,id,index,1)?));
+                    Some(truth)
+                }else if q["profile"]=="E04"&&q.get("edition").is_some(){
                     Some(modalities::animation(a,&probe["target"],b)?)
                 }else{modalities::pcm(a,&probe["target"],b)?};
-                let mut value=session.phone_observe(&probe,reference,b,flag)?;
+                let mut value=session.phone_observe(&probe,reference,canvas,b,flag)?;
                 if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
                 Ok(value)
             })
@@ -497,6 +502,9 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="a9d7b83b2ec2e438472a0a1ce55c0580af20d588466040aa21d4c1d69b3dff82"&&
+            !(allocation.policy.evaluator_revision=="3004c4117aec7c8f37f0b6592656140c22dd059b3d35dabe5832e99b0ee42a6e"&&
+                !(q["profile"]=="E04"&&q.get("edition").is_some()))&&
             allocation.policy.evaluator_revision!="cdae2d73d42223a98e9dd2b745aacabe1679a72180b7bc3ec3681784e0a0ac47"&&
             allocation.policy.evaluator_revision!="911443f337251bc7dd2c27c3733adf4d183923bea332e3039232104cddaa8594"&&
             !(allocation.policy.evaluator_revision=="cda814916096106e4dd27dbc2faa62685e02bbcba23732237a18ed906d59cce7"&&
@@ -529,7 +537,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
             session.routed_entailment(&json!({"expected":contract.candidate,"case":row["case"]}),b,flag)?
         }else{
             let probe=modalities::probe(q,row,a,"candidate",true,b)?;
-            session.phone_observe(&probe,None,b,flag)?
+            session.phone_observe(&probe,None,None,b,flag)?
         };
         let digest=operative::field(&observed,"outputDigest")?;
         let body=json!({"schema":"asterion.retired-replay/1","allocation":id,"certificate":certificate,

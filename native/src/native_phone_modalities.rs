@@ -25,6 +25,10 @@ pub(super) fn scope(profile:&str)->Result<Scope>{
 pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
     if !whole{return scope(profile)}
     match profile{
+        "E01"=>Ok(Scope{whole,profile:"E01",role:"produce/image",metric:"illustration-grid-and-frame",
+            check:"protect-contours-and-unchanged-regions",instrument:"sealed-illustration-and-protected-canvas"}),
+        "E02"=>Ok(Scope{whole,profile:"E02",role:"produce/image",metric:"render-grid-and-frame",
+            check:"protect-light-and-unchanged-regions",instrument:"sealed-linear-light-and-protected-canvas"}),
         "E03"=>Ok(Scope{whole,profile:"E03",role:"produce/geometry",metric:"exported-shape-loss",
             check:"preserve-reopened-surface-and-rig",instrument:"measured-geometry-and-reopened-glb"}),
         "E04"=>Ok(Scope{whole,profile:"E04",role:"produce/animation",metric:"displayed-motion-and-continuity",
@@ -38,6 +42,7 @@ pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
 }
 impl Scope{
     pub fn conditions(&self,rows:&[Value])->Result<BTreeSet<String>>{
+        if self.whole&&matches!(self.profile,"E01"|"E02"){return Ok(BTreeSet::from(["progressive-creation".into(),"protected-edit".into()]))}
         if self.whole&&self.profile=="E04"{return Ok(BTreeSet::from(["window".into(),"camera".into(),"cuts".into()]))}
         if self.whole&&self.profile=="E05"{return Ok(BTreeSet::from(["window".into(),"development".into(),"reprise".into()]))}
         if self.whole&&self.profile=="E06"{return Ok(BTreeSet::from(["automatic-speech".into(),"speech".into(),"singing".into()]))}
@@ -50,6 +55,12 @@ impl Scope{
                 Some("K01")=>"K01",Some("K02")=>"K02",Some("K03")=>"K03",Some("K04")=>"K04",
                 Some("K05")=>"K05",Some("K06")=>"K06",Some("K07")=>"K07",
                 _=>return Err("E_TYPE: expected Knowledge family".into())
+            }
+        }else if self.whole&&matches!(self.profile,"E01"|"E02"){
+            match row["target"].as_str(){
+                Some("progressive-creation") if !row["canvas"].is_null()&&row["canvas"].get("before").is_none()=>"progressive-creation",
+                Some("protected-edit") if row["canvas"].get("before").is_some()=>"protected-edit",
+                _=>return Err("E_TYPE: image creation or authorized correction required".into())
             }
         }else if self.whole&&self.profile=="E04"{
             match row["target"].as_str(){
@@ -77,7 +88,8 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_sound.rs").as_slice(),include_bytes!("native_sound_sequence.rs").as_slice(),include_bytes!("native_sound_controls.rs").as_slice(),
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
-        include_bytes!("native_competence.rs").as_slice()].concat())
+        include_bytes!("native_phone_visual.rs").as_slice(),include_bytes!("native_canvas.rs").as_slice(),
+        include_bytes!("initial_image_study.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat())
 }
 fn physical(s:&str)->Result<()>{
     if s.len()!=64||s.bytes().any(|c|!c.is_ascii_digit()&&!(b'a'..=b'f').contains(&c)){
@@ -136,7 +148,9 @@ pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
     // pairing, or seed. Only the E08 image is a producer input.
     if s.whole&&row["case"].get("utterance").is_some(){
         let request=normalized(operative::field(&row["case"],"utterance")?);
-        let input=if s.profile=="E04"{
+        let input=if matches!(s.profile,"E01"|"E02"){
+            operative::digest("phone-canvas-request/1",&json!([s.profile,request,row["canvas"]]))?
+        }else if s.profile=="E04"{
             operative::digest("phone-directed-request/1",&json!([s.profile,request,row["direction"]]))?
         }else if s.profile=="E05"{
             operative::digest("phone-arranged-request/1",&json!([s.profile,request,row["schedule"]]))?
@@ -195,6 +209,24 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
         keys.insert(format!("subject:{semantic}"));
         match s.profile{
             "E01"|"E02"=>{
+                if s.whole{
+                    let plan=&row["canvas"];
+                    let (_,before)=visual(a,plan,&page["target"],b)?;
+                    let raw=operative::field(&page["target"],"raw")?;
+                    if excluded.contains(raw){return Err("E_EVIDENCE: exposed target raster".into())}
+                    keys.insert(format!("source:{raw}"));
+                    if before.is_some(){
+                        if plan["before"]==raw||plan["original"]==row["source"]{
+                            return Err("E_EVIDENCE: edit source must not contain the target".into())
+                        }
+                        let ancestors=row["editLineage"].as_array().filter(|v|(3..=35).contains(&v.len())).ok_or("E_EVIDENCE: BEFORE image lineage")?;
+                        for v in ancestors.iter().chain([&plan["original"],&plan["before"]]){
+                            let pin=v.as_str().ok_or("E_TYPE: sealed edit origin")?;physical(pin)?;
+                            if excluded.contains(pin){return Err("E_EVIDENCE: exposed edit input".into())}
+                            keys.insert(format!("source:{pin}"));
+                        }
+                    }
+                }
                 let rgba=operative::field(&page["target"],"rgba")?;
                 if rgba.len()!=8192||!rgba.bytes().all(|v|v.is_ascii_hexdigit()&&!v.is_ascii_uppercase())||
                     rgba.as_bytes().chunks_exact(8).any(|p|&p[6..]!=b"ff"){
@@ -331,6 +363,7 @@ pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b
     let mut probe=json!({"expected":q["target"][side],"namespace":q["target"]["namespace"],
         "case":row["case"],"profile":p,"seed":vec![0u8;32]});
     if !historical{probe["target"]=row["target"].clone();}
+    if matches!(p,"E01"|"E02")&&!historical&&q.get("edition").is_some(){probe["canvas"]=row["canvas"].clone();}
     if p=="E04"&&!historical&&q.get("edition").is_some(){
         probe["direction"]=row["direction"].clone();
         probe["target"]=media(a,row,b)?["target"].clone();
@@ -354,6 +387,8 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
     let bounded=|v:f64|v/(1.+v);
     if s.whole&&x("verifiedExport")?!=1.{return Err("E_INCOMPLETE: verified export required".into())}
     let loss=match s.profile{
+        "E01" if s.whole=>(x("rgbError")?+x("edgeError")?+x("frameRgb")?+x("frameEdge")?+x("worstRegion")?)/5.,
+        "E02" if s.whole=>(x("luminanceError")?+x("chromaError")?+x("frameLight")?+x("frameChroma")?+x("worstRegion")?)/5.,
         "E03" if s.whole=>(x("width")?+x("height")?+x("depth")?+x("exportCentroid")?+bounded(x("exportArea")?))/5.,
         "E04" if s.whole=>{
             if x("displayFrames")?<4.{return Err("E_INCOMPLETE: complete Animation required".into())}
@@ -401,6 +436,10 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
         for key in keys{if read(right,key)?>read(left,key)?{return Ok(false)}}Ok(true)
     };
     if s.whole{
+        if matches!(s.profile,"E01"|"E02")&&(!clean(&["frameTranslucent"])?||
+            read(right,"framePixels")?<1048576.||read(right,"framePixels")?!=read(left,"framePixels")?||
+            read(right,"areaPixels")?!=read(left,"areaPixels")?||read(right,"areaPixels")?<=0.||
+            !guard(&["frameRgb","frameLight","frameChroma","frameEdge","worstRegion","worstSample","changeMap"])?){return Ok(false)}
         if s.profile=="E03"&&(!clean(&["collapsedUV"])?||!guard(&["areaDistortion","exportCentroid","exportArea"])?){return Ok(false)}
         if s.profile=="E04"{
             return Ok(read(left,"displayFrames")?==read(right,"displayFrames")?&&clean(&["untrackedRegions"])?&&
@@ -493,4 +532,54 @@ pub(super) fn animation(a:&Authority,witness:&Value,b:&mut Budget<'_>)->Result<F
     }
     if format!("{:x}",digest.finalize())!=pin{return Err("E_INTEGRITY: sealed APNG changed".into())}
     file.rewind()?;Ok(file)
+}
+
+// Only regular, digest-addressed private rasters may enter an arm. Reject a
+// mislabeled/changed pair before the first exposure. Reopen and check each
+// handle again when a new arm starts; the observer hashes every measured row.
+pub(super) fn visual(a:&Authority,plan:&Value,target:&Value,b:&mut Budget<'_>)->Result<(File,Option<File>)>{
+    use std::io::Seek;
+    let w=plan["width"].as_u64().filter(|v|*v>=16).ok_or("E_SHAPE: canvas width")?;
+    let h=plan["height"].as_u64().filter(|v|*v>=16).ok_or("E_SHAPE: canvas height")?;
+    let pixels=w.checked_mul(h).filter(|v|(1048576..=i32::MAX as u64/4).contains(v)).ok_or("E_SHAPE: whole image needs one megapixel or more")?;
+    if target["detail"]["width"]!=w||target["detail"]["height"]!=h{
+        return Err("E_INTEGRITY: held detail does not cover the requested frame".into())
+    }
+    let dir=a.root.join("media");
+    if !dir.symlink_metadata()?.is_dir(){return Err("E_PERMISSION: isolated raster directory".into())}
+    let open=|pin:&str,b:&mut Budget<'_>|->Result<File>{
+        physical(pin)?;
+        let path=dir.join(format!("{pin}.rgba"));
+        if !path.symlink_metadata()?.is_file(){return Err("E_PERMISSION: non-regular raster".into())}
+        let mut file=File::open(path)?;let mut left=file.metadata()?.len();
+        if left!=4*pixels{return Err("E_SHAPE: incomplete original-resolution raster".into())}
+        let mut hash=Sha256::new();let mut buf=[0u8;32768];
+        while left!=0{
+            let count=left.min(buf.len()as u64);left-=count;b.charge(count*8,count)?;
+            file.read_exact(&mut buf[..count as usize])?;hash.update(&buf[..count as usize]);
+        }
+        if format!("{:x}",hash.finalize())!=pin{return Err("E_INTEGRITY: sealed raster changed".into())}
+        file.rewind()?;Ok(file)
+    };
+    let truth=open(operative::field(target,"raw")?,b)?;
+    let source=if plan.get("before").is_some(){
+        let rect:[u64;4]=serde_json::from_value(plan["rect"].clone())?;
+        if rect[0]>=rect[2]||rect[2]>w||rect[1]>=rect[3]||rect[3]>h||rect==[0,0,w,h]||
+            operative::field(plan,"region")?.trim().is_empty(){
+            return Err("E_SCOPE: partial rectangle and named region required".into())
+        }
+        Some(open(operative::field(plan,"before")?,b)?)
+    }else{None};
+    Ok((truth,source))
+}
+
+// Android unlinks a private scratch file immediately after exclusive create.
+// Dropped handles, cancellation and process death never expose a canvas to
+// the producer, leave a reusable output, or overwrite an existing raster.
+pub(super) fn scratch(a:&Authority,id:&str,index:usize,slot:u8)->Result<File>{
+    physical(id)?;
+    let path=a.root.join(format!(".canvas-{id}-{index}-{slot}"));
+    let file=std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
 }

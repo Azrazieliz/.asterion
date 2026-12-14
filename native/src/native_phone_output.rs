@@ -44,7 +44,7 @@ pub(super) fn structure(session:&NativeSession,profile:u8,b:&mut Budget<'_>)->Re
 // Use the existing checked scanline decoder rather than allocating an entire
 // RGBA bitmap at the producer's resolution. Verify the actual compressed bytes,
 // not producer-supplied measurements, a thumbnail, or a proposed digest alone.
-fn illustration(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool,detail:Option<&Value>)->Result<(Vec<u8>,(u32,u32),Value)>{
+fn raster(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool,detail:Option<&Value>,size:[u32;2])->Result<(Vec<u8>,(u32,u32),Value)>{
     use sha2::{Digest as HashDigest,Sha256};
     let artifact=&array(&r["artifacts"],1)?[0];
     if artifact["mime"]!="image/png"{return Err("E_TYPE: completed PNG required".into())}
@@ -62,7 +62,7 @@ fn illustration(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool,detail:Option<&Val
     let work=b.limits.work.saturating_sub(b.work);
     let maximum=usize::try_from(work/4)?;
     let mut numeric=crate::owned_inference::Budget::new(remaining,work);
-    let result=crate::owned_video::decode_png_conditioning(&bytes,maximum,None,[32,32],&mut numeric,cancel);
+    let result=crate::owned_video::decode_png_conditioning(&bytes,maximum,None,size,&mut numeric,cancel);
     let result=result.and_then(|(image,extent,_)|{
         let local=match detail{
             Some(reference)=>detail_errors(&bytes,extent,operative::field(artifact,"sha256")?,reference,maximum,&mut numeric,cancel)?,
@@ -72,8 +72,17 @@ fn illustration(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool,detail:Option<&Val
     });
     b.record_observed(numeric.work,0,false)?;
     let (image,extent,local)=result?;
-    if extent.0<2||extent.1<2||image.dimensions()!=(32,32){return Err("E_SHAPE: completed image raster".into())}
+    if extent.0<2||extent.1<2||image.dimensions()!=(size[0],size[1]){return Err("E_SHAPE: completed image raster".into())}
     Ok((image.into_raw(),extent,local))
+}
+fn illustration(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool,detail:Option<&Value>)->Result<(Vec<u8>,(u32,u32),Value)>{
+    raster(r,b,cancel,detail,[32,32])
+}
+pub(super) fn grid(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool,w:usize,h:usize)->Result<Vec<u8>>{
+    let size=[u32::try_from(w)?,u32::try_from(h)?];
+    let (bytes,extent,_)=raster(r,b,cancel,None,size)?;
+    if extent!=(size[0],size[1]){return Err("E_SHAPE: image correction grid changed".into())}
+    Ok(bytes)
 }
 pub(super) fn visual(r:&Value,target:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
     let (pixels,(width,height),detail)=illustration(r,b,cancel,target.get("detail"))?;

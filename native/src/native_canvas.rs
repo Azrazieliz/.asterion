@@ -26,7 +26,7 @@ pub(super) fn gaussian(seed:&Sha256,c:usize,x:usize,y:usize)->f64{
     libm::sqrt(-2.*libm::log(unit(0)))*libm::cos(std::f64::consts::TAU*unit(4))
 }
 impl NativeSession{
-    fn canvas_program(&self,op:&str,b:&mut Budget<'_>)->Result<Value>{
+    pub(super) fn canvas_program(&self,op:&str,b:&mut Budget<'_>)->Result<Value>{
         let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed image operation")?.object.to_string();
         let m=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: image mechanism")?;
         if m["payload"]["acquisitionState"]!="trained_candidate"{return Err("E_UNAVAILABLE: need an acquired image head".into())}

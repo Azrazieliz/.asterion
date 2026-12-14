@@ -6,10 +6,11 @@ use sha2::{Digest as _,Sha256};
 
 impl NativeSession{
     pub(crate) fn phone_edition(&self,profile:&str,resolver:&str,b:&mut Budget<'_>)->Result<()>{
-        let role=match profile{"E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice",
+        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice",
             _=>return Err("E_SCOPE: complete production observer unavailable".into())};
         let m=&self.source.reader.manifest().manifest;
-        if m.exports.keys().filter(|name|name.starts_with("produce/")).map(String::as_str).collect::<Vec<_>>()!=[role]{
+        let required=if role=="produce/image"{vec![role,"produce/image-edit"]}else{vec![role]};
+        if m.exports.keys().filter(|name|name.starts_with("produce/")).map(String::as_str).collect::<Vec<_>>()!=required{
             return Err("E_SCOPE: additional production exports require independent coverage".into())
         }
         let root=m.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed root")?.object.to_string();
@@ -22,6 +23,13 @@ impl NativeSession{
         let interface=&array(&p["content"]["executable.production"],1)?[0];
         let object=self.source.record("objects",interface.as_str().ok_or("E_TYPE: interface")?,b)?.ok_or("E_INCOMPLETE: production interface")?;
         let actions=&object["payload"]["actions"];
+        if role=="produce/image"{
+            let edit=&object["payload"]["gridCorrection"];
+            if edit["operation"]!="produce/image-edit"||edit["source"]!="signed-unit-NCHW"||
+                edit["authorizedMask"]!="editable"||edit["preserveAlpha"]!=true||edit["localization"]!="proposal-only"{
+                return Err("E_SCOPE: signed image correction contract changed".into())
+            }
+        }
         if actions.as_object().is_none_or(|a|a.len()!=1)||actions["produce"]["operation"]!=role||
             object["payload"]["mechanism"]!=m.exports[role].object.to_string(){
             return Err("E_SCOPE: unsupported or additional production actions".into())
@@ -181,7 +189,7 @@ impl NativeSession{
                 .ok_or("E_INCOMPLETE: resolver record")?
         };
         let pin=format!("{}:{}",self.source.revision(),resolver_hash);
-        let role=match profile{"E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice",
+        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice",
             _=>return Err("E_SCOPE: unsupported interpreted export".into())};
         let lease=self.lease();
         let task=operative::digest("phone-resolution-input",&json!([profile,utterance]))?;
@@ -208,8 +216,10 @@ impl NativeSession{
             return Err("E_UNRESOLVED: expected exactly one matching creative intent".into())
         }
         let fields=intent["inputs"].as_object().ok_or("E_TYPE: resolved production fields")?;
-        if fields.len()!=if profile=="E06"{3}else{2}{return Err("E_SCOPE: unexpected interpreter fields".into())}
+        let expected=match profile{"E01"|"E02"=>1,"E06"=>3,_=>2};
+        if fields.len()!=expected{return Err("E_SCOPE: unexpected interpreter fields".into())}
         let mut case=json!({"brief":operative::field(&intent["inputs"],"instruction")?});
+        if matches!(profile,"E01"|"E02"){return Ok(case)}
         if profile=="E03"{case["argument"]=json!(operative::field(&intent["inputs"],"construction")?);}
         else if profile=="E04"{
             let rate=intent["inputs"]["frameRate"].as_u64().filter(|n|(1..=65535).contains(n)).ok_or("E_CLOCK: resolved frame rate")?;
