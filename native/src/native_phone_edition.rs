@@ -6,7 +6,7 @@ use sha2::{Digest as _,Sha256};
 
 impl NativeSession{
     pub(crate) fn phone_edition(&self,profile:&str,resolver:&str,b:&mut Budget<'_>)->Result<()>{
-        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document",
+        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document","E08"=>"produce/identification",
             _=>return Err("E_SCOPE: complete production observer unavailable".into())};
         let m=&self.source.reader.manifest().manifest;
         let required=if role=="produce/image"{vec![role,"produce/image-edit"]}else{vec![role]};
@@ -194,7 +194,7 @@ impl NativeSession{
                 .ok_or("E_INCOMPLETE: resolver record")?
         };
         let pin=format!("{}:{}",self.source.revision(),resolver_hash);
-        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document",
+        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document","E08"=>"produce/identification",
             _=>return Err("E_SCOPE: unsupported interpreted export".into())};
         let lease=self.lease();
         let task=operative::digest("phone-resolution-input",&json!([profile,utterance]))?;
@@ -221,6 +221,12 @@ impl NativeSession{
             return Err("E_UNRESOLVED: expected exactly one matching creative intent".into())
         }
         let fields=intent["inputs"].as_object().ok_or("E_TYPE: resolved production fields")?;
+        if profile=="E08"{
+            if fields.iter().any(|(name,value)|match name.as_str(){
+                "instruction"=>false,"condition"|"prior"=>value!="",_=>true
+            }){return Err("E_SCOPE: independent observation excludes corrections and forced identity".into())}
+            return Ok(json!({"brief":operative::field(&intent["inputs"],"instruction")?}))
+        }
         let expected=match profile{"E01"|"E02"|"E07"=>1,"E06"=>3,_=>2};
         if fields.len()!=expected{return Err("E_SCOPE: unexpected interpreter fields".into())}
         if profile=="E07"{return Ok(json!({"brief":operative::field(&intent["inputs"],"captured_context")?}))}

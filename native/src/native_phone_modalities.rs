@@ -37,6 +37,8 @@ pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
             check:"protect-stereo-window-continuation-and-return",instrument:"sealed-wav-and-arranged-pcm24"}),
         "E07"=>Ok(Scope{whole,profile:"E07",role:"produce/document",metric:"controlled-report-order-and-revision",
             check:"protect-chronology-conclusion-correction-and-relation",instrument:"independent-literal-chronology-and-retained-passages"}),
+        "E08"=>Ok(Scope{whole,profile:"E08",role:"produce/identification",metric:"visible-support-and-roster",
+            check:"protect-instance-geometry-and-appearance-abstention",instrument:"original-and-frozen-visible-instances-with-open-set-roster"}),
         "E06"=>Ok(Scope{whole,profile:"E06",role:"produce/voice",metric:"delivered-vocal-path",
             check:"aligned-phones-pitch-and-export",instrument:"paired-phrase-and-reopened-wav"}),
         _=>Err("E_SCOPE: no complete production instrument for this edition".into())
@@ -47,6 +49,7 @@ impl Scope{
         if self.whole&&matches!(self.profile,"E01"|"E02"){return Ok(BTreeSet::from(["progressive-creation".into(),"protected-edit".into()]))}
         if self.whole&&self.profile=="E04"{return Ok(BTreeSet::from(["window".into(),"camera".into(),"cuts".into()]))}
         if self.whole&&self.profile=="E05"{return Ok(BTreeSet::from(["window".into(),"development".into(),"reprise".into()]))}
+        if self.whole&&self.profile=="E08"{return Ok(BTreeSet::from(["known-appearance".into(),"unknown-appearance".into(),"multiple-instances".into()]))}
         if self.whole&&self.profile=="E07"{return Ok(BTreeSet::from(["ordered-report".into(),"selected-revision".into()]))}
         if self.whole&&self.profile=="E06"{return Ok(BTreeSet::from(["automatic-speech".into(),"speech".into(),"singing".into()]))}
         if self.profile=="E06"{return Ok(BTreeSet::from(["speech".into(),"singing".into()]))}
@@ -58,6 +61,12 @@ impl Scope{
                 Some("K01")=>"K01",Some("K02")=>"K02",Some("K03")=>"K03",Some("K04")=>"K04",
                 Some("K05")=>"K05",Some("K06")=>"K06",Some("K07")=>"K07",
                 _=>return Err("E_TYPE: expected Knowledge family".into())
+            }
+        }else if self.whole&&self.profile=="E08"{
+            match operative::field(&row["target"],"condition")?{
+                "known-appearance"=>"known-appearance","unknown-appearance"=>"unknown-appearance",
+                "multiple-instances"=>"multiple-instances",
+                _=>return Err("E_TYPE: explicit known, unknown or multiple visible subjects".into())
             }
         }else if self.whole&&self.profile=="E07"{
             if row["writing"].get("edit").is_some(){"selected-revision"}else{"ordered-report"}
@@ -94,6 +103,9 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
         include_bytes!("native_phone_writing.rs").as_slice(),include_bytes!("native_writing_sequence.rs").as_slice(),
+        include_bytes!("native_phone_identification.rs").as_slice(),include_bytes!("native_identification_route.rs").as_slice(),
+        include_bytes!("native_independent_recognition.rs").as_slice(),include_bytes!("native_independent_metrics.rs").as_slice(),
+        include_bytes!("knowledge_appearance.rs").as_slice(),
         include_bytes!("native_phone_visual.rs").as_slice(),include_bytes!("native_canvas.rs").as_slice(),
         include_bytes!("initial_image_study.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat())
 }
@@ -159,7 +171,9 @@ pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
     // pairing, or seed. Only the E08 image is a producer input.
     if s.whole&&row["case"].get("utterance").is_some(){
         let request=normalized(operative::field(&row["case"],"utterance")?);
-        let input=if matches!(s.profile,"E01"|"E02"){
+        let input=if s.profile=="E08"{
+            operative::digest("phone-recognition-input/1",&json!([request,row["original"]]))?
+        }else if matches!(s.profile,"E01"|"E02"){
             operative::digest("phone-canvas-request/1",&json!([s.profile,request,row["canvas"]]))?
         }else if s.profile=="E04"{
             operative::digest("phone-directed-request/1",&json!([s.profile,request,row["direction"]]))?
@@ -257,7 +271,10 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
                 valid_tensor(&page["image"],&[1,3,16,16],768,b)?;
                 if page["image"]["dtype"]!="f32le"{return Err("E_TYPE: image projection".into())}
                 let target=&row["target"];
-                if target.is_object(){
+                if s.whole{
+                    crate::native_session::NativeSession::phone_identification_admit(row,b)?;
+                    identification_original(a,&row["original"],b)?;
+                }else if target.is_object(){
                     if target["absent"]==true{
                         if target.get("mask").is_some(){return Err("E_TYPE: conflicting absence label".into())}
                     }else{
@@ -383,7 +400,10 @@ pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b
         probe["target"]=media(a,row,b)?["target"].clone();
     }
     if p=="E05"&&!historical&&q.get("edition").is_some(){probe["soundSchedule"]=row["schedule"].clone();}
-    if p=="E08"||(!historical&&matches!(p,"E01"|"E02"|"E05"|"E06")){
+    if p=="E08"&&!historical&&q.get("edition").is_some(){
+        probe["original"]=row["original"].clone();
+        probe["independentGroup"]=json!(hash(normalized(operative::field(row,"family")?).as_bytes()));
+    }else if p=="E08"||(!historical&&matches!(p,"E01"|"E02"|"E05"|"E06")){
         let mut page=media(a,row,b)?;
         let field=if p=="E08"{"image"}else{"target"};
         probe[field]=page[field].take();
@@ -433,6 +453,13 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
         "E07" if s.whole=>(x("draftMissing")?+x("finalMissing")?+x("repeatedFragments")?+
             x("squaredProbabilityError")?*0.5)/4.,
         "E07"=>x("squaredProbabilityError")?*0.5,
+        "E08" if s.whole=>{
+            // Score the worst defensible loss, not a fitted point estimate
+            // in an ambiguous range. The separate guard vetoes every miss.
+            let geometry=bounded(x("visibleUpper")?);
+            if row["target"]["condition"]=="multiple-instances"{geometry}
+            else{(geometry+bounded(x("unsupportedAppearance")?+x("appearanceMiss")?))*0.5}
+        },
         "E08" if row["target"]["absent"]==true=>(x("absenceBrier")?+x("peakFalseAlarm")?)*0.5,
         "E08" if row["target"].is_object()=>(x("maskBrier")?+x("maskOverlapLoss")?)*0.5,
         "E08"=>(x("boxBrier")?+x("softOverlapLoss")?)*0.5,
@@ -456,6 +483,12 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
             read(right,"framePixels")?<1048576.||read(right,"framePixels")?!=read(left,"framePixels")?||
             read(right,"areaPixels")?!=read(left,"areaPixels")?||read(right,"areaPixels")?<=0.||
             !guard(&["frameRgb","frameLight","frameChroma","frameEdge","worstRegion","worstSample","changeMap"])?){return Ok(false)}
+        if s.profile=="E08"{
+            return Ok(read(left,"completeInstances")?==read(right,"completeInstances")?&&
+                clean(&["unassigned","unsupportedAppearance","appearanceMiss"])?&&
+                guard(&["visibleUpper","visibleLower","brierUpper","worstAssignment","overlap",
+                    "leftContained","rightContained","displacementX","displacementY"])?)
+        }
         if s.profile=="E07"&&(!clean(&["incompleteFrontiers","insufficientProse","contradictions","missedConclusion",
             "failedRevision","draftMissing","finalMissing"])?||read(left,"sectionCount")?!=read(right,"sectionCount")?||
             !guard(&["repeatedFragments","squaredProbabilityError"])?){return Ok(false)}
@@ -507,6 +540,28 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
 
 // Only the private evaluator can open a reference. Producers receive no
 // pathname, handle, sample, target, or signal derived from the reference.
+// Only the digest names a file; no external path crosses into review.
+// Native import checks the same sealed hash again on actual invocation.
+pub(super) fn identification_original(a:&Authority,source:&Value,b:&mut Budget<'_>)->Result<PathBuf>{
+    let sha=operative::field(source,"sha256")?;physical(sha)?;
+    let dir=a.root.join("media");
+    let path=dir.join(format!("{sha}.image"));
+    if dir.symlink_metadata()?.file_type().is_symlink()||!path.symlink_metadata()?.is_file(){
+        return Err("E_PERMISSION: isolated original required".into())
+    }
+    let mut f=File::open(&path)?;
+    let mut left=f.metadata()?.len();
+    if left==0||source["size"]!=left{return Err("E_SHAPE: sealed original length".into())}
+    let mut digest=Sha256::new();let mut block=[0u8;16384];
+    while left>0{
+        let n=left.min(block.len()as u64);
+        b.charge(n*8,n)?;
+        f.read_exact(&mut block[..n as usize])?;digest.update(&block[..n as usize]);left-=n;
+    }
+    if format!("{:x}",digest.finalize())!=sha{return Err("E_INTEGRITY: sealed original changed".into())}
+    Ok(path)
+}
+
 pub(super) fn pcm(a:&Authority,wave:&Value,b:&mut Budget<'_>)->Result<Option<File>>{
     use std::io::Seek;
     if wave.get("pcm").is_none(){return Ok(None)}

@@ -4,6 +4,7 @@
 use super::*;
 #[path="native_writing_sequence.rs"]mod writing_sequence;
 #[path="native_phone_writing.rs"]mod phone_writing;
+#[path="native_phone_identification.rs"]mod phone_identification;
 #[path="native_phone_visual.rs"]mod phone_visual;
 type CanvasFiles=(Option<std::fs::File>,std::fs::File,std::fs::File);
 #[path="native_phone_edition.rs"]mod edition;

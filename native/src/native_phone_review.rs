@@ -23,6 +23,7 @@ fn progress(id:&str,phase:&str,done:usize,total:usize)->Next{
 fn role_signature(q:&Value,side:&str,b:&mut Budget<'_>)->Result<String>{
     let session=open(q,side,b)?;
     if q["profile"]=="E07"&&q.get("edition").is_some(){return session.phone_document_structure(b)}
+    if q["profile"]=="E08"&&q.get("edition").is_some(){return session.phone_identification_structure(b)}
     session.phone_structure(operative::field(q,"profile")?,b)
 }
 fn open(q:&Value,side:&str,b:&mut Budget<'_>)->Result<crate::native_session::NativeSession>{
@@ -54,6 +55,19 @@ fn edition_vector(q:&Value,side:&str,b:&mut Budget<'_>)->Result<BTreeMap<String,
             return Err("E_STALE: Knowledge projection and transitive pins differ".into())
         }
         decode_hex::<32>(operative::field(rule,"revision")?)?;
+        if q["profile"]=="E08"{
+            if rule["profile"]!="K01"||!role.starts_with("K01:"){
+                return Err("E_SCOPE: only directly observed Character comparisons".into())
+            }
+            if let Some(catalog)=rule.get("taxonomy"){
+                let key=format!("K07:{}",operative::field(catalog,"namespace")?);
+                decode_hex::<32>(operative::field(catalog,"revision")?)?;
+                if catalog["association"]!="exact"||pins.get(&key).map(String::as_str)!=Some(operative::field(catalog,"sha256")?){
+                    return Err("E_INTEGRITY: comparator taxonomy identity".into())
+                }
+                keys.insert(key);
+            }
+        }
     }
     let other=if side=="baseline"{"candidate"}else{"baseline"};
     for (role,sha) in &pins{
@@ -91,6 +105,58 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     let dependencies_after=edition_vector(q,"candidate",b)?;
     if sensor.whole&&rows.iter().any(|r|r["case"]["utterance"].as_str().is_none_or(|s|s.trim().is_empty())){
         return Err("E_SCOPE: an independent language request is required for every production case".into())
+    }
+    if sensor.whole&&sensor.profile=="E08"{
+        let rules=q["edition"]["candidate"]["operators"].as_array().ok_or("E_TYPE: exact evaluation roster")?;
+        let mut people=BTreeSet::new();
+        for entry in rules{
+            let identity=operative::field(&entry["model"],"identity")?;
+            if identity.trim().is_empty()||!people.insert(identity){return Err("E_EVIDENCE: unique approved Character roster".into())}
+        }
+        let mut exposed=BTreeSet::new();
+        for side in ["baseline","candidate"]{
+            let arm=&q["edition"][side];
+            let sources=arm["comparisonEvidence"].as_array().ok_or("E_EVIDENCE: Character evidence exclusions")?;
+            let entries=arm["operators"].as_array().ok_or("E_TYPE: immutable comparison roster")?;
+            if sources.is_empty()!=entries.is_empty(){return Err("E_EVIDENCE: incomplete Character evidence inventory".into())}
+            for value in sources{
+                b.charge(256,0)?;
+                let sha=value.as_str().ok_or("E_TYPE: exact Character original digest")?;
+                decode_hex::<32>(sha)?;
+                exposed.insert(sha);
+            }
+            for entry in entries{
+                if !people.contains(operative::field(&entry["model"],"identity")?){
+                    return Err("E_SCOPE: a displaced Character requires broader qualification".into())
+                }
+            }
+        }
+        for row in rows{
+            b.charge(256,0)?;
+            let projection=operative::field(row,"imageProjection")?;
+            decode_hex::<32>(projection)?;
+            if exposed.contains(operative::field(row,"source")?)||exposed.contains(projection){
+                return Err("E_EVIDENCE: independent reference overlaps Character evidence".into())
+            }
+        }
+        let positives=rows.iter().filter(|r|r["target"]["condition"]=="known-appearance")
+            .map(|r|operative::field(&r["target"],"identity")).collect::<Result<BTreeSet<_>>>()?;
+        if people.len()<2||positives!=people{
+            return Err("E_INCOMPLETE: label independent known examples for every Character and at least one alternative".into())
+        }
+        // Taxonomy is context only; no changed K07 or interpreted
+        // taxonomic value can piggyback on an appearance review.
+        let mut references=BTreeMap::new();
+        for side in ["baseline","candidate"]{
+            let mut entries=BTreeMap::new();
+            for rule in q["edition"][side]["operators"].as_array().ok_or("E_TYPE: exact roster")?{
+                if let Some(t)=rule.get("taxonomy"){
+                    entries.insert(operative::field(&rule["model"],"identity")?,t);
+                }
+            }
+            if side=="baseline"{references=entries}
+            else if references!=entries{return Err("E_SCOPE: changed taxonomy needs independent qualification".into())}
+        }
     }
     let evaluator=modalities::revision();
     let truth=operative::digest("phone-independent-originals",&q["cases"])?;
@@ -265,7 +331,13 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
             let held=crate::native_program::value_bytes(&probe,b.limits.memory_bytes,0)?;
             let cap=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: sealed observation input")?;
             b.with_memory_cap(cap,|b|{
-                let session=open(q,side,b)?;
+                let mut session=open(q,side,b)?;
+                if q.get("edition").is_some()&&q["profile"]=="E08"{
+                    let path=modalities::identification_original(a,&probe["original"],b)?;
+                    let mut value=session.phone_identification(&probe,&path,b,flag)?;
+                    if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
+                    return Ok(value)
+                }
                 let mut canvas=None;
                 let reference=if q.get("edition").is_some()&&matches!(q["profile"].as_str(),Some("E01"|"E02")){
                     let (truth,source)=modalities::visual(a,&probe["canvas"],&probe["target"],b)?;
@@ -514,6 +586,8 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            !(allocation.policy.evaluator_revision=="dc24b904d477bbc899ce329cf5014eeea9f08be1142d6ea00d7ed639f4e84e5d"&&
+                !(q["profile"]=="E08"&&q.get("edition").is_some()))&&
             allocation.policy.evaluator_revision!="a4995659ac2aa2fce3e70480bf6498d9d09add5469101c7e423a13da35f80714"&&
             allocation.policy.evaluator_revision!="d9f832435e94aecdb7ba4fecc031270dccf21a520606a0f8e2252e6fbf9fc315"&&
             allocation.policy.evaluator_revision!="a9d7b83b2ec2e438472a0a1ce55c0580af20d588466040aa21d4c1d69b3dff82"&&
