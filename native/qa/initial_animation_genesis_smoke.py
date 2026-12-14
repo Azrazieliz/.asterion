@@ -375,6 +375,16 @@ def exercise(handle, request, spans, plan, limits, revision):
     assert movie['bytes'] == movie['audioOffset'] + 4*movie['audioFrames'] + len(table)
     assert head[4:8] == b'ftyp' and head[-12:-8] == b'mdat'
     assert table.count(b'trak') == 2 and b'sowt' in table and b'png ' in table
+    def passage(i, text):
+        data = text.encode('utf-8')
+        return dict(bytes=len(data), text=text, sha256=sha256(data).hexdigest(), complete=True, section=i)
+    document = dict(schema='nexus.e04-writing/1', profile='E07', producer='21'*32, revision='80'*32,
+                    sha256='7b'*32, plan='c0'*32, section=2, count=2, duration=24, offset=0,
+                    passages=[passage(1, 'A late walk.'), passage(2, 'Café on a clear morning.')])
+    planning = window(writing=document, instruction='Turn toward the door.')
+    assert planning['writing']['textWindows'] > 3 and planning['writing']['source'] == document['sha256']
+    assert planning['writing']['sectionsUsed'] == 2 and len(planning['writing']['contextSha256']) == 64
+    assert not planning['writing']['qualityAccepted']
     first_window = window()
     assert first_window == window() and not first_window['sourceConditioned']
     pixels = bytes.fromhex(first_window['orderedRgba'])

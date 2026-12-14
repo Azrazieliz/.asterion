@@ -5,6 +5,7 @@
 use super::*;
 use sha2::{Digest as _, Sha256};
 #[path="native_animation_camera.rs"]mod camera;
+#[path="native_animation_writing.rs"]mod writing;
 
 fn positive(v:&Value)->Result<usize>{
     Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
@@ -245,15 +246,37 @@ impl NativeSession{
             self.check_output_retention(&reply["dependencies"],"export",&cancel)?;
             Ok(reply["result"].take())
         };
-        let mut text=call("context",json!({"text":prompt}),b)?;
-        let count=positive(&text["context"]["shape"][1])?;
-        if count>capacity||text["context"]["shape"]!=json!([1,count,width])||text["mask"]["shape"]!=json!([1,1,1,count]){
-            return Err("E_SHAPE: actual Animation prompt".into())
-        }
-        for (port,n,shape) in [("context",width,json!([1,slots,width])),("mask",1,json!([1,1,1,slots]))]{
-            let v=text[port]["values"].as_array_mut().filter(|v|v.len()==count*n).ok_or("E_SHAPE: acquired Animation context")?;
-            v.resize(slots*n,json!(0));text[port]["shape"]=shape;
-        }
+        let mut text=if let Some(document)=q.get("writing"){
+            let graph=self.animation_head(&op("native-construction"),b)?;
+            let shape=&graph["inputs"]["labels"]["shape"];
+            let nodes=positive(&shape[1])?;let tokens=positive(&shape[2])?;
+            if shape!=&json!([1,nodes,tokens])||nodes!=slots-capacity||
+                graph["inputs"]["fields"]["shape"]!=json!([1,nodes,16])||
+                graph["inputs"]["adjacency"]["shape"]!=json!([1,nodes,nodes])||
+                graph["inputs"]["valid"]["shape"]!=json!([1,nodes])||
+                (document["offset"].as_u64()==Some(0))==q.get("previous").is_some(){
+                return Err("E_SHAPE: typed E04 scene and clock".into())
+            }
+            let extra=writing::workspace(nodes,tokens,capacity,width)?;
+            if reserve.checked_add(extra).is_none_or(|n|n>b.limits.memory_bytes){
+                return Err("E_RESOURCE_EXHAUSTED: E04 writing attention".into())
+            }
+            let _script=self.reserve_external(extra)?;
+            let (context,receipt)=writing::context(document,prompt,frames,capacity,width,nodes,tokens,&call,b)?;
+            result["writing"]=receipt;
+            context
+        }else{
+            let mut text=call("context",json!({"text":prompt}),b)?;
+            let count=positive(&text["context"]["shape"][1])?;
+            if count>capacity||text["context"]["shape"]!=json!([1,count,width])||text["mask"]["shape"]!=json!([1,1,1,count]){
+                return Err("E_SHAPE: actual Animation prompt".into())
+            }
+            for (port,n,shape) in [("context",width,json!([1,slots,width])),("mask",1,json!([1,1,1,slots]))]{
+                let v=text[port]["values"].as_array_mut().filter(|v|v.len()==count*n).ok_or("E_SHAPE: acquired Animation context")?;
+                v.resize(slots*n,json!(0));text[port]["shape"]=shape;
+            }
+            text
+        };
         let mut key=Sha256::new();
         key.update(b"asterion.e04-sequence/1");key.update(super::canvas::bytes(operative::field(q,"seed")?,32)?);
         let mut noise=Vec::new();noise.try_reserve_exact(latents)?;
