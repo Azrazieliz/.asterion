@@ -7,7 +7,7 @@ pub(super) fn structure(session:&NativeSession,profile:u8,b:&mut Budget<'_>)->Re
     let exports=&session.source.reader.manifest().manifest.exports;
     let op=match profile{
         1|2=>"produce/image",3=>"produce/geometry",4=>"produce/animation",
-        5=>"produce/sound",6=>"produce/voice",9=>"produce/knowledge-proposal",
+        5=>"produce/sound",6=>"produce/voice",7=>"produce/document",9=>"produce/knowledge-proposal",
         8=>{
             let mut rows=exports.keys().filter(|k|k.starts_with("owned/")&&k.ends_with("/perception"));
             let op=rows.next().ok_or("E_INCOMPLETE: signed perception operation")?;
@@ -19,7 +19,8 @@ pub(super) fn structure(session:&NativeSession,profile:u8,b:&mut Budget<'_>)->Re
     if !exports.contains_key(op){return Err("E_INCOMPLETE: missing signed scoped production operation".into())}
     let mut parts=BTreeMap::new();
     for (name,export) in exports{
-        if name!=op&&!name.starts_with("owned/")&&name!="asterion.request.decode"{continue}
+        if name!=op&&!name.starts_with("owned/")&&name!="asterion.request.decode"&&
+            !(profile==7&&name.starts_with("writing/")){continue}
         let id=export.object.to_string();
         let m=session.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: signed operation definition")?;
         let source=session.source.record("objects",operative::field(&m["payload"],"program")?,b)?.ok_or("E_INCOMPLETE: scoped graph")?;

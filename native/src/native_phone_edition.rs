@@ -6,7 +6,7 @@ use sha2::{Digest as _,Sha256};
 
 impl NativeSession{
     pub(crate) fn phone_edition(&self,profile:&str,resolver:&str,b:&mut Budget<'_>)->Result<()>{
-        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice",
+        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document",
             _=>return Err("E_SCOPE: complete production observer unavailable".into())};
         let m=&self.source.reader.manifest().manifest;
         let required=if role=="produce/image"{vec![role,"produce/image-edit"]}else{vec![role]};
@@ -17,7 +17,11 @@ impl NativeSession{
         let record=self.source.record("objects",&root,b)?.ok_or("E_INCOMPLETE: production declaration")?;
         let p=&record["payload"];
         let acquisition=&p["data"]["initialOwnedAcquisition"];
-        if acquisition["profile"]!=profile||acquisition["requestResolver"]["checkpointSha256"]!=resolver{
+        // Writing owns its interpreter. Bind the whole signed package on
+        // that arm, not an absent external E07 checkpoint or today's default.
+        let pinned=if profile=="E07"{self.source.reader.preserved_sha256().is_some_and(|sha|sha.to_string()==resolver)}
+            else{acquisition["requestResolver"]["checkpointSha256"]==resolver};
+        if acquisition["profile"]!=profile||!pinned{
             return Err("E_STALE: embedded interpreter does not match the authorized closure".into())
         }
         let interface=&array(&p["content"]["executable.production"],1)?[0];
@@ -30,7 +34,8 @@ impl NativeSession{
                 return Err("E_SCOPE: signed image correction contract changed".into())
             }
         }
-        if actions.as_object().is_none_or(|a|a.len()!=1)||actions["produce"]["operation"]!=role||
+        let operation=if profile=="E07"{&actions["produce"]}else{&actions["produce"]["operation"]};
+        if actions.as_object().is_none_or(|a|a.len()!=1)||operation!=role||
             object["payload"]["mechanism"]!=m.exports[role].object.to_string(){
             return Err("E_SCOPE: unsupported or additional production actions".into())
         }
@@ -189,7 +194,7 @@ impl NativeSession{
                 .ok_or("E_INCOMPLETE: resolver record")?
         };
         let pin=format!("{}:{}",self.source.revision(),resolver_hash);
-        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice",
+        let role=match profile{"E01"|"E02"=>"produce/image","E03"=>"produce/geometry","E04"=>"produce/animation","E05"=>"produce/sound","E06"=>"produce/voice","E07"=>"produce/document",
             _=>return Err("E_SCOPE: unsupported interpreted export".into())};
         let lease=self.lease();
         let task=operative::digest("phone-resolution-input",&json!([profile,utterance]))?;
@@ -216,8 +221,9 @@ impl NativeSession{
             return Err("E_UNRESOLVED: expected exactly one matching creative intent".into())
         }
         let fields=intent["inputs"].as_object().ok_or("E_TYPE: resolved production fields")?;
-        let expected=match profile{"E01"|"E02"=>1,"E06"=>3,_=>2};
+        let expected=match profile{"E01"|"E02"|"E07"=>1,"E06"=>3,_=>2};
         if fields.len()!=expected{return Err("E_SCOPE: unexpected interpreter fields".into())}
+        if profile=="E07"{return Ok(json!({"brief":operative::field(&intent["inputs"],"captured_context")?}))}
         let mut case=json!({"brief":operative::field(&intent["inputs"],"instruction")?});
         if matches!(profile,"E01"|"E02"){return Ok(case)}
         if profile=="E03"{case["argument"]=json!(operative::field(&intent["inputs"],"construction")?);}

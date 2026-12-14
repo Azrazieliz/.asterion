@@ -35,6 +35,8 @@ pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
             check:"protect-timing-camera-coverage-and-regional-paths",instrument:"complete-independent-apng-sequence"}),
         "E05"=>Ok(Scope{whole,profile:"E05",role:"produce/sound",metric:"delivered-arrangement-path",
             check:"protect-stereo-window-continuation-and-return",instrument:"sealed-wav-and-arranged-pcm24"}),
+        "E07"=>Ok(Scope{whole,profile:"E07",role:"produce/document",metric:"controlled-report-order-and-revision",
+            check:"protect-chronology-conclusion-correction-and-relation",instrument:"independent-literal-chronology-and-retained-passages"}),
         "E06"=>Ok(Scope{whole,profile:"E06",role:"produce/voice",metric:"delivered-vocal-path",
             check:"aligned-phones-pitch-and-export",instrument:"paired-phrase-and-reopened-wav"}),
         _=>Err("E_SCOPE: no complete production instrument for this edition".into())
@@ -45,6 +47,7 @@ impl Scope{
         if self.whole&&matches!(self.profile,"E01"|"E02"){return Ok(BTreeSet::from(["progressive-creation".into(),"protected-edit".into()]))}
         if self.whole&&self.profile=="E04"{return Ok(BTreeSet::from(["window".into(),"camera".into(),"cuts".into()]))}
         if self.whole&&self.profile=="E05"{return Ok(BTreeSet::from(["window".into(),"development".into(),"reprise".into()]))}
+        if self.whole&&self.profile=="E07"{return Ok(BTreeSet::from(["ordered-report".into(),"selected-revision".into()]))}
         if self.whole&&self.profile=="E06"{return Ok(BTreeSet::from(["automatic-speech".into(),"speech".into(),"singing".into()]))}
         if self.profile=="E06"{return Ok(BTreeSet::from(["speech".into(),"singing".into()]))}
         rows.iter().map(|row|Ok(self.condition(row)?.to_owned())).collect()
@@ -56,6 +59,8 @@ impl Scope{
                 Some("K05")=>"K05",Some("K06")=>"K06",Some("K07")=>"K07",
                 _=>return Err("E_TYPE: expected Knowledge family".into())
             }
+        }else if self.whole&&self.profile=="E07"{
+            if row["writing"].get("edit").is_some(){"selected-revision"}else{"ordered-report"}
         }else if self.whole&&matches!(self.profile,"E01"|"E02"){
             match row["target"].as_str(){
                 Some("progressive-creation") if !row["canvas"].is_null()&&row["canvas"].get("before").is_none()=>"progressive-creation",
@@ -88,6 +93,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_sound.rs").as_slice(),include_bytes!("native_sound_sequence.rs").as_slice(),include_bytes!("native_sound_controls.rs").as_slice(),
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
+        include_bytes!("native_phone_writing.rs").as_slice(),include_bytes!("native_writing_sequence.rs").as_slice(),
         include_bytes!("native_phone_visual.rs").as_slice(),include_bytes!("native_canvas.rs").as_slice(),
         include_bytes!("initial_image_study.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat())
 }
@@ -139,6 +145,11 @@ fn valid_tensor(value:&Value,shape:&[usize],samples:usize,b:&mut Budget<'_>)->Re
     Ok(())
 }
 pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
+    if s.profile=="E07"&&s.whole{
+        let input=operative::digest("phone-controlled-input/1",&json!([row["case"]["utterance"],row["writing"],row["relation"]]))?;
+        let evidence=operative::digest("phone-controlled-truth/1",&json!([input,row["case"]["brief"],row["writingTruth"],row["target"]]))?;
+        return Ok((evidence,input))
+    }
     if s.profile=="E07"{
         let fields=["brief","argument","statement"].iter().map(|name|Ok(normalized(operative::field(&row["case"],name)?))).collect::<Result<Vec<_>>>()?;
         let input=operative::digest("phone-observed-input",&json!(fields))?;
@@ -364,6 +375,9 @@ pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b
         "case":row["case"],"profile":p,"seed":vec![0u8;32]});
     if !historical{probe["target"]=row["target"].clone();}
     if matches!(p,"E01"|"E02")&&!historical&&q.get("edition").is_some(){probe["canvas"]=row["canvas"].clone();}
+    if p=="E07"&&!historical&&q.get("edition").is_some(){
+        for key in ["writing","relation","writingTruth","textBytes"]{probe[key]=row[key].clone();}
+    }
     if p=="E04"&&!historical&&q.get("edition").is_some(){
         probe["direction"]=row["direction"].clone();
         probe["target"]=media(a,row,b)?["target"].clone();
@@ -416,6 +430,8 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
         "E04"=>bounded((x("horizontalTravel")?+x("verticalTravel")?)*0.5),
         "E05"=>(bounded(x("energyContour")?)+bounded(x("scaleBands")?)+bounded(x("periodicity")?)+bounded(x("recurrence")?))*0.25,
         "E06"=>(bounded(x("pitchContour")?)+bounded(x("articulationEnvelope")?)+bounded(x("periodicity")?)+bounded(x("energyContour")?))*0.25,
+        "E07" if s.whole=>(x("draftMissing")?+x("finalMissing")?+x("repeatedFragments")?+
+            x("squaredProbabilityError")?*0.5)/4.,
         "E07"=>x("squaredProbabilityError")?*0.5,
         "E08" if row["target"]["absent"]==true=>(x("absenceBrier")?+x("peakFalseAlarm")?)*0.5,
         "E08" if row["target"].is_object()=>(x("maskBrier")?+x("maskOverlapLoss")?)*0.5,
@@ -440,6 +456,9 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
             read(right,"framePixels")?<1048576.||read(right,"framePixels")?!=read(left,"framePixels")?||
             read(right,"areaPixels")?!=read(left,"areaPixels")?||read(right,"areaPixels")?<=0.||
             !guard(&["frameRgb","frameLight","frameChroma","frameEdge","worstRegion","worstSample","changeMap"])?){return Ok(false)}
+        if s.profile=="E07"&&(!clean(&["incompleteFrontiers","insufficientProse","contradictions","missedConclusion",
+            "failedRevision","draftMissing","finalMissing"])?||read(left,"sectionCount")?!=read(right,"sectionCount")?||
+            !guard(&["repeatedFragments","squaredProbabilityError"])?){return Ok(false)}
         if s.profile=="E03"&&(!clean(&["collapsedUV"])?||!guard(&["areaDistortion","exportCentroid","exportArea"])?){return Ok(false)}
         if s.profile=="E04"{
             return Ok(read(left,"displayFrames")?==read(right,"displayFrames")?&&clean(&["untrackedRegions"])?&&
@@ -582,4 +601,41 @@ pub(super) fn scratch(a:&Authority,id:&str,index:usize,slot:u8)->Result<File>{
     let file=std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
     std::fs::remove_file(&path)?;
     Ok(file)
+}
+
+pub(super) fn writing_markers(row:&Value,excluded:&BTreeSet<String>,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let plan=&row["writing"];let witness=&row["writingTruth"];
+    let sequence=plan["directions"].as_array().ok_or("E_TYPE: ordered Writing directions")?;
+    let nodes=witness["events"].as_array().filter(|items|items.len()>=3&&items.len()==sequence.len()+1)
+        .ok_or("E_EVIDENCE: full order plus transitive conclusion required")?;
+    let mut markers=BTreeSet::new();
+    let mut check=|value:&Value|->Result<String>{
+        let text=value.as_str().ok_or("E_TYPE: literal independent field")?;
+        b.charge(text.len()as u64*64,0)?;
+        let key=normalized(text);let pin=hash(key.as_bytes());
+        if key.is_empty()||excluded.contains(&pin)||excluded.contains(&hash(text.as_bytes())){
+            return Err("E_EVIDENCE: invalid or exposed Writing passage".into())
+        }
+        markers.insert(format!("text:{pin}"));Ok(key)
+    };
+    check(&row["case"]["brief"])?;check(&row["case"]["utterance"])?;
+    for item in sequence{check(item)?;}
+    let mut events=BTreeSet::new();let mut chain=Vec::new();
+    for event in nodes{
+        let name=normalized(event.as_str().ok_or("E_TYPE: chronicle event")?);
+        chain.push(name.clone());
+        if name.is_empty()||name.contains(['<','>'])||!events.insert(name){return Err("E_TYPE: distinct chronological events".into())}
+    }
+    if let Some(edit)=plan.get("edit"){
+        let clause=check(&witness["keep"])?;
+        let added=normalized(operative::field(witness,"added")?);
+        if edit["index"].as_u64().is_none_or(|i|i>=sequence.len()as u64)||clause.chars().count()<8||
+            added.is_empty()||added.contains(['<','>'])||events.contains(&added){
+            return Err("E_SCOPE: selected non-closing passage and unseen inserted event required".into())
+        }
+        check(&edit["instruction"])?;
+    }
+    if row["textBytes"].as_u64().is_none_or(|v|v<1024){return Err("E_LIMIT: document output allowance".into())}
+    markers.insert(format!("subject:{}",operative::digest("phone-controlled-events/1",&json!(chain))?));
+    Ok(markers)
 }

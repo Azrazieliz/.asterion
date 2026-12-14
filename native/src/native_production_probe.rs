@@ -3,6 +3,7 @@
 //! to promote an edition is available here.
 use super::*;
 #[path="native_writing_sequence.rs"]mod writing_sequence;
+#[path="native_phone_writing.rs"]mod phone_writing;
 #[path="native_phone_visual.rs"]mod phone_visual;
 type CanvasFiles=(Option<std::fs::File>,std::fs::File,std::fs::File);
 #[path="native_phone_edition.rs"]mod edition;
@@ -427,6 +428,11 @@ impl NativeSession{
         output["sourceRevision"]=json!(self.source.revision());
         Ok(output)
     }
+    pub(crate) fn phone_document_structure(&self,b:&mut Budget<'_>)->Result<String>{
+        let semantic=self.phone_structure("E07",b)?;
+        let writing=phone_output::structure(self,7,b)?;
+        operative::digest("phone-writing-architecture/1",&json!([semantic,writing]))
+    }
     pub(crate) fn phone_structure(&self,profile:&str,b:&mut Budget<'_>)->Result<String>{
         let m=&self.source.reader.manifest().manifest;
         let Some(Profile::Executable(n @ 1..=9))=m.profile else{return Err("E_SCOPE: signed phone executable".into())};
@@ -573,7 +579,7 @@ impl NativeSession{
         // a qualification nor treats the projected records as evidence.
         let knowledge=q.get("visualKnowledge");
         if let Some(rules)=knowledge{
-            if replay||preview||!(matches!(profile,3..=6)||matches!(profile,1|2)&&canvas.is_some())||
+            if replay||preview||!(matches!(profile,3..=6)||matches!(profile,1|2)&&canvas.is_some()||profile==7&&q.get("editionTarget").is_some())||
                 (q.get("editionTarget").is_none()&&(q.get("profile").is_some()||q["method"]!="nativeProductionProbe"))||q["producerNamespace"]!=self.source.namespace()||
                 !self.source.reader.preserved_sha256().is_some_and(|sha|q["producerSha256"]==sha.to_string()){
                 return Err("E_PERMISSION: projected rules require the exact development producer".into())
@@ -583,6 +589,9 @@ impl NativeSession{
                 operative::field(rule,"namespace")?;
                 operative::field(rule,"revision")?;
             }
+        }
+        if profile==7&&q.get("editionTarget").is_some(){
+            return phone_writing::observe(self,q,pcm.ok_or("E_EVIDENCE: private Writing document scratch")?,b,&cancel)
         }
         if matches!(profile,1|2)&&q.get("editionTarget").is_some(){
             return phone_visual::observe(self,profile,q,pcm.ok_or("E_EVIDENCE: sealed visual raster")?,

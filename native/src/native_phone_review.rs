@@ -22,6 +22,7 @@ fn progress(id:&str,phase:&str,done:usize,total:usize)->Next{
 }
 fn role_signature(q:&Value,side:&str,b:&mut Budget<'_>)->Result<String>{
     let session=open(q,side,b)?;
+    if q["profile"]=="E07"&&q.get("edition").is_some(){return session.phone_document_structure(b)}
     session.phone_structure(operative::field(q,"profile")?,b)
 }
 fn open(q:&Value,side:&str,b:&mut Budget<'_>)->Result<crate::native_session::NativeSession>{
@@ -115,8 +116,17 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         if sensor.profile=="E07"{
             let label=row["target"].as_u64().filter(|v|*v<=2).ok_or("E_TYPE: independent relation label")?;
             labels.insert(label);
+            let relation=if sensor.whole{
+                for token in modalities::writing_markers(row,&excluded,b)?{
+                    if subjects.insert(token.clone(),group.clone()).is_some_and(|prior|prior!=group){
+                        return Err("E_EVIDENCE: related Writing passages must stay in one family".into())
+                    }
+                    keys.insert(token);
+                }
+                &row["relation"]
+            }else{&row["case"]};
             for field in ["brief","argument","statement"]{
-                let original=operative::field(&row["case"],field)?;
+                let original=operative::field(relation,field)?;
                 let value=normalized(original);
                 if value.is_empty()||excluded.contains(&hash(value.as_bytes()))||excluded.contains(&hash(original.as_bytes())){
                     return Err("E_EVIDENCE: repeated development text or invalid independent case".into())
@@ -219,7 +229,7 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
         sub.memory_bytes=old.memory_bytes*3/4;
         b.limits=sub;
         let observed=(||->Result<Value>{
-            if q["profile"]=="E07"{
+            if q["profile"]=="E07"&&q.get("edition").is_none(){
                 // Preserve both the original arm workspace and its exact observed
                 // output for an interrupted, already-frozen Writing comparison.
                 let session=open(q,side,b)?;
@@ -261,6 +271,8 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
                     let (truth,source)=modalities::visual(a,&probe["canvas"],&probe["target"],b)?;
                     canvas=Some((source,modalities::scratch(a,id,index,0)?,modalities::scratch(a,id,index,1)?));
                     Some(truth)
+                }else if q["profile"]=="E07"&&q.get("edition").is_some(){
+                    Some(modalities::scratch(a,id,index,2)?)
                 }else if q["profile"]=="E04"&&q.get("edition").is_some(){
                     Some(modalities::animation(a,&probe["target"],b)?)
                 }else{modalities::pcm(a,&probe["target"],b)?};
@@ -502,6 +514,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="a4995659ac2aa2fce3e70480bf6498d9d09add5469101c7e423a13da35f80714"&&
             allocation.policy.evaluator_revision!="d9f832435e94aecdb7ba4fecc031270dccf21a520606a0f8e2252e6fbf9fc315"&&
             allocation.policy.evaluator_revision!="a9d7b83b2ec2e438472a0a1ce55c0580af20d588466040aa21d4c1d69b3dff82"&&
             !(allocation.policy.evaluator_revision=="3004c4117aec7c8f37f0b6592656140c22dd059b3d35dabe5832e99b0ee42a6e"&&
