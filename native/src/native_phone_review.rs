@@ -168,6 +168,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         }
     }
     let mut checks=one(sensor.check);
+    if sensor.profile=="E03"&&sensor.whole{checks.insert("independent-multiview-and-articulation".into());}
     if sensor.profile=="E06"&&sensor.whole{
         // Open only one signed file at once. Both inventories must agree
         // exactly on the reviewed IDs, their language/symbol and sample clock.
@@ -369,6 +370,8 @@ fn observe(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut
                 let (truth,source)=modalities::visual(a,&probe["canvas"],&probe["target"],b)?;
                 canvas=Some((source,modalities::scratch(a,id,index,0)?,modalities::scratch(a,id,index,1)?));
                 Some(truth)
+            }else if q["profile"]=="E03"&&q.get("edition").is_some()&&probe["target"].is_object(){
+                Some(modalities::geometry(a,&probe["target"])?)
             }else if q["profile"]=="E07"&&q.get("edition").is_some(){
                 Some(modalities::scratch(a,id,index,2)?)
             }else if q["profile"]=="E04"&&q.get("edition").is_some(){
@@ -496,6 +499,10 @@ fn signed_batch(q:&Value,a:&Authority,allocation:&Allocation,rows:&[Value],b:&mu
         // waveform/timeline protections. Historical allocations retain
         // exactly the original signed check and never gain a new claim.
         for check in &allocation.policy.exact_checks{
+            if check=="independent-multiview-and-articulation"&&protected&&
+                (next.get("rigUnresolved").is_none()||prior.get("rigUnresolved").is_none()){
+                return Err("E_INTEGRITY: missing independent rig comparison".into())
+            }
             if check=="independent-minimal-pair-and-clock"&&protected&&
                 (next.get("contrastMiss").is_none()||prior.get("contrastMiss").is_none()){
                 return Err("E_INTEGRITY: missing independent contrast observations".into())
@@ -657,6 +664,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="e62ec0388ba9d0ad80460ed197d066a2329229913520f678280f8232f7e720e9"&&
             allocation.policy.evaluator_revision!="99b164681ef8c3c50b1b6bc17d8d01205e90bebdd7f7b4accf99a845e371dd77"&&
             allocation.policy.evaluator_revision!="b4fbc1cbdd25a79776ec4d8040ed7d094bc5c3cbb619f341a185acb85ec9b8b3"&&
             allocation.policy.evaluator_revision!="a3fa8bf6fc946a9c63255cef9690a17a8a6ebbb20eb55ca01970ac464153dde6"&&

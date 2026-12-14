@@ -139,7 +139,13 @@ pub(super) fn observe(profile:u8,result:&Value,case:&Value,target:&Value,errors:
                 }
                 weight+=value;
             }
-            if (weight-1.).abs()>0.001{return Err("E_SHAPE: unnormalized exported joint weights".into())}
+            // A new independent rig review already checked every
+            // JOINTS_n / WEIGHTS_n pair and normalized the complete row
+            // from the actual GLB. Its first quartet need not sum to one.
+            // Retain the historical single-set policy for older grants.
+            if errors.get("rigUnresolved").is_none()&&(weight-1.).abs()>0.001{
+                return Err("E_SHAPE: unnormalized exported joint weights".into())
+            }
         }
         let scale=(0..3).map(|i|hi[i]-lo[i]).fold(0.,f64::max);
         if scale<=1e-12{return Err("E_SHAPE: collapsed export".into())}

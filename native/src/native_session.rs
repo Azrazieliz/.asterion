@@ -1558,6 +1558,28 @@ impl NativeSession {
                 Ok(result)
             }
             "derivativeProfiles"=>crate::derivatives::request(&Value::Null,&q),
+            "motionStudyPreview"=>{
+                let signed=self.source.reader.manifest();
+                if self.output_only||!self.compute||self.foreign_request(&q)||
+                    self.source.reader.authority()!=AuthorityState::Authorized||
+                    signed.manifest.profile!=Some(Profile::Knowledge(6))||!signed.manifest.dependencies.is_empty()||
+                    q["namespace"]!=self.source.namespace()||q["expected"]!=self.source.revision()||
+                    q["manifestChunk"]!=signed.chunk_digest()?.to_string(){
+                    return Err("E_PERMISSION: select the exact self-contained signed Motion study".into())
+                }
+                let root=signed.manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K06 profile")?;
+                let profile=self.source.record("objects",&root.object.to_string(),&mut b)?
+                    .ok_or("E_INCOMPLETE: K06 profile record")?;
+                let bytes=crate::native_program::value_bytes(&profile,b.limits.memory_bytes,0)?;
+                let _held=self.reserve_external(bytes)?;
+                let cap=b.limits.memory_bytes.checked_sub(bytes).filter(|v|*v>=1<<20)
+                    .ok_or("E_RESOURCE_EXHAUSTED: Motion study and read-only target")?;
+                let mut result=b.with_memory_cap(cap,|b|crate::knowledge_native::motion_preview(&profile["payload"]["data"],&q,b))?;
+                result["namespace"]=json!(self.source.namespace());
+                result["revision"]=json!(self.source.revision());
+                b.output(&result)?;
+                Ok(result)
+            }
             "methodologySelect"=>{
                 // A selection cannot borrow a different file's taxonomy or
                 // expose its fragments through a retained output-only view.

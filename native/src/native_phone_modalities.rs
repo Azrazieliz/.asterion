@@ -107,6 +107,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_modalities.rs").as_slice(),include_bytes!("native_phone_output.rs").as_slice(),
         include_bytes!("native_probe_motion.rs").as_slice(),include_bytes!("native_probe_topology.rs").as_slice(),
         include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),
+        include_bytes!("native_phone_geometry.rs").as_slice(),include_bytes!("scene_asset.rs").as_slice(),
         include_bytes!("native_phone_contrast.rs").as_slice(),include_bytes!("native_voice_phrase.rs").as_slice(),include_bytes!("native_phone_edition.rs").as_slice(),include_bytes!("operative/conversation.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
         include_bytes!("native_phone_sound.rs").as_slice(),include_bytes!("native_sound_sequence.rs").as_slice(),include_bytes!("native_sound_controls.rs").as_slice(),
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
@@ -405,9 +406,21 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
                 }
             }
         }
+    }else if s.profile=="E03"&&s.whole{
+        let witness=&row["target"];
+        let source=operative::field(witness,"glb")?;
+        physical(source)?;
+        if row["source"]!=source||excluded.contains(source)||!reserved.insert(format!("rig:{source}")){
+            return Err("E_EVIDENCE: distinct unexposed independent GLB required".into())
+        }
+        let model=crate::native_session::NativeSession::phone_geometry_original(geometry(a,witness)?,witness,b)?;
+        if excluded.contains(&model)||!reserved.insert(format!("surface:{model}")){
+            return Err("E_EVIDENCE: re-encoded or repeated independent geometry".into())
+        }
+        keys.insert(format!("source:{source}"));
+        keys.insert(format!("subject:{model}"));
     }else if s.profile=="E03"{
-        let a=coords(&row["target"],if s.whole{7}else{3})?;
-        if a[..3].iter().all(|n|*n==0.)||s.whole&&(a[6]<=0.||a[3..6].iter().any(|n|*n>1.)){return Err("E_RANGE: normalized mesh moments".into())}
+        let a=coords(&row["target"],3)?;
         if a.iter().any(|v|*v<0.)||a.iter().all(|v|*v==0.){return Err("E_SHAPE: mesh dimensions".into())}
     }else if s.profile=="E04"{
         if row["target"].is_object(){
@@ -559,7 +572,22 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
         if s.profile=="E07"&&(!clean(&["incompleteFrontiers","insufficientProse","contradictions","missedConclusion",
             "failedRevision","draftMissing","finalMissing"])?||read(left,"sectionCount")?!=read(right,"sectionCount")?||
             !guard(&["repeatedFragments","squaredProbabilityError"])?){return Ok(false)}
-        if s.profile=="E03"&&(!clean(&["collapsedUV"])?||!guard(&["areaDistortion","exportCentroid","exportArea"])?){return Ok(false)}
+        if s.profile=="E03"{
+            if !clean(&["collapsedUV"])?||!guard(&["areaDistortion","exportCentroid","exportArea"])?{return Ok(false)}
+            if left.get("rigUnresolved").is_some()||right.get("rigUnresolved").is_some(){
+                if !clean(&["rigUnresolved"])?||!guard(&["rigPivot","rigParticipation","rigDistribution"])?{return Ok(false)}
+                // Never compensate damage to a hidden side with a better
+                // front silhouette, or a worse movement with a better rest pose.
+                for pose in 0..3{
+                    for camera in 0..4{
+                        let field=format!("surface{pose}_{camera}");
+                        for (next,prior) in coords(&right[&field],3)?.into_iter().zip(coords(&left[&field],3)?){
+                            if next<0.||prior<0.||next>prior{return Ok(false)}
+                        }
+                    }
+                }
+            }
+        }
         if s.profile=="E04"{
             return Ok(read(left,"displayFrames")?==read(right,"displayFrames")?&&clean(&["untrackedRegions"])?&&
                 guard(&["trajectoryError","worstFrame","stepError","accelerationError","regionalMotion","motionResidual",
@@ -633,6 +661,18 @@ pub(super) fn identification_original(a:&Authority,source:&Value,b:&mut Budget<'
     }
     if format!("{:x}",digest.finalize())!=sha{return Err("E_INTEGRITY: sealed original changed".into())}
     Ok(path)
+}
+
+pub(super) fn geometry(a:&Authority,witness:&Value)->Result<File>{
+    let pin=operative::field(witness,"glb")?;physical(pin)?;
+    let dir=a.root.join("media");
+    let path=dir.join(format!("{pin}.glb"));
+    if dir.symlink_metadata()?.file_type().is_symlink()||!path.symlink_metadata()?.is_file(){
+        return Err("E_PERMISSION: isolated Geometry reference required".into())
+    }
+    // The native reader hashes this same file while materializing it and
+    // rejects an altered digest or length before interpreting any geometry.
+    Ok(File::open(path)?)
 }
 
 pub(super) fn pcm(a:&Authority,wave:&Value,b:&mut Budget<'_>)->Result<Option<File>>{

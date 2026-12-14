@@ -8,6 +8,7 @@ use super::*;
 #[path="native_phone_composition.rs"]mod phone_composition;
 #[path="native_phone_visual.rs"]mod phone_visual;
 type CanvasFiles=(Option<std::fs::File>,std::fs::File,std::fs::File);
+#[path="native_phone_geometry.rs"]mod phone_geometry;
 #[path="native_phone_edition.rs"]mod edition;
 #[path="native_phone_pcm.rs"]mod phone_pcm;
 #[path="native_phone_contrast.rs"]mod vocal_pair;
@@ -666,6 +667,7 @@ impl NativeSession{
             b.output(&answer)?;Ok(answer)
         };
         let mut details=Value::Null;
+        let mut mesh_moments=None;
         let (output,mut errors,scope)=if profile==7{
             let r=self.entailment_output(case,&q["seed"],b,cancel.clone())?;
             let errors=entailment(&r["outputs"]["logits"],target)?;
@@ -706,12 +708,27 @@ impl NativeSession{
             let (errors,scope)=match profile{
                 1|2=>(phone_output::visual(&r,target,b,&cancel)?,if target.get("detail").is_some(){"native pixel detail and reduced PNG reference"}else{"32 × 32 PNG projection"}),
                 3=>{
-                    let mut errors=geometry(p,target,b)?;
+                    let observed=if target.is_object()&&q.get("editionTarget").is_some(){
+                        // Only now, with the signed GLB already completed,
+                        // read the held model and compute its measurements.
+                        let file=pcm.ok_or("E_EVIDENCE: isolated Geometry GLB")?;
+                        let (moments,views)=phone_geometry::compare(file,&r,target,b,&cancel)?;
+                        mesh_moments=Some(moments);
+                        Some(views)
+                    }else{None};
+                    let mut errors=geometry(p,mesh_moments.as_ref().unwrap_or(target),b)?;
+                    if let Some(extra)=observed{
+                        let map=errors.as_object_mut().ok_or("E_TYPE: Geometry metrics")?;
+                        for (name,metric) in extra.as_object().ok_or("E_TYPE: Geometry views")?{
+                            map.insert(name.clone(),metric.clone());
+                        }
+                    }
                     if extended{
                         let checks=link_evidence::observe(&p["asset"],b)?;
                         for field in ["disconnectedVertexLinks","branchedVertexLinks"]{errors[field]=checks[field].clone();}
                     }
-                    (errors,"mesh incidence, proportions and skin binding")
+                    (errors,if mesh_moments.is_some(){"orthographic near and hidden surfaces at rest and two opposed skin poses; no anatomical or material quality claim"}
+                        else{"mesh incidence, proportions and skin binding"})
                 },
                 4=>{let mut measured=motion_evidence::measure(p,target,b)?;details=measured["details"].take();
                     (measured["errors"].take(),"multiscale bidirectionally checked screen correspondence; excludes inferred articulated contacts")},
@@ -731,7 +748,7 @@ impl NativeSession{
             (r,errors,scope)
         };
         if let Some(reference)=q.get("editionTarget"){
-            edition::observe(profile,&output,case,reference,&mut errors,b,&cancel)?;
+            edition::observe(profile,&output,case,mesh_moments.as_ref().unwrap_or(reference),&mut errors,b,&cancel)?;
         }
         let digest=operative::digest_metered("production-probe", &output,&mut |n|b.charge(n,0))?;
         let mut r=json!({"revision":self.source.revision(),"outputDigest":digest,"errors":errors,"scope":scope,

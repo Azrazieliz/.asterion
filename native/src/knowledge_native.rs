@@ -969,6 +969,8 @@ fn rational(v:&Value)->Result<Rational>{
     let n=a[0].as_u64().filter(|v|*v>0).ok_or("E_RANGE: positive period numerator")?;
     let d=a[1].as_u64().filter(|v|*v>0).ok_or("E_RANGE: positive period denominator")?;let g=gcd(n,d);Ok(Rational{n:n/g,d:d/g})
 }
+#[path="knowledge_motion_preview.rs"]mod motion_inspection;
+pub(crate) use motion_inspection::motion_preview;
 fn driver_at(driver:&Value,time:f64)->Result<(Vec<f64>,Vec<f64>)>{
     let periodic=driver["basis"]=="observed-periodic-hermite";
     if periodic||driver["basis"]=="observed-finite-hermite"{
