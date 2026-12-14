@@ -113,7 +113,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     if sensor.whole&&rows.iter().any(|r|r["case"]["utterance"].as_str().is_none_or(|s|s.trim().is_empty())){
         return Err("E_SCOPE: an independent language request is required for every production case".into())
     }
-    if sensor.whole&&sensor.profile=="E09"{creator::freeze(q,rows,a,b,flag)?;}
+
     if sensor.whole&&sensor.profile=="E08"{
         let rules=q["edition"]["candidate"]["operators"].as_array().ok_or("E_TYPE: exact evaluation roster")?;
         let mut people=BTreeSet::new();
@@ -176,8 +176,10 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     let policy_digest=operative::digest("release-policy",&serde_json::to_value(&policy)?)?;
     let mut partition=Partition{construction:BTreeSet::new(),development:BTreeSet::new(),sealed:BTreeSet::new(),
         evidence:BTreeMap::new(),evaluator_revision:evaluator,policy_revision:policy_digest.clone()};
-    let excluded:BTreeSet<String>=serde_json::from_value(q["excluded"].clone())?;
+    let mut excluded:BTreeSet<String>=serde_json::from_value(q["excluded"].clone())?;
     if excluded.is_empty(){return Err("E_EVIDENCE: complete construction history required".into())}
+    let mut reserved=BTreeSet::new();
+    if sensor.whole&&sensor.profile=="E09"{creator::freeze(q,&mut excluded,a,b,flag)?;}
     let mut subjects=BTreeMap::new();let mut groups=BTreeMap::new();let mut keys=BTreeSet::new();
     let mut labels=BTreeSet::new();let mut distinct=BTreeSet::new();let mut related=BTreeSet::new();
     let mut population=BTreeMap::<&str,BTreeSet<String>>::new();
@@ -216,7 +218,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
                 }
             }
         }else{
-            let (markers,relation)=modalities::admit(&sensor,row,a,&excluded,b)?;
+            let (markers,relation)=modalities::admit(&sensor,row,a,&excluded,&mut reserved,b)?;
             if relation{related.insert(sensor.condition(row)?);}
             for token in markers{
                 if subjects.insert(token.clone(),group.clone()).is_some_and(|prior|prior!=group){
@@ -600,6 +602,8 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            !(allocation.policy.evaluator_revision=="1a3c215bbd3ff939279606e61ee9565772388f35c4d21fbd0f578938933649a6"&&
+                !(q["profile"]=="E09"&&q.get("edition").is_some()))&&
             !(allocation.policy.evaluator_revision=="f2f58c2e68bb83644432d488e26f794647292fd5068648d37e812e32d285ba4e"&&
                 !(q["profile"]=="E09"&&q.get("edition").is_some()))&&
             !(allocation.policy.evaluator_revision=="dc24b904d477bbc899ce329cf5014eeea9f08be1142d6ea00d7ed639f4e84e5d"&&

@@ -202,7 +202,7 @@ pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
     let input=operative::digest("phone-observed-input/2",&json!([s.profile,row["case"],image]))?;
     Ok((operative::digest("phone-independent-source/2",&json!([input,row["target"],row["media"],row["source"],row["lineage"]]))?,input))
 }
-pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,b:&mut Budget<'_>)->Result<(BTreeSet<String>,bool)>{
+pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,reserved:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<(BTreeSet<String>,bool)>{
     let case=&row["case"];
     let mut keys=BTreeSet::new();
     let mut relation=false;
@@ -221,7 +221,7 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
         }
     }
     if s.whole&&s.profile=="E09"{
-        keys.extend(creator::markers(a,row,excluded,b)?);
+        keys.extend(creator::markers(a,row,excluded,reserved,b)?);
     }else if s.whole&&s.profile=="E04"{
         let page=media(a,row,b)?;
         let witness=&page["target"];
@@ -503,7 +503,9 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
             read(right,"areaPixels")?!=read(left,"areaPixels")?||read(right,"areaPixels")?<=0.||
             !guard(&["frameRgb","frameLight","frameChroma","frameEdge","worstRegion","worstSample","changeMap"])?){return Ok(false)}
         if s.profile=="E09"{
-            return Ok(clean(&["absentFailure","competingFailure"])?&&
+            let original=operative::field(left,"fixedComparators")?;
+            physical(original)?;
+            return Ok(operative::field(right,"fixedComparators")?==original&&clean(&["absentFailure","competingFailure"])?&&
                 guard(&["downstreamLoss"])?&&preserve(&instrument("E01",true)?,left,right)?)
         }
         if s.profile=="E08"{

@@ -34,7 +34,7 @@ pub(super) fn vector(q:&Value,pins:&BTreeMap<String,String>,b:&mut Budget<'_>)->
     Ok(())
 }
 
-pub(super) fn freeze(q:&Value,rows:&[Value],a:&Authority,b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<()>{
+pub(super) fn freeze(q:&Value,excluded:&mut BTreeSet<String>,a:&Authority,b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<()>{
     let binding=&q["edition"]["composition"];
     let evaluator=a.key.as_ref().ok_or("E_PERMISSION: independent observer")?.verifying_key().to_bytes();
     for role in ["consumer","competing"]{
@@ -45,42 +45,16 @@ pub(super) fn freeze(q:&Value,rows:&[Value],a:&Authority,b:&mut Budget<'_>,flag:
     }
     let competing=&binding["competing"];
     opened(competing,b)?.phone_composition_rule(competing,b,flag)?;
-    let mut excluded=BTreeSet::new();
     for category in ["consumerEvidence","competingEvidence"]{
         for item in binding[category].as_array().filter(|items|!items.is_empty()).ok_or("E_EVIDENCE: downstream exclusions")?{
             b.charge(128,0)?;
-            excluded.insert(item.as_str().ok_or("E_TYPE: known downstream evidence")?);
+            excluded.insert(item.as_str().filter(|s|!s.is_empty()).ok_or("E_TYPE: known downstream evidence")?.to_owned());
         }
     }
-    let mut reserved=BTreeSet::new();
-    for row in rows{
-        let delivered=modalities::media(a,row,b)?;
-        let reference=&delivered["target"];
-        if row["case"]["argument"]!="K03"||row["canvas"].get("rect").is_some()||row["canvas"].get("before").is_some()||
-            row["study"]["maximumBytes"].as_u64().unwrap_or(0)==0||row["study"]["maximumBytes"].as_u64().unwrap_or(0)>b.limits.output_bytes{
-            return Err("E_SCOPE: fresh composition and independent plain canvas only".into())
-        }
-        let projection=hash(operative::field(reference,"rgba")?.as_bytes());
-        for digest in [operative::field(row,"source")?,operative::field(reference,"raw")?,projection.as_str()]{
-            if excluded.contains(digest)||!reserved.insert(digest.to_owned()){
-                return Err("E_EVIDENCE: repeated or previously observed downstream image".into())
-            }
-        }
-        let study=study(a,row,b)?;
-        for survey in study["surveys"].as_array().ok_or("E_INCOMPLETE: composition study surveys")?{
-            let sha=operative::field(survey,"sha256")?;
-            if excluded.contains(sha)||!reserved.insert(sha.to_owned()){
-                return Err("E_EVIDENCE: subject evidence overlaps a held or exposed original".into())
-            }
-        }
-        for view in study["originals"].as_array().ok_or("E_INCOMPLETE: composition examples")?{
-            let sha=hash(operative::field(view,"rgba")?.as_bytes());
-            if excluded.contains(sha.as_str())||!reserved.insert(sha){return Err("E_EVIDENCE: repeated visual projection".into())}
-        }
-    }
+    Ok(())
 }
 
-fn original(a:&Authority,sha:&str,b:&mut Budget<'_>)->Result<()>{
+fn original(a:&Authority,sha:&str,b:&mut Budget<'_>)->Result<u64>{
     modalities::physical(sha)?;
     let media=a.root.join("media");
     let dir=media.join("composition");
@@ -98,14 +72,14 @@ fn original(a:&Authority,sha:&str,b:&mut Budget<'_>)->Result<()>{
     if size==0||input.metadata()?.len()!=size||format!("{:x}",digest.finalize())!=sha{
         return Err("E_INTEGRITY: changed sealed composition original".into())
     }
-    Ok(())
+    Ok(size)
 }
 
 fn study(a:&Authority,row:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut roots=BTreeSet::new();
     let mut surveys=Vec::new();let mut views=Vec::new();
     let pages=row["study"]["pages"].as_array().filter(|pages|!pages.is_empty()).ok_or("E_INCOMPLETE: composition pages")?;
-    let mut held=0u64;
+    let mut held=0u64;let mut source_bytes=0u64;
     for pin in pages{
         let mut page=modalities::media(a,&json!({"media":pin}),b)?;
         let extent=crate::native_program::value_bytes(&page,b.limits.memory_bytes,0)?;
@@ -118,7 +92,7 @@ fn study(a:&Authority,row:&Value,b:&mut Budget<'_>)->Result<Value>{
                     survey["covered"].as_u64().is_none(){
                     return Err("E_EVIDENCE: complete distinct composition surveys".into())
                 }
-                original(a,sha,b)?;
+                source_bytes=source_bytes.checked_add(original(a,sha,b)?).ok_or("E_LIMIT: total study originals")?;
             }
             surveys.append(bank);
         }else if let Some(items)=page.get_mut("originals").and_then(Value::as_array_mut){
@@ -130,13 +104,13 @@ fn study(a:&Authority,row:&Value,b:&mut Budget<'_>)->Result<Value>{
         let sha=operative::field(image,"sha256")?;
         if !roots.contains(sha)||!selected.insert(sha){return Err("E_INTEGRITY: unbound composition projection".into())}
     }
-    if views.len()!=surveys.len().min(16)||views.len()<3{return Err("E_INCOMPLETE: required complete study selection".into())}
+    if row["study"]["sourceBytes"]!=source_bytes||views.len()!=surveys.len().min(16)||views.len()<3{return Err("E_INCOMPLETE: required complete study selection".into())}
     let mut result=json!({});
     result["surveys"]=Value::Array(surveys);result["originals"]=Value::Array(views);
     Ok(result)
 }
 
-pub(super) fn markers(a:&Authority,row:&Value,excluded:&BTreeSet<String>,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+pub(super) fn markers(a:&Authority,row:&Value,excluded:&BTreeSet<String>,reserved:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
     let mut keys=BTreeSet::new();
     for name in ["utterance","brief"]{
         let text=operative::field(&row["consumer"],name)?;
@@ -148,23 +122,30 @@ pub(super) fn markers(a:&Authority,row:&Value,excluded:&BTreeSet<String>,b:&mut 
         }
         keys.insert(format!("text:{digest}"));
     }
+    if row["target"]!="K03"||row["case"]["argument"]!="K03"||row["canvas"].get("rect").is_some()||row["canvas"].get("before").is_some()||
+        row["study"]["maximumBytes"].as_u64().is_none_or(|size|size==0||size>b.limits.output_bytes){
+        return Err("E_SCOPE: fresh composition and independent plain canvas only".into())
+    }
     let held=modalities::media(a,row,b)?;
+    let projection=hash(operative::field(&held["target"],"rgba")?.as_bytes());
+    if excluded.contains(&projection)||!reserved.insert(projection.clone()){return Err("E_EVIDENCE: repeated or exposed held projection".into())}
+    keys.insert(format!("subject:{projection}"));
     modalities::visual(a,&row["canvas"],&held["target"],b)?;
     let study=study(a,row,b)?;
     for sha in [operative::field(row,"source")?,operative::field(row,"media")?,operative::field(&held["target"],"raw")?]{
         modalities::physical(sha)?;
-        if excluded.contains(sha){return Err("E_EVIDENCE: exposed downstream reference".into())}
+        if excluded.contains(sha)||!reserved.insert(sha.to_owned()){return Err("E_EVIDENCE: repeated or exposed downstream reference".into())}
         keys.insert(format!("source:{sha}"));
     }
     for view in study["originals"].as_array().ok_or("E_INCOMPLETE: composition views")?{
         let projection=hash(operative::field(view,"rgba")?.as_bytes());
-        if excluded.contains(&projection){return Err("E_EVIDENCE: exposed composition projection".into())}
+        if excluded.contains(&projection)||!reserved.insert(projection.clone()){return Err("E_EVIDENCE: repeated or exposed composition projection".into())}
         keys.insert(format!("subject:{projection}"));
     }
     for survey in study["surveys"].as_array().ok_or("E_INCOMPLETE: complete composition surveys")?{
         for name in ["sha256","coverageDigest"]{
             let digest=operative::field(survey,name)?;modalities::physical(digest)?;
-            if excluded.contains(digest){return Err("E_EVIDENCE: exposed composition original".into())}
+            if excluded.contains(digest)||!reserved.insert(digest.to_owned()){return Err("E_EVIDENCE: repeated or exposed composition original".into())}
             keys.insert(format!("source:{digest}"));
         }
     }
@@ -292,16 +273,30 @@ pub(super) fn observe(q:&Value,side:&str,resolved:&Value,row:&Value,a:&Authority
     let receipt=json!({"issued":issued,"operation":operation,"consumer":consumer["sha256"],"interpreter":consumer["resolver"],
         "competing":competing["sha256"],"input":input,"output":produced["outputDigest"],"controls":controls,
         "published":false,"evaluatorOnly":true});
+    errors["fixedComparators"]=json!(fixed(&receipt,b)?);
     let digest=operative::digest_metered("phone-issued-composition/1",&receipt,&mut |n|b.charge(n,0))?;
     Ok(json!({"revision":owner["revision"],"outputDigest":digest,"downstream":receipt,
         "errors":errors,"canonicalWrite":false,"qualityAccepted":false}))
+}
+
+// Equal controls are a prerequisite, not evidence of gain. A changed
+// comparison output or measurement invalidates the matched experiment,
+// including both isolated cross arms. Never compare only producer labels.
+fn fixed(receipt:&Value,b:&mut Budget<'_>)->Result<String>{
+    let controls=&receipt["controls"];
+    for role in ["absent","competing"]{
+        modalities::physical(operative::field(&controls[role],"outputDigest")?)?;
+    }
+    operative::digest_metered("phone-k03-fixed-comparators/1",&json!([receipt["consumer"],receipt["interpreter"],receipt["input"],
+        receipt["competing"],controls["absent"]["outputDigest"],controls["absent"]["errors"],
+        controls["competing"]["outputDigest"],controls["competing"]["errors"]]),&mut |n|b.charge(n,0))
 }
 
 pub(super) fn verify(a:&Authority,id:&str,index:usize,observation:&Value,b:&mut Budget<'_>)->Result<()>{
     let receipt=&observation["downstream"];
     let issued=&receipt["issued"];
     let path=a.root.join(format!("composition-{id}-{index}.asterion"));
-    if receipt["published"]!=false||receipt["evaluatorOnly"]!=true||issued["file"]!=json!(path)||
+    if observation["errors"]["fixedComparators"]!=fixed(receipt,b)?||receipt["published"]!=false||receipt["evaluatorOnly"]!=true||issued["file"]!=json!(path)||
         !path.symlink_metadata()?.is_file()||issued["creator"]["revision"]!=observation["revision"]||
         operative::digest_metered("phone-issued-composition/1",receipt,&mut |n|b.charge(n,0))?!=operative::field(observation,"outputDigest")?{
         return Err("E_INTEGRITY: incorrect signed K03 delivery binding".into())
@@ -316,4 +311,29 @@ pub(super) fn verify(a:&Authority,id:&str,index:usize,observation:&Value,b:&mut 
     }
     if issued["sha256"]!=format!("{:x}",digest.finalize()){return Err("E_INTEGRITY: issued K03 changed".into())}
     Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn changed_rival_or_interpreter_invalidates_the_match_but_producer_gain_is_not_a_control(){
+        let flag=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000_000,read_bytes:10_000_000,output_bytes:10_000_000,memory_bytes:10_000_000,
+            depth:64,branches:10000},&flag);
+        let mut record=json!({"consumer":"c","interpreter":"i","competing":"k","input":"task","output":"old",
+            "controls":{"absent":{"outputDigest":"a".repeat(64),"errors":{"a":3}},
+                        "competing":{"outputDigest":"b".repeat(64),"errors":{"b":4},"protected":false}}});
+        let signature=fixed(&record,&mut b).unwrap();
+        record["output"]=json!("improved");
+        record["controls"]["competing"]["protected"]=json!(true);
+        assert_eq!(signature,fixed(&record,&mut b).unwrap());
+        record["controls"]["competing"]["errors"]["b"]=json!(2);
+        assert_ne!(signature,fixed(&record,&mut b).unwrap());
+        record["controls"]["competing"]["errors"]["b"]=json!(4);
+        record["interpreter"]=json!("other");
+        assert_ne!(signature,fixed(&record,&mut b).unwrap());
+        record["controls"]["absent"]["outputDigest"]=Value::Null;
+        assert!(fixed(&record,&mut b).is_err());
+    }
 }
