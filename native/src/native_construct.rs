@@ -13,6 +13,7 @@ use ed25519_dalek::SigningKey;
 use std::cell::RefCell;
 #[path="native_construct_budget.rs"]mod accounting;
 #[path="native_construct_pack.rs"]mod private_pack;
+#[path="native_construct_study.rs"]mod preserved_study;
 
 // A signed K01 observation can predate its first clinical pair. This
 // is a private review boundary, never admission of the missing role.
@@ -563,10 +564,11 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                         if profile==Profile::Knowledge(2){
                             crate::knowledge_proportions::preserve_comparison(prev,next)?;
                         }
+                        let retained=preserved_study::originals(profile,prev,next,before,after,writer.budget.get_mut())?;
                         if prev["surveys"].as_array().is_some_and(|old|next["surveys"].as_array().is_none_or(|new|!new.starts_with(old)))||
                             prev["meshes"].as_array().is_some_and(|old|next["meshes"].as_array().is_none_or(|new|!new.starts_with(old)))||
                             prev["written"].as_array().is_some_and(|old|next["written"].as_array().is_none_or(|new|!new.starts_with(old)))||
-                            next["previousRevision"]!=q["expectedRevision"]||!after.starts_with(before){
+                            next["previousRevision"]!=q["expectedRevision"]||!retained{
                             return Err("E_CONFLICT: study revision must retain exact originals, operator dependencies and parent".into())
                         }
                     }
