@@ -797,6 +797,9 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     "neg"=>-unary()?,"abs"=>unary()?.abs(),"sqrt"=>libm::sqrt(unary()?),
                     "sin"=>libm::sin(unary()?),"cos"=>libm::cos(unary()?),"exp"=>libm::exp(unary()?),"log"=>libm::log(unary()?),
                     "acos"=>{if args.len()!=1||!(-1.0..=1.0).contains(&args[0]){return Err("E_RANGE: acos requires one finite operand in [-1,1]".into());}libm::acos(args[0])},
+                    // Preserve tiny and large finite coordinates that a
+                    // square-add-sqrt expansion would erase or overflow.
+                    "hypot"=>{let(x,y)=binary()?;libm::hypot(x,y)},
                     "atan2"=>{let(y,x)=binary()?;if y==0.&&x==0.{return Err("E_RANGE: atan2 has no direction at the origin".into());}libm::atan2(y,x)},
                     "sinc-sqrt"|"cos-sqrt"=>{if args.len()!=1{return Err("E_TYPE: smooth squared-angle unary arity".into());}
                         self.budget.charge(crate::owned_mechanics::rotation::WORK,0)?;
@@ -2480,6 +2483,18 @@ mod tests{
         ]{assert_eq!(run(&source,&json!({"left":left,"right":right}),limits(),&AtomicBool::new(false))?,order);}
         assert!(run(&source,&json!({"left":[1],"right":[]}),limits(),&AtomicBool::new(true)).is_err());
         let mut bounded=limits();bounded.work=200;assert!(run(&source,&json!({"left":[1],"right":[]}),bounded,&AtomicBool::new(false)).is_err());Ok(())
+    }
+    #[test]
+    fn radial_norm_uses_a_finite_scaled_binary_kernel()->Result<()>{
+        let norm=program(json!({"op":"arithmetic","operator":"hypot","args":[{"op":"input","path":"/x"},{"op":"input","path":"/y"}]}));
+        for scale in [1.0,1e-220,1e220]{
+            let answer=run(&norm,&json!({"x":3.*scale,"y":4.*scale}),limits(),&AtomicBool::new(false))?;
+            assert!((numeric(&answer)?/scale-5.).abs()<1e-12);
+        }
+        let missing=program(json!({"op":"arithmetic","operator":"hypot","args":[{"op":"input"}]}));
+        assert!(run(&missing,&json!(1),limits(),&AtomicBool::new(false)).is_err());
+        assert!(run(&norm,&json!({"x":f64::MAX,"y":f64::MAX}),limits(),&AtomicBool::new(false)).is_err());
+        Ok(())
     }
     #[test]
     fn inverse_angle_kernels_keep_radians_and_reject_undefined_domains()->Result<()>{

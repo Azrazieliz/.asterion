@@ -35,7 +35,7 @@ fn arithmetic(term:&Value)->Option<(&str,&Vec<Value>)>{
     let operator=term["operator"].as_str()?;
     // Only strictly evaluated numerical operations; no scopes, lazy
     // branches, host calls or potentially observable effects.
-    if !matches!(operator,"add"|"sub"|"mul"|"div"|"min"|"max"|"pow"|"abs"|"sqrt"|"sin"|"cos"|"exp"|"log"){return None;}
+    if !matches!(operator,"add"|"sub"|"mul"|"div"|"min"|"max"|"pow"|"hypot"|"atan2"|"abs"|"sqrt"|"sin"|"cos"|"exp"|"log"){return None;}
     let args=term["args"].as_array()?;
     (!args.is_empty()&&args.len()<=16).then_some((operator,args))
 }
