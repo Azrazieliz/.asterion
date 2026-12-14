@@ -128,12 +128,51 @@ pub(crate) fn movie_header()->Result<Vec<u8>>{
     atom(b"ftyp",&ftyp)
 }
 pub(crate) fn movie_table(width:usize,height:usize,scale:u64,ticks:&[u32],duration:u64,offsets:&[u64],sizes:&[u32])->Result<Vec<u8>>{
+    movie_table_with_mix(width,height,scale,ticks,duration,offsets,sizes,None)
+}
+
+// One already mixed stereo S16LE sample stream, not a second timing
+// authority. Keep the original video-only table byte-identical.
+pub(crate) struct MovieMix{pub offset:u64,pub frames:u32,pub rate:u32}
+fn sound_track(audio:&MovieMix,duration:u64,scale:u64)->Result<Vec<u8>>{
+    if audio.rate==0||audio.rate>65535||audio.frames==0||scale==0||
+        (u128::from(duration)*u128::from(audio.rate)).div_ceil(u128::from(scale))!=u128::from(audio.frames){
+        return Err("E_CLOCK: PCM must cover the exact movie interval rounded up by less than one sample".into())
+    }
+    let word=|values:&[u32]|values.iter().flat_map(|x|x.to_be_bytes()).collect::<Vec<_>>();
+    let mut tkhd=word(&[0,0,0,0,2,0]);
+    tkhd.extend_from_slice(&duration.to_be_bytes());
+    tkhd.extend(word(&[0,0,0,0x01000000])); // 8.8 volume = one
+    tkhd.extend(movie_matrix());tkhd.extend(word(&[0,0]));
+    let mut mdhd=word(&[0,0,0,0,audio.rate]);
+    mdhd.extend_from_slice(&u64::from(audio.frames).to_be_bytes());mdhd.extend(word(&[0]));
+    let mut handler=b"mhlrsoun".to_vec();handler.extend_from_slice(&[0;12]);
+    let name=b"Asterion audio";handler.push(u8::try_from(name.len())?);handler.extend_from_slice(name);
+    // Version-zero QuickTime signed 16-bit little-endian PCM. One chunk
+    // contains N sample frames, each exactly two interleaved channel words.
+    let sample=word(&[0,1,0,0,0x00020010,0,audio.rate<<16]);
+    let mut description=word(&[1]);description.extend(atom(b"sowt",&sample)?);
+    let mut offsets=word(&[1]);offsets.extend_from_slice(&audio.offset.to_be_bytes());
+    let mut table=full_atom(b"stsd",0,0,&description)?;
+    table.extend(full_atom(b"stts",0,0,&word(&[1,audio.frames,1]))?);
+    table.extend(full_atom(b"stsc",0,0,&word(&[1,1,audio.frames,1]))?);
+    table.extend(full_atom(b"stsz",0,0,&word(&[4,audio.frames]))?);
+    table.extend(full_atom(b"co64",0,0,&offsets)?);
+    let mut dref=word(&[1]);dref.extend(full_atom(b"url ",0,1,&[])?);
+    let mut media=full_atom(b"smhd",0,0,&[0;4])?;
+    media.extend(atom(b"dinf",&full_atom(b"dref",0,0,&dref)?)?);media.extend(atom(b"stbl",&table)?);
+    let mut mdia=full_atom(b"mdhd",1,0,&mdhd)?;
+    mdia.extend(full_atom(b"hdlr",0,0,&handler)?);mdia.extend(atom(b"minf",&media)?);
+    let mut track=full_atom(b"tkhd",1,7,&tkhd)?;track.extend(atom(b"mdia",&mdia)?);
+    atom(b"trak",&track)
+}
+pub(crate) fn movie_table_with_mix(width:usize,height:usize,scale:u64,ticks:&[u32],duration:u64,offsets:&[u64],sizes:&[u32],audio:Option<MovieMix>)->Result<Vec<u8>>{
     let sample_count=u32::try_from(ticks.len())?;
     if offsets.len()!=ticks.len()||sizes.len()!=ticks.len(){return Err("E_TYPE: complete movie tables".into());}
     let w=u16::try_from(width).map_err(|_|"E_RANGE: QuickTime video width")?;
     let h=u16::try_from(height).map_err(|_|"E_RANGE: QuickTime video height")?;
     let mut mvhd=Vec::new();mvhd.extend_from_slice(&[0;16]);mvhd.extend_from_slice(&(scale as u32).to_be_bytes());mvhd.extend_from_slice(&duration.to_be_bytes());
-    mvhd.extend_from_slice(&0x0001_0000u32.to_be_bytes());mvhd.extend_from_slice(&0x0100u16.to_be_bytes());mvhd.extend_from_slice(&[0;10]);mvhd.extend(movie_matrix());mvhd.extend_from_slice(&[0;24]);mvhd.extend_from_slice(&2u32.to_be_bytes());
+    mvhd.extend_from_slice(&0x0001_0000u32.to_be_bytes());mvhd.extend_from_slice(&0x0100u16.to_be_bytes());mvhd.extend_from_slice(&[0;10]);mvhd.extend(movie_matrix());mvhd.extend_from_slice(&[0;24]);mvhd.extend_from_slice(&(if audio.is_some(){3u32}else{2u32}).to_be_bytes());
     let mut tkhd=Vec::new();tkhd.extend_from_slice(&[0;16]);tkhd.extend_from_slice(&1u32.to_be_bytes());tkhd.extend_from_slice(&[0;4]);tkhd.extend_from_slice(&duration.to_be_bytes());tkhd.extend_from_slice(&[0;16]);tkhd.extend(movie_matrix());tkhd.extend_from_slice(&(u32::from(w)<<16).to_be_bytes());tkhd.extend_from_slice(&(u32::from(h)<<16).to_be_bytes());
     let mut mdhd=Vec::new();mdhd.extend_from_slice(&[0;16]);mdhd.extend_from_slice(&(scale as u32).to_be_bytes());mdhd.extend_from_slice(&duration.to_be_bytes());mdhd.extend_from_slice(&[0;4]);
     let mut handler=b"mhlrvide".to_vec();handler.extend_from_slice(&[0;12]);let name=b"Asterion video";handler.push(u8::try_from(name.len())?);handler.extend_from_slice(name);
@@ -151,6 +190,7 @@ pub(crate) fn movie_table(width:usize,height:usize,scale:u64,ticks:&[u32],durati
     let mut minf=full_atom(b"vmhd",0,1,&[0;8])?;minf.extend(atom(b"dinf",&full_atom(b"dref",0,0,&dref)?)?);minf.extend(atom(b"stbl",&table)?);
     let mut mdia=full_atom(b"mdhd",1,0,&mdhd)?;mdia.extend(full_atom(b"hdlr",0,0,&handler)?);mdia.extend(atom(b"minf",&minf)?);
     let mut track=full_atom(b"tkhd",1,7,&tkhd)?;track.extend(atom(b"mdia",&mdia)?);let mut moov=full_atom(b"mvhd",1,0,&mvhd)?;moov.extend(atom(b"trak",&track)?);
+    if let Some(mix)=audio{moov.extend(sound_track(&mix,duration,scale)?);}
     atom(b"moov",&moov)
 }
 /// Conventional PNG-in-MOV with exact native sample timing.

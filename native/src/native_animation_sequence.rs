@@ -118,6 +118,43 @@ impl KeyFrames{
 }
 
 impl NativeSession{
+    // Packaging is driven by actual frame sizes from the retained APNG.
+    // The host streams PNG samples then PCM and checks both byte streams;
+    // only the existing Files codec constructs the QuickTime track tables.
+    fn animation_movie(&self,q:&Value,w:usize,h:usize,mut result:Value,b:&mut Budget<'_>)->Result<Value>{
+        use crate::owned_codec::{movie_header,movie_table_with_mix,MovieMix};
+        let lengths=q["pngBytes"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: actual PNG extents")?;
+        let fps=positive(&q["fps"])?;
+        let rate=positive(&q["rate"])?;
+        if fps>65535||rate>65535{return Err("E_CLOCK: unsupported video or audio scale".into())}
+        let n=lengths.len();
+        let memory=product(&[n,512])?.checked_add(65536).ok_or("E_LIMIT: animation sample metadata")?;
+        let _owned=self.reserve_external(u64::try_from(memory)?)?;
+        let duration=u64::from(u32::try_from(n)?);
+        let samples=u32::try_from((duration*rate as u64).div_ceil(fps as u64))?;
+        let mut header=movie_header()?;
+        let mut position=u64::try_from(header.len()+16)?;
+        let mut offsets=Vec::new();offsets.try_reserve_exact(n)?;
+        let mut sizes=Vec::new();sizes.try_reserve_exact(n)?;
+        for length in lengths{
+            b.charge(128,0)?;b.check()?;
+            let size=u32::try_from(positive(length)?)?;
+            if size<57{return Err("E_SHAPE: PNG sample too short".into())}
+            offsets.push(position);sizes.push(size);
+            position=position.checked_add(u64::from(size)).ok_or("E_LIMIT: movie offset")?;
+        }
+        let audio=MovieMix{offset:position,frames:samples,rate:rate as u32};
+        let end=position.checked_add(u64::from(samples)*4).ok_or("E_LIMIT: movie PCM")?;
+        let mdat=end-header.len()as u64;
+        header.extend_from_slice(&1u32.to_be_bytes());header.extend_from_slice(b"mdat");header.extend_from_slice(&mdat.to_be_bytes());
+        let trailer=movie_table_with_mix(w,h,fps as u64,&vec![1;n],duration,&offsets,&sizes,Some(audio))?;
+        let bytes=end.checked_add(trailer.len()as u64).ok_or("E_LIMIT: movie extent")?;
+        result["format"]=json!("quicktime-png-sowt/1");result["fps"]=json!(fps);result["rate"]=json!(rate);
+        result["header"]=json!(encode(&header));result["trailer"]=json!(encode(&trailer));
+        result["audioOffset"]=json!(position);result["audioFrames"]=json!(samples);result["bytes"]=json!(bytes);
+        b.output(&result)?;Ok(result)
+    }
+
     fn animation_head(&self,op:&str,b:&mut Budget<'_>)->Result<Value>{
         let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed E04 operation")?.object.to_string();
         let m=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: actual E04 mechanism")?;
@@ -177,6 +214,7 @@ impl NativeSession{
         let _held=self.reserve_external(reserve)?;
         let mut result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
+        if q["mode"]=="movie"{return self.animation_movie(q,w,h,result,b)}
         if q["mode"]=="inspect"{b.output(&result)?;return Ok(result)}
         if q["mode"]=="project"{return camera::window(q,w,h,frames,result,b)}
         if q["mode"]!="generate"{return Err("E_TYPE: E04 sequence window operation".into())}

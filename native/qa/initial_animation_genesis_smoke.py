@@ -367,6 +367,14 @@ def exercise(handle, request, spans, plan, limits, revision):
 
     layout = window(mode='inspect')
     assert layout['width'] == layout['height'] == layout['frames'] == 4
+    movie = window(mode='movie', pngBytes=[113, 127, 191], fps=29, rate=48000)
+    assert movie['audioFrames'] == (3*48000+28)//29
+    head = bytes.fromhex(movie['header'])
+    table = bytes.fromhex(movie['trailer'])
+    assert movie['audioOffset'] == len(head) + 113 + 127 + 191
+    assert movie['bytes'] == movie['audioOffset'] + 4*movie['audioFrames'] + len(table)
+    assert head[4:8] == b'ftyp' and head[-12:-8] == b'mdat'
+    assert table.count(b'trak') == 2 and b'sowt' in table and b'png ' in table
     first_window = window()
     assert first_window == window() and not first_window['sourceConditioned']
     pixels = bytes.fromhex(first_window['orderedRgba'])
