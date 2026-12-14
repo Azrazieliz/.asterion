@@ -10,18 +10,20 @@ pub(super) struct Path{
 
 pub(in super::super) fn reserve(q:&Value)->Result<u64>{
     let mut size=0usize;
+    let mut audio=pulse::count(&q["focus"])?;
     for list in [q.get("cameraKeys"),q.get("focus").and_then(|v|v.get("path"))].into_iter().flatten(){
         let count=list.as_array().ok_or("E_SHAPE: ordered camera path")?.len();
         size=size.checked_add(count).ok_or("E_LIMIT: E04 optical track")?;
     }
     if let Some(list)=q.get("focus").and_then(|v|v.get("ancestors")){
         for node in list.as_array().ok_or("E_SHAPE: E04 tracking ancestry")?{
+            audio=audio.checked_add(pulse::count(node)?).ok_or("E_LIMIT: E04 cue ancestry")?;
             let count=node["path"].as_array().ok_or("E_SHAPE: ordered E04 ancestor keys")?.len();
             size=size.checked_add(count.max(1)).ok_or("E_LIMIT: E04 tracked paths")?;
         }
     }
-    if size==0{return Ok(0)}
-    Ok(u64::try_from(product(&[size,4096])?)?)
+    let total=product(&[size,4096])?.checked_add(product(&[audio,64])?).ok_or("E_LIMIT: E04 optical trajectory")?;
+    Ok(u64::try_from(total)?)
 }
 
 // Weighted harmonic mean of secants. Zero derivative at a turn, endpoints

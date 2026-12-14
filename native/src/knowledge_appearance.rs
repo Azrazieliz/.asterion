@@ -391,25 +391,30 @@ fn fingerprint(row:&Value)->Result<Vec<f64>>{
     Ok(v)
 }
 pub(crate) fn learn_regions(bank:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
-    let rows=bank.as_array().filter(|v|(1..=512).contains(&v.len())).ok_or("E_LIMIT: Character views")?;
+    let rows=bank.as_array().filter(|v|!v.is_empty()).ok_or("E_LIMIT: Character views")?;
     let mut ids=BTreeSet::new();
-    let mut views=Vec::<Vec<f64>>::new();
+    let mut groups=crate::visual_field::SurveyGroups::new(144);
     let mut distinct=Vec::new();
     for (index,row) in rows.iter().enumerate(){
-        b.charge(8192+views.len()as u64*1024,0)?;
+        b.charge(8192,0)?;
         let digest:crate::neutral::identity::Digest=crate::operative::field(row,"sha256")?.parse()?;
         if !ids.insert(digest.to_string()){return Err("E_CONFLICT: repeated Character view".into())}
         let v=fingerprint(row)?;
-        if !views.iter().any(|a|a.iter().zip(&v).all(|(x,y)|(x-y).abs()<1./255.)){views.push(v);distinct.push(index)}
+        if groups.insert(v,b)?{distinct.push(index)}
     }
+    let views=groups.into_values();
     let count=views.len();
     let mut intervals=Vec::new();
+    let mut v=Vec::new();v.try_reserve_exact(count)?;
+    let ranks=count as u64*u64::from(usize::BITS-count.leading_zeros());
     for i in 0..144{
-        let mut v=views.iter().map(|x|x[i]).collect::<Vec<_>>();
-        v.sort_by(f64::total_cmp);
+        b.charge(ranks*3,0)?;
+        v.clear();v.extend(views.iter().map(|x|x[i]));
+        v.sort_unstable_by(f64::total_cmp);
         let trim=count/10;
         intervals.push([v[trim],v[count-1-trim]]);
     }
+    drop(views);
     let chart=crate::visual_landmarks::recurring(rows,&distinct,b)?;
     Ok((json!({"schema":"asterion.character-survey/1","chart":chart,"distinct":count,"intervals":intervals,"sources":ids}),
         json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"shapeLinks":chart["deformation"].as_array().map_or(0,Vec::len),"landmarks":chart["landmarks"].as_array().map_or(0,Vec::len),"canonicalWrite":false})))
@@ -427,7 +432,8 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let m=&r["regional"];
         if m.is_null(){ranges.push(None);continue}
         let intervals:Vec<[f64;2]>=serde_json::from_value(m["intervals"].clone())?;
-        let sources=m["sources"].as_array().filter(|v|v.len()<=512).ok_or("E_EVIDENCE: sources")?;
+        let sources=m["sources"].as_array().ok_or("E_EVIDENCE: sources")?;
+        b.charge((sources.len()as u64).checked_mul(80).ok_or("E_LIMIT: regional source lookup")?,0)?;
         let count=m["distinct"].as_u64().filter(|n|*n>0&&*n<=sources.len()as u64).ok_or("E_EVIDENCE: distinct views")?;
         if m["schema"]!="asterion.character-survey/1"||intervals.len()!=144||
             intervals.iter().any(|[lo,hi]|lo>hi||*lo< -16.||*hi>16.){return Err("E_INTEGRITY: regional envelope".into())}

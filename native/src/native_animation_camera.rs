@@ -3,6 +3,7 @@
 //! Unsupported sight lines have transparent coverage, never invented pixels.
 use super::*;
 #[path="native_animation_joints.rs"]mod joints;
+#[path="native_animation_pulse.rs"]mod pulse;
 #[path="native_animation_optics.rs"]pub(super) mod motion;
 #[path="native_animation_staging.rs"]pub(super) mod staging;
 #[path="native_animation_surface.rs"]pub(super) mod surface;

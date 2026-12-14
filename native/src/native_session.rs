@@ -791,19 +791,27 @@ impl NativeSession {
         Ok(limits)
     }
     pub fn snapshot(&self,cancel:&AtomicBool)->Result<Value>{
+        let mut budget=Budget::new(self.limits_for(&json!({}))?,cancel);
+        self.snapshot_metered(&mut budget,None)
+    }
+    fn snapshot_metered(&self,budget:&mut Budget<'_>,router_cancel:Option<Arc<AtomicBool>>)->Result<Value>{
         if self.output_only{
-            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: retained production view".into());}
-            let resources=self.artifacts.keys().map(|id|(id.clone(),self.generated[id]["payload"].clone())).collect::<BTreeMap<_,_>>();
-            let outputs=self.generated.iter().filter(|(_,record)|record["payload"]["role"]=="executable.results").map(|(id,_)|id.clone()).collect::<Vec<_>>();
+            budget.check()?;
+            let mut resources=BTreeMap::new();
+            for id in self.artifacts.keys(){budget.check()?;resources.insert(id.clone(),self.generated[id]["payload"].clone());}
+            let mut outputs=Vec::new();
+            for(id,record)in self.generated.iter(){budget.check()?;if record["payload"]["role"]=="executable.results"{outputs.push(id.clone());}}
             return Ok(json!({"profile":self.source.reader.manifest().manifest.profile.map(|profile|profile.to_string()),"namespace":self.source.namespace(),
                 "revision":self.source.revision(),"objects":self.generated.as_ref(),"assertions":{},"relations":[],"mechanisms":{},"resources":resources,"data":{},
                 "content":{"executable.results":outputs},"operations":{},"viewState":self.view_state,"outputView":true,"canonicalPublication":false}));
         }
-        let mut snapshot=self.snapshot_source(&self.source,None,cancel)?;
-        let clips=self.contextual_clips(cancel)?;
+        let mut snapshot=self.snapshot_source_bounded(&self.source,None,budget)?;
+        let clips=self.contextual_clips_metered(router_cancel,budget)?;
+        budget.check()?;
         snapshot["contextualOffers"]=json!(clips.iter().flat_map(|clip|clip["offers"].as_array().into_iter().flatten().cloned()).collect::<Vec<_>>());
         snapshot["clips"]=json!(clips);
         for(id,record)in self.generated.iter(){
+            budget.check()?;
             snapshot["objects"][id]=record.clone();
             if self.artifacts.contains_key(id){snapshot["resources"][id]=record["payload"].clone();}
         }
@@ -980,15 +988,48 @@ impl NativeSession {
             "maximumAttachmentBytes":self.context_attachment_limit(),"attachmentAvailable":!grants.is_empty()});
         b.output(&result)?;Ok(result)
     }
-    fn contextual_clips(&self,cancel:&AtomicBool)->Result<Vec<Value>>{
-        let mut budget=Budget::new(self.limits_for(&json!({}))?,cancel);
-        self.contextual_clips_metered(cancel,&mut budget)
-    }
-    fn contextual_clips_metered(&self,cancel:&AtomicBool,mut budget:&mut Budget<'_>)->Result<Vec<Value>>{
-        let selected=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.iter()
-            .filter(|((consumer,consumer_revision,_,_),_)|consumer==self.source.namespace()&&consumer_revision==self.source.revision())
-            .map(|((_,_,namespace,revision),policy)|(namespace.clone(),revision.clone(),policy.clone())).collect::<Vec<_>>();
-        let router=self.router(Arc::new(AtomicBool::new(false)));let mut clips=Vec::new();
+    fn contextual_clips_metered(&self,router_cancel:Option<Arc<AtomicBool>>,budget:&mut Budget<'_>)->Result<Vec<Value>>{
+        // Count without cloning. Session residency itself walks the Clip
+        // table, so reserve external memory only after releasing this lock.
+        let selected_entry=|(consumer,consumer_revision,_,_):&(String,String,String,String)|
+            consumer==self.source.namespace()&&consumer_revision==self.source.revision();
+        let cap=budget.limits.memory_bytes;
+        let entry_extent=|owner:&str,revision:&str,policy:&Value|->Result<u64>{
+            let policy_bytes=crate::native_program::value_bytes(policy,cap,0)?;
+            let names=u64::try_from(owner.len().checked_add(revision.len()).ok_or("E_LIMIT: Clip pin names")?)?;
+            policy_bytes.checked_add(names).and_then(|v|v.checked_add(256)).ok_or_else(||"E_LIMIT: Clip metadata".into())
+        };
+        let (bytes,count)={
+            let table=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?;
+            let mut bytes=0u64;
+            let mut count=0usize;
+            for(key,policy)in table.iter().filter(|(key,_)|selected_entry(key)){
+                budget.check()?;
+                let extent=entry_extent(&key.2,&key.3,policy)?;
+                bytes=bytes.checked_add(extent).filter(|total|*total<=cap).ok_or("E_RESOURCE_EXHAUSTED: contextual Clip roster")?;
+                budget.charge(extent.div_ceil(32)+1,0)?;
+                count=count.checked_add(1).ok_or("E_LIMIT: Clip roster count")?;
+            }
+            (bytes,count)
+        };
+        let _reservation=if bytes==0{None}else{Some(self.reserve_external(bytes)?)};
+        // The table may have changed between measurement and reserve. Clone
+        // one generation within the existing allowance, or refuse its growth.
+        let selected={
+            let table=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?;
+            let mut rows=Vec::new();rows.try_reserve_exact(count)?;
+            let mut remaining=bytes;
+            for(key,policy)in table.iter().filter(|(key,_)|selected_entry(key)){
+                let extent=entry_extent(&key.2,&key.3,policy)?;
+                remaining=remaining.checked_sub(extent).ok_or("E_RESOURCE_EXHAUSTED: contextual Clip roster changed")?;
+                if rows.len()==count{return Err("E_RESOURCE_EXHAUSTED: contextual Clip roster changed".into());}
+                budget.charge(extent.div_ceil(32)+1,0)?;
+                rows.push((key.2.clone(),key.3.clone(),policy.clone()));
+            }
+            rows
+        };
+        let router=self.router(router_cancel.unwrap_or_else(||Arc::new(AtomicBool::new(false))));
+        let mut clips=Vec::new();
         for(namespace,revision,policy)in selected{
             budget.check()?;
             let mut clip=json!({"namespace":namespace,"revision":revision,"title":policy["title"],"object":policy["object"],
@@ -1007,15 +1048,18 @@ impl NativeSession {
             let mut charge=LeaseCharge{book:self.leases.clone(),reservation:Some(reservation)};
             let mut offers=Vec::new();let pinned=PackageSnapshot::new(source.clone());
             for(operation,export)in &source.manifest().manifest.exports{
+                budget.check()?;
                 if lease.select(&export.object.to_string(),"").is_err(){continue;}
-                let Some(record)=pinned.record("mechanisms",&export.object.to_string(),&mut budget)?else{continue;};
+                let Some(record)=pinned.record("mechanisms",&export.object.to_string(),budget)?else{continue;};
                 let mut contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision=="self"{contract.owner_revision=revision.clone();}
                 let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:voice/performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:taxonomy/revision"|"asterion:taxonomy/observations"|"asterion:taxonomy/candidates"|"asterion:character/observed"|"asterion:character/feature"|"asterion:character/element"|"asterion:character/mesh"|"asterion:theme/version"|"asterion:artwork/planar-drawing-source"|"asterion:spatial/retained-scene"|"asterion:character/spatialSceneSource"|"asterion:character/portableDiffuseView"|"asterion:recognition/approved-grouped-fit-scope"))
                     .map(|(name,role)|(name.clone(),role.semantic_id.clone())).collect::<Vec<_>>();
                 if roles.is_empty(){continue;}
-                let binding=router.bind_foreign(&namespace,&revision,operation,&lease,&mut budget);
+                let binding=router.bind_foreign(&namespace,&revision,operation,&lease,budget);
+                budget.check()?;
                 for(construction_role,semantic_role)in roles{
+                budget.check()?;
                 let mut offer=json!({"namespace":namespace,"revision":revision,"operation":operation,"mechanism":export.object.to_string(),
                     "constructionRole":construction_role,"semanticRole":semantic_role,"contract":contract,"contractFingerprint":contract.fingerprint()?,"lease":lease.id,
                     "lease_epoch":lease.epoch,"generation":clip["generation"],"profile":clip["profile"],"title":policy["title"],"grantedOperations":lease.operations,"inputs":record["payload"]["inputDefaults"]});
@@ -1029,7 +1073,7 @@ impl NativeSession {
             }
             self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.authorize(&lease.id,&router.root,"invoke",router.observed_authority_time()?)?;
             charge.finish(budget.work.checked_sub(before_work).ok_or("E_INTERNAL: contextual offer cost")?)?;
-            clip["state"]=json!("pinned");clip["offers"]=json!(offers);clips.push(clip);
+            clip["state"]=json!("pinned");clip["offers"]=json!(offers);budget.check()?;clips.push(clip);
         }Ok(clips)
     }
     fn snapshot_source(&self,source:&PackageSnapshot,lease:Option<&operative::leases::Lease>,cancel:&AtomicBool)->Result<Value>{
@@ -1469,7 +1513,7 @@ impl NativeSession {
                 }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
-                    let projection=operative::Projection::new(&self.snapshot(&cancel)?)?;operative::query(&projection,&q,&self.lease(),self.now,&mut b)
+                    let projection=operative::Projection::new(&self.snapshot_metered(&mut b,Some(cancel.clone()))?)?;operative::query(&projection,&q,&self.lease(),self.now,&mut b)
                 }else{
                     let transient=TaskObjects{records:self.generated.clone(),buffers:self.artifacts.clone()};
                     operative::query(&RuntimeSnapshot{source:&self.source,transient:Some(&transient)},&q,&self.lease(),self.now,&mut b)
@@ -1725,7 +1769,7 @@ impl NativeSession {
                 result["budget"]=b.receipt();
                 Ok(result)
             },
-            _=>crate::knowledge_native::request(&self.snapshot(&cancel)?,&q),
+            _=>crate::knowledge_native::request(&self.snapshot_metered(&mut b,Some(cancel.clone()))?,&q),
         }
     }
     fn graph_match(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -2012,7 +2056,7 @@ impl NativeSession {
                 "filename":info["filename"],"namespace":self.source.namespace(),"revision":self.source.revision(),
                 "outputView":self.output_only,"published":false}));
         }
-        let snapshot=self.snapshot(&cancel)?;
+        let snapshot=self.snapshot_metered(budget,Some(cancel.clone()))?;
         let object=snapshot["objects"].get(id).ok_or("E_REFERENT: native output object")?;let body=&object["payload"];
         self.retained_output_right(id,body,"export")?;
         let format=operative::field(q,"format")?;

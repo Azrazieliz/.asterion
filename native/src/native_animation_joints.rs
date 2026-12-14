@@ -151,7 +151,8 @@ impl Target{
             let id=operative::field(row,"id")?;
             identifier(id)?;
             let joint=Link::read(row)?;
-            let fields=3+usize::from(joint.is_some())+usize::from(i==0&&!chain.is_empty());
+            let fields=3+usize::from(joint.is_some())+usize::from(i==0&&!chain.is_empty())+
+                usize::from(row.get("pulse").is_some());
             if row.as_object().is_none_or(|o|o.len()!=fields)||!used.insert(id){
                 return Err("E_TYPE: E04 tracked node".into())
             }
@@ -159,10 +160,10 @@ impl Target{
             if joint.as_ref().map(|j|j.parent.as_str())!=next{
                 return Err("E_IDENTITY: missing or mismatched E04 tracking ancestry".into())
             }
-            let movement=staging::Movement::read(row,duration,nearest,b)?;
+            let movement=staging::Movement::read(q,row,duration,nearest,b)?;
             if q["mode"]=="project"{
                 let selected=actual.get(id).ok_or("E_IDENTITY: absent tracked plate")?;
-                for field in ["path","ease","joint"]{
+                for field in ["path","ease","joint","pulse"]{
                     if selected.get(field)!=row.get(field){return Err("E_IDENTITY: E04 tracked plate differs from stage".into())}
                 }
             }

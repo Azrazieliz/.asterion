@@ -16,15 +16,16 @@ pub(in super::super) fn reserve(q:&Value,stride:usize)->Result<u64>{
     let mut bytes=product(&[items.len(),stride.checked_add(4096).ok_or("E_LIMIT: E04 stage extent")?])?;
     for row in items{
         bytes=bytes.checked_add(product(&[path(row)?.len(),96])?).ok_or("E_LIMIT: E04 motion keys")?;
+        bytes=bytes.checked_add(product(&[pulse::count(row)?,64])?).ok_or("E_LIMIT: E04 cue frames")?;
     }
     Ok(u64::try_from(bytes)?)
 }
 
 #[derive(Clone,Copy)]
 struct Key{at:usize,channels:[f64;6]}
-pub(super) struct Movement{ease:bool,path:Vec<Key>}
+pub(super) struct Movement{ease:bool,path:Vec<Key>,pulse:Option<pulse::Pulse>}
 impl Movement{
-    pub(super) fn read(row:&Value,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
+    pub(super) fn read(q:&Value,row:&Value,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
         let ease=row["ease"].as_bool().ok_or("E_TYPE: E04 path interpolation")?;
         let source=path(row)?;
         if source.len()>duration{return Err("E_CLOCK: redundant E04 object keys".into())}
@@ -46,7 +47,7 @@ impl Movement{
             keys.push(Key{at,channels});
         }
         if keys[0].at!=0{return Err("E_CLOCK: missing initial object pose".into())}
-        Ok(Self{ease,path:keys})
+        Ok(Self{ease,path:keys,pulse:pulse::Pulse::read(q,row,duration,b)?})
     }
     pub(super) fn at(&self,frame:usize)->Result<[f64;6]>{
         let next=self.path.partition_point(|k|k.at<=frame);
@@ -54,7 +55,8 @@ impl Movement{
         let z=self.path.get(next).copied().unwrap_or(a);
         let t=if a.at==z.at{0.}else{(frame-a.at)as f64/(z.at-a.at)as f64};
         let f=if self.ease{t*t*(3.-2.*t)}else{t};
-        let values:[f64;6]=std::array::from_fn(|i|a.channels[i]*(1.-f)+z.channels[i]*f);
+        let mut values:[f64;6]=std::array::from_fn(|i|a.channels[i]*(1.-f)+z.channels[i]*f);
+        if let Some(pulse)=&self.pulse{pulse.apply(frame,&mut values)?;}
         if values.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: animated object pose".into())}
         Ok(values)
     }
@@ -65,19 +67,19 @@ struct Plane{
     sampled:u64,unblocked:u64,first:Option<usize>,last:Option<usize>,
 }
 impl Plane{
-    fn read(index:usize,row:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
+    fn read(q:&Value,index:usize,row:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
         let id=operative::field(row,"id")?;
         joints::identifier(id)?;
         let joint=joints::Link::read(row)?;
         let light=match operative::field(row,"blend")?{
             "over"=>false,"screen"=>true,_=>return Err("E_TYPE: E04 layer compositing".into())
         };
-        let motion=Movement::read(row,duration,nearest,b)?;
+        let motion=Movement::read(q,row,duration,nearest,b)?;
         b.charge(stride as u64*24,0)?;b.check()?;
         let art=super::super::super::canvas::bytes(operative::field(row,"rgba")?,stride)?;
         let digest=format!("{:x}",Sha256::digest(&art));
         if operative::field(row,"sha256")?!=digest{return Err("E_IDENTITY: staged plate changed".into())}
-        let pose=joints::Transform::from(motion.at(0)?);
+        let pose=joints::Transform::from(motion.path[0].channels);
         Ok(Self{index,id:id.to_owned(),digest,art,light,motion,joint,pose,proof:Default::default(),
             gain:1.,sampled:0,unblocked:0,first:None,last:None})
     }
@@ -102,7 +104,7 @@ impl Stage{
         let mut used=std::collections::BTreeSet::new();
         let mut layers=Vec::new();layers.try_reserve_exact(items.len())?;
         for (index,row) in items.iter().enumerate(){
-            let layer=Plane::read(index,row,stride,duration,nearest,b)?;
+            let layer=Plane::read(q,index,row,stride,duration,nearest,b)?;
             if !used.insert(layer.id.clone()){return Err("E_IDENTITY: repeated E04 entity in a shot".into())}
             layers.push(layer);
         }
@@ -180,6 +182,7 @@ impl Stage{
             let mut result=json!({"id":v.id,"sha256":v.digest,"sampled":v.sampled,
                 "unblocked":v.unblocked,"first":v.first,"last":v.last});
             if let Some(link)=&v.joint{result["joint"]=v.proof.record(link)}
+            if let Some(pulse)=v.motion.pulse{result["pulse"]=pulse.evidence()}
             result
         }).collect())
     }

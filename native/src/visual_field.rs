@@ -3,7 +3,7 @@
 //! tiles nor the number of pixels gives a single original extra votes.
 use crate::{operative::Budget,visual_transfer::Rgb,Result};
 use serde_json::{json,Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap,BTreeSet};
 #[path="visual_induction.rs"] mod induction;
 
 #[derive(Clone,serde::Serialize,serde::Deserialize)]
@@ -30,14 +30,88 @@ fn median(v:&mut [f64])->f64{
 fn dimension(row:&Value,name:&str)->Result<u64>{
     row[name].as_u64().filter(|n|(1..=1048576).contains(n)).ok_or_else(||"E_SHAPE: source dimension".into())
 }
+// The sealed source rows remain in ingestion order. Extra room covers the
+// signed object and its encoding, actual signature/index data and fitting
+// scratch. K01 may need every pair of 48 landmark positions per view.
+// No limit is inferred from the size of the *original image*.
+pub(crate) fn survey_workspace(bank:&Value,role:&str,b:&mut Budget<'_>)->Result<u64>{
+    let rows=bank.as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: empty raster survey")?;
+    let n=rows.len()as u64;
+    let per_row=match role{
+        "K01"=>16_384+48*47/2*16, // capacity for the 1128 ratio series
+        "K02"|"K03"|"K04"=>16_384,
+        _=>return Err("E_SCOPE: this derivative cannot consume visual surveys".into())
+    };
+    // The signed profile / observation program is one CBOR record. Keep
+    // its original item limit; reject even the minimum cells if impossible.
+    if rows.len()>crate::neutral::cbor::Limits::default().items/(16*14){
+        return Err("E_LIMIT: full regional bank exceeds the signed record format".into())
+    }
+    b.charge(n.checked_mul(2048).ok_or("E_LIMIT: survey accounting")?,0)?;
+    let mut footprint=0u64;
+    for row in rows{
+        b.check()?;
+        let size=crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?;
+        footprint=footprint.checked_add(size).ok_or("E_LIMIT: survey tree extent")?;
+    }
+    footprint.checked_mul(2).and_then(|t|t.checked_add(n.checked_mul(per_row)?))
+        .filter(|t|*t<=b.limits.memory_bytes)
+        .ok_or_else(||"E_RESOURCE_EXHAUSTED: all survey descriptors, index and signed readback must fit".into())
+}
+
+// A strict coordinate match is not transitive. Keep *only* the same first
+// representatives as the historical scan. Each indexed coordinate is a
+// necessary condition, never proof. The 1/128 buckets are wider than the
+// 1/255 distance, so the containing and two adjacent buckets cannot lose
+// a match, even at zero, signed boundaries or a negative coordinate.
+pub(crate) struct SurveyGroups{
+    values:Vec<Box<[f64]>>,
+    columns:[BTreeMap<i16,Vec<usize>>;6],
+    width:usize,
+}
+impl SurveyGroups{
+    pub(crate) fn new(width:usize)->Self{
+        Self{values:Vec::new(),columns:std::array::from_fn(|_|BTreeMap::new()),width}
+    }
+    pub(crate) fn into_values(self)->Vec<Box<[f64]>>{self.values}
+    pub(crate) fn insert(&mut self,v:Vec<f64>,b:&mut Budget<'_>)->Result<bool>{
+        if v.len()!=self.width||!matches!(self.width,64|128|144)||
+            v.iter().any(|x|!x.is_finite()||x.abs()>16.){
+            return Err("E_INTEGRITY: invalid regional fingerprint".into())
+        }
+        let keys:[i16;6]=std::array::from_fn(|k|(128.*v[(11+37*k)%self.width]).floor()as i16);
+        let mut best=usize::MAX;let mut axis=0;
+        b.charge(2048,0)?;
+        for (k,slot) in keys.into_iter().enumerate(){
+            let size=self.columns[k].range(slot-1..=slot+1).map(|(_,ids)|ids.len()).sum::<usize>();
+            if size<best{best=size;axis=k;}
+        }
+        let slot=keys[axis];
+        for (_,ids) in self.columns[axis].range(slot-1..=slot+1){
+            for chunk in ids.chunks(32){
+                b.charge((chunk.len()*self.width*6)as u64,0)?;
+                if chunk.iter().any(|&i|self.values[i].iter().zip(&v).all(|(x,y)|(x-y).abs()<1./255.)){
+                    return Ok(false)
+                }
+            }
+        }
+        let i=self.values.len();
+        self.values.try_reserve(1)?;
+        for (column,key) in self.columns.iter_mut().zip(keys){
+            let ids=column.entry(key).or_default();ids.try_reserve(1)?;ids.push(i);
+        }
+        self.values.push(v.into_boxed_slice());Ok(true)
+    }
+}
+
 pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<(Option<Field>,Value)>{
-    let rows=bank.as_array().filter(|r|!r.is_empty()&&r.len()<=512).ok_or("E_LIMIT: invalid raster collection")?;
+    let rows=bank.as_array().filter(|r|!r.is_empty()).ok_or("E_LIMIT: invalid raster collection")?;
     let paired=role=="K02";let style=role=="K04";let bins=if style{4}else{16};
-    let mut ids=BTreeSet::new();let mut clusters=Vec::<Vec<f64>>::new();
+    let mut ids=BTreeSet::new();let mut clusters=SurveyGroups::new(if paired{128}else{64});
     let mut accepted=Vec::new();let mut duplicates=Vec::new();let mut pixels=0u64;let mut pending=None;
     let mut focus=Vec::new();
     for (index,row) in rows.iter().enumerate(){
-        b.charge(16384+clusters.len() as u64*256,0)?;
+        b.charge(16384,0)?;
         let w=dimension(row,"width")?;let h=dimension(row,"height")?;
         let root=row["sha256"].as_str().ok_or("E_TYPE: original digest")?;
         let _:crate::neutral::identity::Digest=root.parse()?;
@@ -45,7 +119,7 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
         if row["schema"]!="asterion.raster-survey/1"||row["covered"]!=w*h||!ids.insert(root){
             return Err("E_EVIDENCE: duplicate or incomplete original".into())
         }
-        pixels+=w*h;
+        pixels=pixels.checked_add(w*h).ok_or("E_LIMIT: cumulative survey pixels")?;
         let cells:Vec<[f64;14]>=serde_json::from_value(row["cells"].clone())?;
         if cells.len()!=16||cells.iter().flatten().any(|x|!x.is_finite()||x.abs()>4.){
             return Err("E_INTEGRITY: raster summary".into())
@@ -87,12 +161,13 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
                 *p=match (*p,q){(Some(y),Some(x))=>Some([y[0]-x[0],y[1],y[2]]),_=>None};
             }
         }
-        if clusters.iter().any(|v|v.iter().zip(&signature).all(|(a,z)|(a-z).abs()<1./255.)){
+        if !clusters.insert(signature,b)?{
             duplicates.push(index);continue
         }
-        clusters.push(signature);accepted.push((index,sample));
+        accepted.push((index,sample));
         if focus.len()<8{focus.push(json!({"source":root,"point":row["focus"],"size":[w,h]}));}
     }
+    drop(clusters);
     if pending.is_some(){return Err("E_INCOMPLETE: missing paired source".into())}
     let mut report=json!({"originals":rows.len(),"pixels":pixels,"independentGroups":accepted.len(),
         "nearDuplicates":duplicates,"focus":focus,"supported":0,"conflicts":[]});
@@ -166,4 +241,50 @@ pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,fields:&[(&
         for c in 0..3{p[c]=(p[c]+gain*(y+(fine[c]-y)*chroma/mass)).clamp(0.,1.);}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod survey_index_tests{
+    use super::*;
+    use crate::operative::Limits;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn indexed_groups_equal_ingestion_order_scan_across_signed_boundaries_and_long_banks()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:1_000_000_000,..Limits::default()},&cancel);
+        for width in [64,128,144]{
+            let mut groups=SurveyGroups::new(width);
+            let mut expected=Vec::<Vec<f64>>::new();
+            for i in -350..351{
+                let position=i as f64/128.;
+                for delta in [0.,0.75/255.,1./255.,-0.25/255.]{
+                    let row=(0..width).map(|axis|if axis==11{position+delta}else{0.}).collect::<Vec<_>>();
+                    let first=!expected.iter().any(|p|p.iter().zip(&row).all(|(x,y)|(x-y).abs()<1./255.));
+                    assert_eq!(groups.insert(row.clone(),&mut b)?,first);
+                    if first{expected.push(row);}
+                }
+            }
+            let kept=groups.into_values();
+            assert!(kept.len()>512);
+            assert_eq!(kept.len(),expected.len());
+            for (actual,ref_row) in kept.iter().zip(expected){assert_eq!(actual.as_ref(),ref_row.as_slice());}
+        }
+        Ok(())
+    }
+    #[test]
+    fn near_duplicate_cannot_bridge_two_distinct_works_or_exhaust_an_unmetered_search()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&cancel);
+        let mut groups=SurveyGroups::new(64);
+        let mut row=vec![0.;64];
+        assert!(groups.insert(row.clone(),&mut b)?);
+        row[60]=0.75/255.;
+        assert!(!groups.insert(row.clone(),&mut b)?);
+        row[60]=1.25/255.;
+        assert!(groups.insert(row.clone(),&mut b)?);
+        b.limits.work=b.work;
+        assert!(groups.insert(row,&mut b).is_err());
+        Ok(())
+    }
 }

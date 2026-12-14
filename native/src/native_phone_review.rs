@@ -613,6 +613,30 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     }
     let id=operative::digest("phone-qualification/1",&identity)?;
     drop(identity);
+    // Reservation is a terminal operation for this invocation, never a
+    // hint to start an arm. Even a retried or delayed command can only
+    // return the exact same unexposed reservation or fail closed.
+    if q["reviewControl"]=="reserve"{
+        if q.get("historicalReplay").is_some()||q.get("generation").is_none()||
+            rows.len()<3||(total as u64).saturating_mul(65536)>b.limits.memory_bytes/2{
+            return Err("E_SCOPE: complete fresh review reservation required".into())
+        }
+        if a.root.join(format!("intent-{id}-0.json")).try_exists()?||a.root.join(format!("arm-{id}-0.json")).try_exists()?{
+            return Err("E_INTEGRITY: previously attempted comparison".into())
+        }
+        if let Some(allocation)=state.allocations.get(&id){
+            let keys=state.sealed.allocated.get(&id).ok_or("E_PERMISSION: this review is no longer reserved")?;
+            if allocation.state!="allocated"||!keys.is_disjoint(&state.sealed.retired)||
+                allocation.exposure_digest.is_some()||allocation.observation_digest.is_some()||
+                allocation.batch_digest.is_some()||allocation.review_digest.is_some()||allocation.competence_profile.is_some(){
+                return Err("E_PERMISSION: this reservation is no longer unused".into())
+            }
+        }else{
+            if state.sealed.allocated.contains_key(&id){return Err("E_INTEGRITY: reservation record missing".into())}
+            freeze(q,&id,rows,a,state,parent,b,flag)?;
+        }
+        return Ok(progress(&id,"reserved",0,total))
+    }
     // Inspect the authoritative ledger under the same exclusive lock as
     // exposure. A lost JNI response can never establish non-exposure.
     if let Some(action)=q.get("reviewControl"){
@@ -664,6 +688,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="595ba22309aeca2f4b0a44736c54dde24c2d29f3587b6de866fe7d8d17230e39"&&
             allocation.policy.evaluator_revision!="e62ec0388ba9d0ad80460ed197d066a2329229913520f678280f8232f7e720e9"&&
             allocation.policy.evaluator_revision!="99b164681ef8c3c50b1b6bc17d8d01205e90bebdd7f7b4accf99a845e371dd77"&&
             allocation.policy.evaluator_revision!="b4fbc1cbdd25a79776ec4d8040ed7d094bc5c3cbb619f341a185acb85ec9b8b3"&&

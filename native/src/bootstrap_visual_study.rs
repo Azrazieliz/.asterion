@@ -389,6 +389,11 @@ impl NativeSession{
             count.checked_mul(per_frame).and_then(|v|v.checked_add(12<<20))
                 .filter(|v|*v<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete Motion evidence workspace")?
         }else{recordings.as_ref().map(|r|r.workspace).unwrap_or(if artist{72<<20}else{24<<20})};
+        let workspace=match q.get("surveys"){
+            Some(bank)=>workspace.checked_add(crate::visual_field::survey_workspace(bank,profile,b)?)
+                .filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: full regional study and visual head")?,
+            None=>workspace,
+        };
         let _held=self.reserve_external(workspace)?;
         // A byte-complete tokenizer can only shorten the byte sequence
         // through merges. Reserve both boundary tokens for every window.

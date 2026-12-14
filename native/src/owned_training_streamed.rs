@@ -53,6 +53,9 @@ fn evidence_record(store:&dyn CheckpointStorage,raw:&Value,signature:&Value,expe
     store.write_f32_blocks(&shape,&mut |start,count,b,c|{
         let mut out=Vec::new();out.try_reserve_exact(count)?;
         for off in (0..count).step_by(4096){
+            // The storage caller guards the total 65,536-value chunk. Poll
+            // the same acquisition token before every JSON conversion tile.
+            b.charge(1,c)?;
             let take=(count-off).min(4096);let lo=(start+off)*width;let hi=lo+take*width;
             let block=b.with_live_scope(|b|{
                 b.reserve((take as u64).checked_mul(width as u64*128+16).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: bounded evidence conversion")?)?;
@@ -61,6 +64,7 @@ fn evidence_record(store:&dyn CheckpointStorage,raw:&Value,signature:&Value,expe
                 if width==4{value["bytes"]=json!({"nativeBytes":source[lo..hi].to_vec()});}else{value["values"]=Value::Array(source[lo..hi].to_vec());}
                 let t=parse(&value,signature)?;if t.shape!=vec![take]{return Err("E_TYPE: bounded evidence conversion shape".into());}Ok(t.values)
             })?;
+            b.charge(1,c)?;
             out.extend(block);
         }Ok(out)
     },b,c)
