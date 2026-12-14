@@ -61,9 +61,17 @@ pub(crate) fn registered_plate_bitmap(value:&Value,maximum:u64,work:&mut u64,max
 
 #[path="neutral_view/editorial.rs"] pub(crate) mod editorial;
 
-const BG:[u8;3]=[16,25,30];const CARD:[u8;3]=[24,36,42];const LINE:[u8;3]=[47,65,70];
-const INK:[u8;3]=[232,236,230];const MUTED:[u8;3]=[154,172,174];const ACCENT:[u8;3]=[132,215,193];
-const ERROR:[u8;3]=[237,179,137];
+// Host-neutral surface roles, matched to NexusVisual. Never reinterpret
+// authored palettes, identification evidence, or publication typography.
+const BG:[u8;3]=[13,14,19];
+const CARD:[u8;3]=[22,24,32];
+const RAISED:[u8;3]=[32,35,45];
+const LINE:[u8;3]=[44,46,58];
+const INK:[u8;3]=[241,238,245];
+const MUTED:[u8;3]=[169,167,183];
+const ACCENT:[u8;3]=[195,176,246];
+const SELECTED:[u8;3]=[66,57,88];
+const ERROR:[u8;3]=[255,180,171];
 /// Disposable decoded image cache. Pins and exact native content are part of
 /// every key; eviction never changes a file-owned representation or authority.
 struct NativeMediaEntry{key:String,image:Arc<image::RgbaImage>,reusable:Option<String>}
@@ -262,7 +270,9 @@ fn text(f:&mut Frame,x:f32,y:f32,size:f32,value:&str,color:[u8;3],width:f32,face
     if width>0.&&y>=-size&&y<f.pixels.height() as f32+size{typography::draw(f,x,y,size,value,color,width,face);}
 }
 fn button(f:&mut Frame,r:[f32;4],label:&str,q:Value,active:bool){
-    f.rect(r,if active{[44,69,72]}else{[31,47,53]});text(f,r[0]+12.,r[1]+r[3]*0.64,14.,label,if active{INK}else{ACCENT},r[2]-22.,Face::Sans);
+    f.rect(r,if active{SELECTED}else{RAISED});
+    if active { f.rect([r[0],r[1],3.,r[3]],ACCENT); }
+    text(f,r[0]+12.,r[1]+r[3]*0.64,14.,label,if active{INK}else{ACCENT},r[2]-22.,Face::Sans);
     f.semantic(r,"button",label,Some(q.clone()));f.hits.push(Hit{rect:r,action:q});
 }
 /// Painting admission for native chrome and direct media controls. Actual
@@ -315,7 +325,8 @@ impl<'a,'b,'c> Ui<'a,'b,'c>{
         f.hits.push(Hit{rect:r,action:request});Ok(())
     }
     fn button(&self,f:&mut Frame,r:[f32;4],label:&str,request:Value,active:bool)->Result<()>{
-        self.fill(f,r,if active{[44,69,72]}else{[31,47,53]})?;
+        self.fill(f,r,if active{SELECTED}else{RAISED})?;
+        if active { self.fill(f,[r[0],r[1],3.,r[3]],ACCENT)?; }
         self.text(f,r[0]+12.,r[1]+r[3]*0.64,14.,label,if active{INK}else{ACCENT},r[2]-22.,Face::Sans)?;
         self.interaction(f,r,request,Some(("button",label)))
     }
@@ -473,7 +484,7 @@ fn draw_mesh_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:
         label=format!("{title}. {factors}. {mapping}. Inspection without scene lighting.");
         if r[2]>=150.&&r[3]>=82.{
             let bottom=r[1]+r[3];let three_lines=!mapping.is_empty();let h=if three_lines{65.}else if factors.is_empty(){31.}else{48.};
-            ui.fill(f,[r[0],bottom-h,r[2],h],[24,35,41])?;
+            ui.fill(f,[r[0],bottom-h,r[2],h],CARD)?;
             ui.text(f,r[0]+8.,bottom-h+18.,13.,title,INK,r[2]-16.,Face::Sans)?;
             if !factors.is_empty(){ui.text(f,r[0]+8.,bottom-h+35.,12.,&factors,ACCENT,r[2]-16.,Face::Sans)?;}
             if three_lines{ui.text(f,r[0]+8.,bottom-h+52.,12.,&mapping,INK,r[2]-16.,Face::Sans)?;}
@@ -628,7 +639,7 @@ fn identity(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)
         ui.text(f,r[0],y+12.,11.,title,ACCENT,r[2],Face::Sans)?;y+=18.;y+=ui.paragraph(f,[r[0],y,r[2],72.],&display,14.,INK)?;
     }
     if let Some(samples)=card["voiceSamples"].as_array(){
-        if !samples.is_empty(){ui.text(f,r[0],y+18.,16.,"Voice",INK,r[2],Face::Serif)?;y+=30.;}
+        if !samples.is_empty(){ui.text(f,r[0],y+18.,16.,"Voice",INK,r[2],Face::Sans)?;y+=30.;}
         for sample in samples{if y+38.>r[1]+r[3]{break;}let mut q=action(snapshot,"mediaSelect");q["object"]=sample["id"].clone();q["playing"]=json!(true);
             ui.button(f,[r[0],y,r[2],32.],sample["title"].as_str().unwrap_or("Attributed recording"),q,false)?;y+=40.;}
     }Ok(())
@@ -669,12 +680,12 @@ fn audio_card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
     // Timeline segments are authored musical/phonetic intervals, not a
     // decorative waveform unrelated to the sound.
     let segments=card["native"]["segments"].as_array().or_else(||card["native"]["structure"].as_array());
-    let timeline=[r[0],r[1]+64.,r[2],54.];ui.fill(f,timeline,[19,30,36])?;
+    let timeline=[r[0],r[1]+64.,r[2],54.];ui.fill(f,timeline,BG)?;
     if let Some(segments)=segments{for segment in segments{grant.charge(1)?;
         let start=segment["startMs"].as_u64().ok_or("E_TYPE: interval start")?;let end=segment["endMs"].as_u64().ok_or("E_TYPE: interval end")?;
         if start>=end||end>duration{return Err("E_INTEGRITY: musical or phonetic interval".into());}
         let x=timeline[0]+start as f32/duration.max(1) as f32*timeline[2];let width=(end-start) as f32/duration.max(1) as f32*timeline[2];
-        ui.fill(f,[x,timeline[1],width-1.,timeline[3]],[45,65,70])?;ui.text(f,x+4.,timeline[1]+31.,12.,label(segment),INK,width-8.,Face::Sans)?;
+        ui.fill(f,[x,timeline[1],width-1.,timeline[3]],RAISED)?;ui.text(f,x+4.,timeline[1]+31.,12.,label(segment),INK,width-8.,Face::Sans)?;
         let mut q=action(snapshot,"mediaSeek");q["object"]=json!(id);q["milliseconds"]=json!(start);
         ui.interaction(f,[x,timeline[1],width,timeline[3]],q,None)?;
     }}
@@ -748,7 +759,7 @@ fn clinical_pair(s:&NativeSession,snapshot:&Value,panel:&Value,f:&mut Frame,r:[f
         ui.fill(f,rect,CARD)?;
         let mut select=select_action(snapshot,id);select["pane"]=json!("representation");
         ui.interaction(f,rect,select,Some(("group",title)))?;
-        ui.text(f,rect[0]+16.,rect[1]+29.,18.,title,INK,rect[2]-32.,Face::Serif)?;
+        ui.text(f,rect[0]+16.,rect[1]+29.,18.,title,INK,rect[2]-32.,Face::Sans)?;
         draw_content(s,snapshot,&child,f,[rect[0]+16.,rect[1]+48.,rect[2]-32.,rect[3]-64.],false,grant,live,c)?;
     }
     Ok(())
@@ -804,7 +815,7 @@ fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],gran
     let id=card["id"].as_str().ok_or("E_TYPE: native card ID")?;let title=card["title"].as_str().unwrap_or("");
     let q=select_action(snapshot,id);ui.interaction(f,r,q,Some(("group",title)))?;
     let temporal=!studies::applicable(card)&&matches!(card["medium"].as_str(),Some("animation"|"animation-study"));
-    ui.text(f,r[0]+18.,r[1]+29.,18.,title,INK,r[2]-if temporal{140.}else{36.},Face::Serif)?;
+    ui.text(f,r[0]+18.,r[1]+29.,18.,title,INK,r[2]-if temporal{140.}else{36.},Face::Sans)?;
     if temporal{let mut q=action(snapshot,"mediaSelect");q["object"]=json!(id);q["playing"]=json!(s.view_state["media"]!=id||s.view_state["playing"]!=true);
         ui.button(f,[r[0]+r[2]-110.,r[1]+10.,94.,30.],if s.view_state["media"]==id&&s.view_state["playing"]==true{"Pause"}else{"Play"},q,false)?;}
     if card["medium"]=="theme-version"{let version=card["native"]["version"].as_str().or_else(||card["native"]["id"].as_str()).unwrap_or(id);
@@ -860,7 +871,7 @@ fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],sta
     ui.button(f,[r[0],r[1],list_width,30.],if search.is_empty(){"Search native knowledge"}else{&search},search_request,false)?;
     let mut y=r[1]+42.;
     if let Some(focus)=focus{let mut q=action(snapshot,"viewGraph");q["focus"]=Value::Null;ui.button(f,[r[0],y,list_width,30.],"All branches",q,false)?;y+=42.;
-        if let Some(node)=nodes.get(focus){ui.text(f,r[0],y+16.,15.,label(node),INK,list_width,Face::Serif)?;y+=26.;}}
+        if let Some(node)=nodes.get(focus){ui.text(f,r[0],y+16.,15.,label(node),INK,list_width,Face::Sans)?;y+=26.;}}
     let detail_below=focus.is_some()&&r[2]<620.;let list_height=if detail_below{r[3]*0.44}else{r[3]-42.};
     let rows=((list_height-(y-r[1])-38.)/56.).floor().max(1.) as usize;
     grant.charge((rows as u64).checked_mul((nodes.len()+edges.len())as u64).ok_or("E_LIMIT: graph visible relationship work")?)?;
@@ -899,11 +910,19 @@ fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],sta
     Ok(())
 }
 
+// Keep the whole rendered control, hit rectangle and accessible node
+// together. At short landscape heights preserve the media viewport.
+fn footer_heights(h:f32)->(f32,f32){
+    if h>=520. { (56.,48.) } else { (34.,28.) }
+}
+
 fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     let _projection=grant.cap(available(s,held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: expanded selection frame")?)?)?;
     let selected=selected_card(snapshot,&json!({"object":id,"feature":s.view_state["selected"]["feature"],"nativePath":s.view_state["selected"]["nativePath"]}),grant)?;let card=&selected["content"];
     let w=f.pixels.width() as f32;let h=f.pixels.height() as f32;let mut back=action(snapshot,"viewSelect");back["object"]=Value::Null;
-    let side=if w>=900.{300.}else{0.};let content=[24.,150.,w-48.-side-if side>0.{20.}else{0.},h-212.];grant.charge(pixel_extent(f,content,content)?.checked_mul(8).ok_or("E_LIMIT: expanded content fill")?)?;f.rect(content,CARD);
+    let (footer,action_h)=footer_heights(h);
+    let controls_y=h-footer-action_h;
+    let side=if w>=900.{300.}else{0.};let content=[24.,150.,w-48.-side-if side>0.{20.}else{0.},controls_y-150.];grant.charge(pixel_extent(f,content,content)?.checked_mul(8).ok_or("E_LIMIT: expanded content fill")?)?;f.rect(content,CARD);
     let inner=[content[0]+12.,content[1]+12.,content[2]-24.,content[3]-24.];
     let context={
         let selection_bytes=value_memory(&[&selected])?;let selected_native=s.view_state["selected"]["feature"].as_str().and_then(|id|object(snapshot,id).ok()).map(body).unwrap_or(&Value::Null);
@@ -917,7 +936,7 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::
     let knowledge=s.view_state["detailPane"]=="knowledge";
     let retained=held.checked_add(value_memory(&[&selected,&context])?).ok_or("E_LIMIT: expanded native selection retention")?;
     let ui=Ui{session:s,grant,held:retained,cancel:c};
-    ui.button(f,[24.,100.,84.,32.],"Back",back,false)?;ui.text(f,124.,124.,22.,card["title"].as_str().unwrap_or(""),INK,w-148.,Face::Serif)?;
+    ui.button(f,[24.,98.,84.,48.],"Back",back,false)?;ui.text(f,124.,129.,20.,card["title"].as_str().unwrap_or(""),INK,w-148.,Face::Sans)?;
     let result=if knowledge{information(s,snapshot,&context,f,inner,grant,retained,c)}else{draw_content(s,snapshot,card,f,inner,true,grant,retained,c)};
     if let Err(e)=result{if c.load(Ordering::Acquire){return Err(e);}ui.error(f,inner,&e.to_string())?;}
     let has_text=crate::operative::text::available(&card["native"]);
@@ -925,12 +944,12 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::
     let narrow=w<340.;let menu_width=if narrow{(w-58.)*0.5}else{112.};
     if has_view{let mut menu=action(snapshot,if has_text{"nativeText"}else{"viewMenu"});menu["object"]=json!(id);
         if has_text{menu["operation"]=json!("read");menu["open"]=json!(true);}
-        ui.button(f,[24.,h-62.,menu_width,28.],if has_text{if narrow{"Read"}else{"Read and select"}}else if narrow{"View"}else{"View options"},menu,false)?;}
+        ui.button(f,[24.,controls_y,menu_width,action_h],if has_text{if narrow{"Read"}else{"Read and select"}}else if narrow{"View"}else{"View options"},menu,false)?;}
     let mut details=select_action(snapshot,id);details["feature"]=s.view_state["selected"]["feature"].clone();details["nativePath"]=s.view_state["selected"]["nativePath"].clone();details["pane"]=json!(if knowledge{"representation"}else{"knowledge"});
-    let details_x=if has_view{34.+menu_width}else{24.};ui.button(f,[details_x,h-62.,(w-details_x-24.).min(150.),28.],if narrow{if knowledge{"Content"}else{"Details"}}else if knowledge{"Representation"}else{"Knowledge"},details,knowledge)?;
+    let details_x=if has_view{34.+menu_width}else{24.};ui.button(f,[details_x,controls_y,(w-details_x-24.).min(150.),action_h],if narrow{if knowledge{"Content"}else{"Details"}}else if knowledge{"Representation"}else{"Knowledge"},details,knowledge)?;
     if side>0.{
-        let side_rect=[w-24.-side,150.,side,h-212.];ui.fill(f,side_rect,CARD)?;
-        ui.text(f,side_rect[0]+18.,side_rect[1]+30.,18.,"Selection",INK,side-36.,Face::Serif)?;
+        let side_rect=[w-24.-side,150.,side,content[3]];ui.fill(f,side_rect,CARD)?;
+        ui.text(f,side_rect[0]+18.,side_rect[1]+30.,18.,"Selection",INK,side-36.,Face::Sans)?;
         information(s,snapshot,&context,f,[side_rect[0]+18.,side_rect[1]+52.,side-36.,side_rect[3]*0.60],grant,retained,c)?;
         let mut y=side_rect[1]+side_rect[3]*0.67;
         for related in selected["related"].as_array().into_iter().flatten().take(8){
@@ -992,7 +1011,8 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
     let section=sections.get(current).ok_or("E_SCOPE: derivative section")?;
     let title=descriptor["title"].as_str().unwrap_or("Asterion");
     let scroll=s.view_state["scroll"].as_f64().unwrap_or(0.).max(0.) as f32;
-    let mut pan=action(&snapshot,"viewPan");pan["offset"]=json!(scroll);ui.interaction(&mut f,[0.,94.,width,height-130.],pan,None)?;
+    let (footer,_)=footer_heights(height);
+    let mut pan=action(&snapshot,"viewPan");pan["offset"]=json!(scroll);ui.interaction(&mut f,[0.,94.,width,(height-footer-96.).max(0.)],pan,None)?;
     if let Some(id)=selected(s){expanded(s,&snapshot,id,&mut f,&grant,held,c)?;}
     else{
         let cards=section["cards"].as_array().ok_or("E_PROFILE: native cards")?;let mut y=112.-scroll;let gap=20.;let available=width-48.;
@@ -1080,14 +1100,14 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
     // Persistent header is painted last and owns its input extent.
     ui.fill(&mut f,[0.,0.,width,94.],BG)?;ui.fill(&mut f,[24.,93.,width-48.,1.],LINE)?;
     ui.interaction(&mut f,[0.,0.,width,94.],json!({"method":"viewState"}),None)?;
-    ui.text(&mut f,24.,35.,24.,title,INK,width-48.,Face::Serif)?;let mut x=24.;
+    ui.text(&mut f,24.,30.,22.,title,INK,width-48.,Face::Sans)?;let mut x=24.;
     let mut navigation_width=0.;for section in sections{navigation_width+=(ui.measured(&f,section["title"].as_str().unwrap_or(""),14.,Face::Sans)?+26.).max(80.)+8.;}
-    if navigation_width>width-48.{let mut q=action(&snapshot,"viewMenu");q["kind"]=json!("sections");ui.button(&mut f,[24.,52.,width-48.,30.],section["title"].as_str().unwrap_or("Sections"),q,true)?;}
+    if navigation_width>width-48.{let mut q=action(&snapshot,"viewMenu");q["kind"]=json!("sections");ui.button(&mut f,[24.,40.,width-48.,48.],section["title"].as_str().unwrap_or("Sections"),q,true)?;}
     else{for (i,section) in sections.iter().enumerate(){let label=section["title"].as_str().unwrap_or("");let bw=(ui.measured(&f,label,14.,Face::Sans)?+26.).max(80.);
-        let mut q=action(&snapshot,"viewSection");q["section"]=section["id"].clone();ui.button(&mut f,[x,52.,bw,30.],label,q,i==current)?;x+=bw+8.;}}
-    ui.fill(&mut f,[0.,height-34.,width,34.],BG)?;ui.interaction(&mut f,[0.,height-34.,width,34.],json!({"method":"viewState"}),None)?;
+        let mut q=action(&snapshot,"viewSection");q["section"]=section["id"].clone();ui.button(&mut f,[x,40.,bw,48.],label,q,i==current)?;x+=bw+8.;}}
+    ui.fill(&mut f,[0.,height-footer,width,footer],BG)?;ui.interaction(&mut f,[0.,height-footer,width,footer],json!({"method":"viewState"}),None)?;
     let mut q=action(&snapshot,"conversationPrompt");q["selection"]=s.view_state["selected"].clone();q["version"]=s.view_state["version"].clone();
-    ui.button(&mut f,[24.,height-30.,(width-48.).min(280.),26.],"Ask about or change this file",q,false)?;
+    ui.button(&mut f,[24.,height-footer+4.,(width-48.).min(280.),footer-8.],"Ask about or change this file",q,false)?;
     Ok((f,grant.work_used()))
 }
 

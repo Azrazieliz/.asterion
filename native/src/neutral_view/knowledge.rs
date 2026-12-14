@@ -34,7 +34,7 @@ impl Layout<'_,'_>{
         self.charge(value.len())?;self.y+=if depth==0{18.}else{12.};let size=if depth==0{16.}else{13.};
         let _shape=self.grant.hold((value.len()as u64).checked_mul(256).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: heading shaping memory")?)?;
         self.grant.charge((value.len()as u64).checked_mul(128).ok_or("E_LIMIT: heading shaping work")?)?;
-        text(self.frame,depth as f32*10.,self.y+size,size,value,ACCENT,self.width-depth as f32*10.,if depth==0{Face::Serif}else{Face::Sans});self.y+=size+9.;Ok(())
+        text(self.frame,depth as f32*10.,self.y+size,size,value,ACCENT,self.width-depth as f32*10.,Face::Sans);self.y+=size+9.;Ok(())
     }
     fn heading_key(&mut self,key:&str,depth:usize)->Result<()>{let _text=self.grant.hold((key.len()as u64).checked_mul(4).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: native field label memory")?)?;self.heading(&title(key),depth)}
     fn prose(&mut self,value:&str,depth:usize,color:[u8;3])->Result<()>{

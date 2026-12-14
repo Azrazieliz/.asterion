@@ -134,7 +134,7 @@ fn child(s:&NativeSession,snapshot:&Value,reference:&Value,f:&mut Frame,r:[f32;4
     let bytes=value_memory(&[&card])?;let _card=grant.hold(bytes)?;let retained=held.checked_add(bytes).ok_or("E_LIMIT: study child retention")?;
     let ui=Ui{session:s,grant,held:retained,cancel:c};
     let title=reference["label"].as_str().or_else(||card["title"].as_str()).filter(|value|!value.is_empty()).unwrap_or(caption);
-    ui.text(f,r[0],r[1]+18.,16.,caption,ACCENT,r[2],Face::Serif)?;
+    ui.text(f,r[0],r[1]+18.,16.,caption,ACCENT,r[2],Face::Sans)?;
     let mut select=select_action(snapshot,id);if let Some(path)=reference["nativePath"].as_str(){select["nativePath"]=json!(path);}
     ui.button(f,[r[0],r[1]+26.,r[2],30.],title,select,false)?;
     let mut top=r[1]+66.;

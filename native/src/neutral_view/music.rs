@@ -122,7 +122,7 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         let width=(r[2]-12.)*0.5;
         for(next,label,x)in[(first.checked_sub(128),"Previous events",r[0]),((end<score.events.len()).then_some(end),"Next events",r[0]+width+12.)]{
             if let Some(next)=next{let mut q=action(snapshot,"viewScore");q["object"]=json!(id);q["operation"]=json!("page");q["start"]=json!(next);ui.button(f,[x,top,width,28.],label,q,false)?;}}
-        top+=36.;let chart=[r[0]+40.,top,r[2]-48.,(r[1]+r[3]-top-22.).clamp(24.,230.)];ui.fill(f,chart,[19,30,36])?;
+        top+=36.;let chart=[r[0]+40.,top,r[2]-48.,(r[1]+r[3]-top-22.).clamp(24.,230.)];ui.fill(f,chart,BG)?;
         let span=finish-start;if span<=0.||!span.is_finite(){return Err("E_NUMERIC: actual score time extent".into());}
         if low.is_finite(){let label=if native_pitch{format!("{high:.1}")}else{format!("{:.0}Hz",2f64.powf(high))};ui.text(f,r[0],chart[1]+12.,10.,&label,MUTED,38.,Face::Sans)?;}
         for(index,((a,z,pitch),event))in positions.iter().zip(notes).enumerate(){
