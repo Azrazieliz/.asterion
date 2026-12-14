@@ -5,11 +5,17 @@
 use super::*;
 use std::io::Read;
 
-pub(super) struct Grant{root:PathBuf,historical_signer:String,enrolled_signer:String}
+const IMMUTABLE:&str="private-readonly-copy-on-write/1";
+pub(super) struct Grant{root:PathBuf,historical_signer:String,enrolled_signer:String,immutable:bool}
 impl Grant{
     pub(super) fn new(value:&Value,target:&std::path::Path)->Result<Self>{
         let fields=["directory","historicalSignerSha256","enrolledSignerSha256","signaturesVerified","signatureAlgorithm"];
-        if value.as_object().is_none_or(|row|row.len()!=fields.len()||fields.iter().any(|key|!row.contains_key(*key)))||
+        let immutable=match value.get("spanPolicy"){
+            None=>false,
+            Some(v) if v==IMMUTABLE=>true,
+            _=>return Err("E_PERMISSION: unsupported private recovery span policy".into()),
+        };
+        if value.as_object().is_none_or(|row|row.len()!=fields.len()+usize::from(immutable)||fields.iter().any(|key|!row.contains_key(*key)))||
             value["signaturesVerified"]!=true||value["signatureAlgorithm"]!="SHA256withECDSA-P256"{
             return Err("E_PERMISSION: independently verified historical P-256 journal required".into())
         }
@@ -22,7 +28,7 @@ impl Grant{
             let raw=operative::field(value,key)?;let parsed=Digest::from_str(raw)?;
             if parsed==Digest::default()||parsed.to_string()!=raw{return Err("E_INTEGRITY: canonical portable signer fingerprint".into())}Ok(raw.to_owned())
         };
-        Ok(Self{root,historical_signer:pin("historicalSignerSha256")?,enrolled_signer:pin("enrolledSignerSha256")?})
+        Ok(Self{root,immutable,historical_signer:pin("historicalSignerSha256")?,enrolled_signer:pin("enrolledSignerSha256")?})
     }
 }
 
@@ -87,8 +93,52 @@ fn inventory(root:&std::path::Path,spans:&BTreeMap<String,Value>,approval:bool,m
     Ok(())
 }
 
-fn copy_spans(source:&std::path::Path,target:&learning_cycle::Work,spans:&BTreeMap<String,Value>,b:&mut Budget<'_>)->Result<()>{
-    let mut footprint=target.storage_footprint(b)?.bytes;let mut block=[0u8;65536];
+// The legacy grant always receives a separate copy. A new explicit host
+// policy can share an already authenticated, private 0400 inode. Writers
+// never modify a canonical span: all changes create new digest names or
+// atomically replace a damaged entry. Retirement only removes a name.
+#[cfg(unix)]
+fn link_immutable(input:&std::path::Path,dest:&std::path::Path,count:u64)->Result<bool>{
+    use std::os::unix::fs::MetadataExt;
+    let before=fs::symlink_metadata(input)?;
+    if !before.file_type().is_file()||before.len()!=count{return Err("E_INTEGRITY: verified recovery span changed".into())}
+    if before.mode()&0o7777!=0o400{return Ok(false)}
+    for path in [input,dest]{
+        let parent=fs::symlink_metadata(path.parent().ok_or("E_PERMISSION: recovery span parent")?)?;
+        if !parent.file_type().is_dir()||before.uid()!=parent.uid()||parent.mode()&0o022!=0{
+            return Ok(false)
+        }
+    }
+    if let Err(e)=fs::hard_link(input,dest){
+        if e.kind()==std::io::ErrorKind::AlreadyExists{
+            return Err("E_CONFLICT: unexpected portable destination appeared".into())
+        }
+        return Ok(false)
+    }
+    let linked=fs::symlink_metadata(dest)?;
+    if !linked.file_type().is_file()||linked.dev()!=before.dev()||linked.ino()!=before.ino()||
+        linked.uid()!=before.uid()||linked.mode()&0o7777!=0o400||linked.len()!=count{
+        return Err("E_INTEGRITY: portable immutable adoption changed identity".into())
+    }
+    Ok(true)
+}
+#[cfg(not(unix))]
+fn link_immutable(_: &std::path::Path,_:&std::path::Path,_:u64)->Result<bool>{Ok(false)}
+
+fn reserve_phone(_dir:&std::path::Path,_bytes:u64)->Result<()>{
+    #[cfg(target_os="android")]
+    {
+        let free=fs2::available_space(_dir)?;
+        if _bytes>free.saturating_sub((64u64<<20).max(free/20)){
+            return Err("E_RESOURCE_EXHAUSTED: phone recovery reserve reached during optimizer adoption".into())
+        }
+    }
+    Ok(())
+}
+
+fn copy_spans(source:&Grant,target:&learning_cycle::Work,spans:&BTreeMap<String,Value>,b:&mut Budget<'_>)->Result<()>{
+    let observed=target.storage_footprint(b)?;
+    let mut footprint=observed.bytes;let mut entries=observed.files;let mut block=[0u8;65536];
     if footprint>target.storage{return Err("E_RESOURCE_EXHAUSTED: portable destination already exceeds its grant".into())}
     for reference in spans.values(){
         b.branch()?;let destination=acquisition_storage::span_path(&target.root,reference)?;
@@ -112,15 +162,27 @@ fn copy_spans(source:&std::path::Path,target:&learning_cycle::Work,spans:&BTreeM
             Err(e)=>return Err(e.into())
         };
         footprint=footprint.checked_add(count).filter(|n|*n<=target.storage).ok_or("E_RESOURCE_EXHAUSTED: restored optimizer storage")?;
-        // Copy rather than link: later disposal or replacement of decrypted
-        // incoming files cannot mutate the retained numerical generation.
-        let mut input=fs::File::open(acquisition_storage::span_path(source,reference)?)?;
+        let incoming=acquisition_storage::span_path(&source.root,reference)?;
+        let next=entries.checked_add(1).filter(|v|*v<=learning_cycle::Work::entry_limit(target.storage))
+            .ok_or("E_RESOURCE_EXHAUSTED: recovery staging entry limit")?;
+        if replace.is_none(){entries=next;}
+        reserve_phone(&target.root,16384)?;
+        b.check()?;
+        if source.immutable&&replace.is_none()&&link_immutable(&incoming,&destination,count)?{
+            b.charge(1,0)?;
+            continue
+        }
+        // Mutable, cross-device and legacy imports still get independent
+        // freshly staged sparse copies. No damaged inode is edited in place.
+        let mut input=fs::File::open(incoming)?;
         let mut copied=Sha256::new();let mut staged=tempfile::NamedTempFile::new_in(&target.root)?;let mut remaining=count;
         let mut written=0usize;
         while remaining>0{
             let n=usize::try_from(remaining.min(block.len()as u64))?;b.charge(n as u64*3,n as u64)?;
             input.read_exact(&mut block[..n])?;copied.update(&block[..n]);
             b.charge(n as u64,0)?;
+            let literal=block[..n].chunks(4096).filter(|page|page.len()!=4096||page.iter().any(|&x|x!=0)).count();
+            reserve_phone(&target.root,(literal as u64+1)*4096)?;
             acquisition_storage::append_fresh_pages(staged.as_file_mut(),&block[..n],&mut written)?;
             remaining-=n as u64;
         }
@@ -177,10 +239,52 @@ pub(super) fn restore(session:&NativeSession,grant:&RecoveryGrant,portable:&Gran
     b.charge(length as u64,0)?;
     let checkpoint=json!({"parameters":rows});
     acquisition_storage::verify_retained_checkpoint(&portable.root,&checkpoint,b)?;
-    copy_spans(&portable.root,work,&spans,b)?;
-    // Independent destination verification covers every copied full tensor,
+    copy_spans(portable,work,&spans,b)?;
+    // Independent destination verification covers every shared or copied full tensor,
     // both f64 moment arrays, aligned spans, finite masters and nonnegative
     // second moments. An interrupted or damaged import never becomes a seed.
     acquisition_storage::verify_retained_checkpoint(&work.root,&checkpoint,b)?;
     Ok(receipt)
+}
+
+#[cfg(all(test,unix))]
+mod tests{
+    use super::*;
+    use std::os::unix::fs::{MetadataExt,PermissionsExt};
+
+    #[test]
+    fn immutable_alias_requires_exact_readonly_mode_and_survives_source_replacement()->Result<()>{
+        let root=tempfile::tempdir()?;
+        fs::set_permissions(root.path(),fs::Permissions::from_mode(0o700))?;
+        let input=root.path().join("incoming");let output=root.path().join("adopted");
+        fs::write(&input,b"master")?;
+        fs::set_permissions(&input,fs::Permissions::from_mode(0o600))?;
+        assert!(!link_immutable(&input,&output,6)?);
+        assert!(!output.exists());
+        fs::set_permissions(&input,fs::Permissions::from_mode(0o400))?;
+        assert!(link_immutable(&input,&output,5).is_err());
+        assert!(link_immutable(&input,&output,6)?);
+        assert_eq!(fs::metadata(&input)?.ino(),fs::metadata(&output)?.ino());
+        assert!(link_immutable(&input,&output,6).is_err());
+        let replacement=root.path().join("replacement");fs::write(&replacement,b"change")?;
+        fs::rename(&replacement,&input)?;
+        assert_eq!(fs::read(&output)?,b"master");
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_policy_is_an_explicit_opening_host_choice()->Result<()>{
+        let root=tempfile::tempdir()?;
+        let canonical=root.path().canonicalize()?;
+        let incoming=canonical.join("portable-import");fs::create_dir(&incoming)?;
+        let target=canonical.join("spans");
+        let mut values=json!({"directory":incoming,"historicalSignerSha256":"a".repeat(64),
+            "enrolledSignerSha256":"b".repeat(64),"signaturesVerified":true,"signatureAlgorithm":"SHA256withECDSA-P256"});
+        assert!(!Grant::new(&values,&target)?.immutable);
+        values["spanPolicy"]=json!(IMMUTABLE);
+        assert!(Grant::new(&values,&target)?.immutable);
+        values["spanPolicy"]=json!("unrestricted");
+        assert!(Grant::new(&values,&target).is_err());
+        Ok(())
+    }
 }
