@@ -5,6 +5,7 @@
 //! supplied to those heads. The only retained PCM is a short prefix, the
 //! unconsumed portion of one native window and (when requested) one motif.
 use super::*;
+use crate::native_session::sound_sequence::controls;
 use sha2::{Digest as _,Sha256};
 use std::collections::{BTreeSet,VecDeque};
 
@@ -38,11 +39,8 @@ impl<'p> Plan<'p>{
         for phrase in sections[..count-usize::from(recall)].iter().flatten(){
             if !seen.insert(*phrase){return Err("E_TYPE: only the closing section may reprise the opening".into())}
         }
-        let end=|i:usize|->Result<usize>{
-            Ok(usize::try_from((i as u64*bars as u64*beats as u64*60*RATE as u64+bpm as u64/2)/bpm as u64)?)
-        };
-        let ends=(1..=count).map(end).collect::<Result<Vec<_>>>()?;
-        if end(count)? as u64>(u32::MAX as u64-36)/6{return Err("E_LIMIT: arrangement exceeds WAV field".into())}
+        let ends=controls::ends(bpm,beats,bars,count,RATE as u32)?;
+        controls::header(ends[count-1],RATE as u32,2)?;
         Ok(Self{sections,ends,recall})
     }
     fn frames(&self)->usize{self.ends[self.ends.len()-1]}
@@ -55,17 +53,6 @@ impl NativeSession{
         if plan.frames() as u64!=frames{return Err("E_SHAPE: arrangement clock and reference disagree".into())}
         Ok(plan.kind())
     }
-}
-
-// Identical PCM24 stereo RIFF layout to the ordinary arrangement writer.
-fn header(frames:usize)->Result<Vec<u8>>{
-    let data=u32::try_from(frames.checked_mul(6).ok_or("E_LIMIT: WAV samples")?)?;
-    let mut out=b"RIFF".to_vec();
-    out.extend(data.checked_add(36).ok_or("E_LIMIT: WAV extent")?.to_le_bytes());
-    out.extend(b"WAVEfmt ");out.extend(16u32.to_le_bytes());out.extend(1u16.to_le_bytes());out.extend(2u16.to_le_bytes());
-    out.extend((RATE as u32).to_le_bytes());out.extend((RATE as u32*6).to_le_bytes());
-    out.extend(6u16.to_le_bytes());out.extend(24u16.to_le_bytes());out.extend(b"data");out.extend(data.to_le_bytes());
-    Ok(out)
 }
 
 type Frame=[i32;2];
@@ -112,29 +99,16 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
     let free=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>=1<<20)
         .ok_or("E_RESOURCE_EXHAUSTED: sequence prefix and motif")?;
     b.with_memory_cap(free,|b|{
-        let mut selected=Vec::<&str>::new();
+        let mut selected=Vec::<String>::new();
         let mut decisions=0usize;
         for options in &plan.sections{
-            let mut retained=options[0];
-            if options.len()>1{
-                let (mut best_form,mut best_score)=(f64::INFINITY,f64::INFINITY);
-                for &option in options{
-                    let mut first=selected.len();
-                    let mut count=option.len();
-                    while first>0&&count+1+selected[first-1].len()<form{
-                        first-=1;count+=1+selected[first].len();
-                    }
-                    let mut context=selected[first..].to_vec();
-                    context.push(option);
-                    let result=invoke(json!({"mode":"arrange","form":context.join("\n"),"score":option}),b)?;
-                    let (a,z)=(number(&result["formNll"])?,number(&result["scoreNll"])?);
-                    if a<=best_form&&z<=best_score&&(a<best_form||z<best_score){
-                        best_form=a;best_score=z;retained=option;
-                    }
-                    decisions+=1;
-                }
+            let section=invoke(json!({"mode":"section","previous":selected,"options":options}),b)?;
+            let phrase=operative::field(&section,"selected")?;
+            if section["policy"]!=controls::POLICY||!options.contains(&phrase){
+                return Err("E_INTEGRITY: Sound alternative policy".into())
             }
-            selected.push(retained);
+            decisions+=section["comparisons"].as_array().ok_or("E_INCOMPLETE: Sound alternatives")?.len();
+            selected.push(phrase.to_owned());
         }
         let mut prefix_pcm=VecDeque::<Frame>::new();
         prefix_pcm.try_reserve_exact(prefix)?;
@@ -145,7 +119,10 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
         let (mut position,mut section,mut clipped,mut continuations,mut recalls)=(0usize,0usize,0usize,0usize,0usize);
         let mut peak_jump=0f64;
         let mut digest=Sha256::new();
-        digest.update(header(frames)?);
+        digest.update(controls::header(frames,RATE as u32,2)?);
+        // Same user-visible seed (the string "0") in every arm. It carries
+        // neither the producer digest nor its chosen arrangement.
+        let root=format!("{:x}",Sha256::digest(b"0"));
         let mut errors=phone_pcm::sequence(&q["target"],frames,RATE,pcm,b,|start,n,b|{
             if start+pending.len()!=position{return Err("E_INTEGRITY: nonsequential sound delivery".into())}
             let mut block=vec![0.;n*2];
@@ -153,8 +130,8 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
                 if pending.is_empty(){
                     while section<plan.ends.len()&&position>=plan.ends[section]{section+=1;}
                     if section==plan.ends.len(){return Err("E_INCOMPLETE: arrangement ended early".into())}
-                    let seed=operative::digest_metered("phone-sound-window/1",&json!([case,schedule,q["seed"],position]),&mut |n|b.charge(n,0))?;
-                    let mut request=json!({"mode":"continue","score":selected[section],"seed":seed});
+                    let mut request=json!({"mode":"continue","score":selected[section],"stream":{
+                        "policy":controls::POLICY,"root":root,"position":position,"remaining":plan.ends[section]-position}});
                     request["knowledge"]=rules.cloned().unwrap_or_else(||json!([]));
                     if position>0{
                         continuations+=1;
@@ -179,13 +156,14 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
                     if values.len()!=available*2{return Err("E_INCOMPLETE: native PCM window".into())}
                     let take=available.min(plan.ends[section]-position);
                     b.charge(take as u64*128,0)?;
+                    let mut chunk=Sha256::new();
                     for pair in values[..take*2].chunks_exact(2){
                         let mut frame=[0i32;2];
                         for ch in 0..2{
                             let code=pair[ch].as_i64().filter(|v|(-8388608..8388608).contains(v)).ok_or("E_RANGE: signed PCM24")? as i32;
                             if code.abs()>=8388607{clipped+=1;}
                             frame[ch]=code;
-                            digest.update(&code.to_le_bytes()[..3]);
+                            controls::append(&mut digest,code);controls::append(&mut chunk,code);
                             if let Some(prior)=prefix_pcm.back(){
                                 peak_jump=peak_jump.max((code-prior[ch]).abs()as f64/8388608.);
                             }
@@ -195,6 +173,10 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
                         prefix_pcm.push_back(frame);
                         pending.push_back(frame);
                         position+=1;
+                    }
+                    if result["delivery"]["frames"]!=take||result["delivery"]["policy"]!=controls::POLICY||
+                        result["delivery"]["sha256"]!=format!("{:x}",chunk.finalize()){
+                        return Err("E_INTEGRITY: Sound window bytes differ from Studio".into())
                     }
                 }
                 let frame=pending.pop_front().ok_or("E_INCOMPLETE: missing PCM frame")?;
@@ -210,7 +192,7 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
         errors["maxSampleJump"]=json!(peak_jump);
         errors["verifiedExport"]=json!(1);
         let mut response=json!({"revision":q["expected"],"outputDigest":format!("{:x}",digest.finalize()),
-            "errors":errors,"scope":"complete stereo arrangement and temporal structure, not subjective musical quality",
+            "errors":errors,"scope":"stereo priority-policy arrangement, continuation and reprise at seed 0; excludes global search and subjective musical quality",
             "details":{"frames":frames,"sections":selected.len(),"comparisons":decisions,"continuations":continuations,"recalled":recalls},
             "qualityAccepted":false,"canonicalWrite":false});
         if rules.is_some(){response["jointProducerSha256"]=q["producerSha256"].clone();}
@@ -227,7 +209,7 @@ mod tests{
         let plan=Plan::parse(score,"117x4x1").unwrap();
         assert_eq!(plan.kind(),"reprise");
         assert_eq!(plan.ends,vec![32821,65641,98462]);
-        assert_eq!(header(plan.frames()).unwrap().len(),44);
+        assert_eq!(controls::header(plan.frames(),16000,2).unwrap().len(),44);
         assert!(NativeSession::phone_sound_condition(&json!({"argument":score}),"117x4x1",98461).is_err());
     }
     #[test]fn a_single_clip_cannot_stand_in_for_form_search_or_motif_return(){

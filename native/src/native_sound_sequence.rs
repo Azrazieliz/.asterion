@@ -2,6 +2,7 @@
 //! Every dimension comes from its signed profile and is checked against the
 //! exported learned graphs; a caller cannot substitute weights or a decoder.
 use super::*;
+#[path="native_sound_controls.rs"]pub(super) mod controls;
 use sha2::{Sha256,Digest as _};
 
 struct Layout{
@@ -156,6 +157,11 @@ impl NativeSession{
             return Err("E_PERMISSION: current signed E05 required".into())
         }
         let layout=self.sound_sequence_layout(b)?;
+        match q["mode"].as_str(){
+            Some("section")=>return controls::choose(self,q,&layout,b,cancel),
+            Some("grid")=>return controls::grid(q,&layout,operative::field(q,"expected")?,b),
+            _=>{}
+        }
         let Layout{frames,prefix,rate,channels,latent_channels,latent_frames,..}=layout;
         let samples=frames.checked_mul(channels).ok_or("E_LIMIT: Sound sample extent")?;
         let latent=latent_channels.checked_mul(latent_frames).ok_or("E_LIMIT: Sound latent extent")?;
@@ -216,7 +222,7 @@ impl NativeSession{
         let mut args=json!({"native":condition["outputs"]["context"].take(),"native_mask":condition["outputs"]["mask"].take(),
             "time":{"shape":[1],"values":[0]}});
         let mut seed=Sha256::new();seed.update(b"asterion.sound-continuation/1");
-        seed.update(super::canvas::bytes(operative::field(q,"seed")?,32)?);
+        seed.update(controls::seed(q)?);
         let mut noise=Vec::new();noise.try_reserve_exact(latent)?;
         for ch in 0..latent_channels{for i in 0..latent_frames{b.charge(32,0)?;noise.push(super::canvas::gaussian(&seed,ch,i,0)as f32);}}
         args["state"]=json!({"shape":[1,latent_channels,latent_frames],"values":noise});
@@ -279,8 +285,9 @@ impl NativeSession{
         let mut codes=Vec::new();codes.try_reserve_exact((frames-start)*channels)?;
         for i in start..frames{b.charge(channels as u64*4,0)?;
             for row in &pcm{codes.push((row[i]*8388608.).round().clamp(-8388608.,8388607.)as i32);}}
-        let result=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,"frames":frames-start,
+        let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,"frames":frames-start,
             "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
+        controls::receipt(q,&mut result,channels,b)?;
         b.output(&result)?;Ok(result)
     }
 }
