@@ -7,6 +7,7 @@ use sha2::{Digest as _, Sha256};
 #[path="native_animation_camera.rs"]mod camera;
 #[path="native_animation_writing.rs"]mod writing;
 #[path="native_animation_seam.rs"]mod seam;
+#[path="native_animation_transport.rs"]mod transport;
 
 fn positive(v:&Value)->Result<usize>{
     Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
@@ -167,6 +168,9 @@ impl NativeSession{
     }
 
     pub(super) fn animation_sequence(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q.get("transport").is_some()&&(q["mode"]!="generate"||q["keys"].get("to").is_none()){
+            return Err("E_TYPE: E04 patch transport requires two key drawings".into())
+        }
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||m.profile!=Some(Profile::Executable(4)){
@@ -365,7 +369,17 @@ impl NativeSession{
             if let Some(keys)=&keys{
                 if let Some(ref target)=keys.closing{
                     let final_features=condition(target,b)?;
-                    keys.guide(&mut projected,&final_features,frames,axes,latents,b)?;
+                    if let Some(settings)=q.get("transport"){
+                        let extra=transport::workspace(axes,width,latents)?;
+                        if reserve.checked_add(extra).is_none_or(|n|n>b.limits.memory_bytes){
+                            return Err("E_RESOURCE_EXHAUSTED: E04 drawing transport".into())
+                        }
+                        let _features=self.reserve_external(extra)?;
+                        result["transport"]=transport::guide(settings,keys,&mut projected,&final_features,
+                            source,target,[frames,h,w],axes,width,&call,b)?;
+                    }else{
+                        keys.guide(&mut projected,&final_features,frames,axes,latents,b)?;
+                    }
                 }
             }
             args["source"]=projected;"flow-source"

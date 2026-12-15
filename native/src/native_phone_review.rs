@@ -153,6 +153,13 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         if people.len()<2||positives!=people{
             return Err("E_INCOMPLETE: label independent known examples for every Character and at least one alternative".into())
         }
+        if modalities::roster_extension(rows){
+            let mixed=rows.iter().filter(|r|r["target"]["condition"]=="mixed-roster")
+                .map(|r|operative::field(&r["target"],"identity")).collect::<Result<BTreeSet<_>>>()?;
+            if mixed!=people||q["productionMatrix"]!="sealed-matched-axes/1"{
+                return Err("E_INCOMPLETE: one known Character among unknown subjects for each approved Character".into())
+            }
+        }
         // Taxonomy is context only; no changed K07 or interpreted
         // taxonomic value can piggyback on an appearance review.
         let mut references=BTreeMap::new();
@@ -168,6 +175,9 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         }
     }
     let mut checks=one(sensor.check);
+    if sensor.whole&&sensor.profile=="E08"&&modalities::roster_extension(rows){
+        checks.insert(modalities::ROSTER_CHECK.into());
+    }
     if q.get("productionMatrix").is_some(){checks.insert(crate::native_competence::MATRIX.into());}
     if modalities::emission(&sensor,rows)?{checks.insert(modalities::publication(sensor.profile).into());}
     if rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some()){
@@ -715,6 +725,10 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     if matrix!=allocation.policy.exact_checks.contains(crate::native_competence::MATRIX){
         return Err("E_PERMISSION: observation matrix outside frozen production grant".into())
     }
+    let roster=sensor.whole&&sensor.profile=="E08"&&modalities::roster_extension(rows);
+    if roster!=allocation.policy.exact_checks.contains(modalities::ROSTER_CHECK)||roster&&!matrix{
+        return Err("E_PERMISSION: mixed roster and negative observations need a prospective paired review".into())
+    }
     let png=modalities::emission(&sensor,rows)?;
     if png!=allocation.policy.exact_checks.contains(modalities::publication(sensor.profile)){
         return Err("E_PERMISSION: progressive output not covered by this sealed review".into())
@@ -729,7 +743,10 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
             // Exact engineering baseline before matched post-activation replay.
             // No historical approval ever authorized the new extra controls.
             !(allocation.policy.evaluator_revision=="38bed2f32332f654ef68aa3071085d78cee295afa41a92b9a18ba991e253687b"&&
-                q["productionMonitor"]!=monitor::MATCHED)&&
+                q["productionMonitor"]!=monitor::MATCHED&&!roster)&&
+            // Synchronized replay checkpoint dc147eb, before the E08
+            // negative and mixed-roster controls were available.
+            !(allocation.policy.evaluator_revision=="4fb94ef08a910b45be5f8daac6c0ca735304a7881d8c923e74774166eb308d5e"&&!roster)&&
             !(allocation.policy.evaluator_revision=="defa5205770262fda6efa87a02430000fda2f093e6b29576db3ae8243b771606"&&!matrix)&&
             !(allocation.policy.evaluator_revision=="1036ed596145d0b8d185681ae56260a14c13ba70ba1f942ed55cf497ad229c11"&&
                 !(sensor.profile=="E09"&&png))&&

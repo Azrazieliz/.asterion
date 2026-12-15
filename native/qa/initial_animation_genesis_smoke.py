@@ -561,6 +561,18 @@ def exercise(handle, request, spans, plan, limits, revision):
     assert directed['orderedRgba'][:128] == keys['from'] and directed['orderedRgba'][256:384] == keys['to']
     joined = window(previous=prior, keys=dict(keys, offset=2))
     assert joined['orderedRgba'][:128] == keys['to']
+    # Optional matching is performed on the actual learned artwork grid,
+    # before temporal flow. The fit may legitimately find no reliable
+    # moving pairs in a tiny fixture; both endpoint bytes remain exact.
+    option = dict(schema='e04.reciprocal-latent/1', strength=80)
+    transported = window(keys=keys,transport=option)
+    assert transported==window(keys=keys,transport=option) and 'transport' not in directed
+    stats=transported['transport']
+    assert stats['grid']==[2,2,2,2] and 0<=stats['moving']<=stats['paired']<=4
+    assert 0<=stats['changed']<=16 and (stats['moving']>0 or stats['changed']==0)
+    assert transported['orderedRgba'][:128]==keys['from'] and transported['orderedRgba'][256:384]==keys['to']
+    closing=window(previous=prior,keys=dict(keys,offset=2),transport=option)
+    assert closing['transport']['changed']==0 and closing['orderedRgba']==joined['orderedRgba']
     # One actual sample remains after the seam. A full decoder window
     # must not overflow the authored shot or move the final drawing.
     timing = dict(offset=2,frames=3,fps=30)
@@ -569,6 +581,9 @@ def exercise(handle, request, spans, plan, limits, revision):
     timed = window(previous=prior,keys=dict(keys,offset=2),motionClock=timing,knowledge=study)
     assert timed['motionClock']==timing and timed['orderedRgba'][:128]==keys['to']
     for invalid in [dict(previous=prior[:-2]), dict(anchor='ff'), dict(keys=dict(keys, offset=2)),
+                    dict(transport=option),dict(keys=keys,transport=dict(option,strength=0)),
+                    dict(keys=keys,transport=dict(option,strength=101)),
+                    dict(keys=keys,transport=dict(option,embeddings=[])),
                     dict(previous=prior,motionClock=timing),dict(motionClock=timing,knowledge=study),
                     dict(previous=prior,motionClock=dict(timing,offset=3),knowledge=study),
                     dict(previous=prior,motionClock=timing,knowledge=study,keys=dict(keys,offset=1)),

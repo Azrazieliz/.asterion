@@ -31,6 +31,8 @@ fn grid<'a>(target:&'a Value,b:&mut Budget<'_>)->Result<Grid<'a>>{
         "known-appearance"=>ids.len()==1&&!expected.trim().is_empty()&&expected!="-",
         "unknown-appearance"=>ids.len()==1&&expected=="-",
         "multiple-instances"=>ids.len()>=2&&expected=="-",
+        "mixed-roster"=>ids.len()>=2&&!expected.trim().is_empty()&&expected!="-",
+        "empty-scene"=>ids.is_empty()&&expected=="-",
         _=>false
     };
     if !valid||!background{return Err("E_EVIDENCE: label every visible instance, background and appearance status".into())}
@@ -39,6 +41,32 @@ fn grid<'a>(target:&'a Value,b:&mut Budget<'_>)->Result<Grid<'a>>{
 
 fn positive(v:&Value)->Result<u64>{
     Ok(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive instance extent")?)
+}
+
+/// Empty originals are *observed* negatives, not unlabeled foreground.
+/// The ordinary assignment counts every unmatched slot. Also protect the
+/// strongest response at each site so an extra quiet query cannot dilute
+/// a concentrated false alarm. These are uncalibrated scores, not identities.
+fn empty_support(values:&Value,slots:u64,area:u64,b:&mut Budget<'_>)->Result<(f64,f64)>{
+    let count=slots.checked_mul(area).filter(|n|*n>0).ok_or("E_LIMIT: empty scene support extent")?;
+    let values=values.as_array().filter(|v|v.len()as u64==count).ok_or("E_SHAPE: complete empty scene support")?;
+    let plane=usize::try_from(area)?;
+    let mut peak=0f64;
+    let mut energy=0f64;
+    for cell in 0..plane{
+        let mut strongest=f64::NEG_INFINITY;
+        for region in values.chunks_exact(plane){
+            b.charge(4,0)?;
+            strongest=strongest.max(region[cell].as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: empty scene score")?);
+        }
+        b.charge(28,0)?;
+        let score=if strongest>=0.{1./(1.+libm::exp(-strongest))}else{
+            let z=libm::exp(strongest);z/(1.+z)
+        };
+        peak=peak.max(score);
+        energy+=(score*score-energy)/(cell+1)as f64;
+    }
+    Ok((peak,energy))
 }
 
 impl NativeSession{
@@ -92,7 +120,8 @@ impl NativeSession{
         let labels=(rows.len()as u64).checked_mul(width as u64).and_then(|n|n.checked_mul(t)).ok_or("E_LIMIT: reference masks")?;
         let n=p.checked_add(t).ok_or("E_LIMIT: instance inventory")?;
         let elements=n.checked_mul(area).and_then(|v|v.checked_add(labels)).ok_or("E_LIMIT: whole projected support")?;
-        let checks=n.checked_mul(n).and_then(|v|v.checked_add(5*t*(t-1)/2)).ok_or("E_LIMIT: complete assignment")?;
+        let pair_count=t.checked_mul(t.saturating_sub(1)).ok_or("E_LIMIT: independent pair count")?/2;
+        let checks=n.checked_mul(n).and_then(|v|v.checked_add(pair_count.checked_mul(5)?)).ok_or("E_LIMIT: complete assignment")?;
         let spec=json!({"schema":"asterion.independent-measurement/1","metric":"visible-support-and-roster",
             "observationScope":"original-coordinate visible masks and all pair relations; no hidden depth, calibration or identity",
             "kind":"exact","measure":"recognition-instance-relations","actual":"/native_state/steps/0/result","truth":"",
@@ -136,8 +165,9 @@ impl NativeSession{
         let support=result["appearanceSupport"].as_array().ok_or("E_INCOMPLETE: observed roster")?;
         let expected=&target["identity"];
         let miss=usize::from(expected!="-"&&!support.contains(expected));
-        // For multi-person scenes only visible geometry was labelled. Never
-        // turn a whole-frame appearance suggestion into an identity per slot.
+        // Historical multi-instance scenes label only geometry. Mixed-roster
+        // originals have exactly one known *frame-level* appearance, never
+        // an inferred identity for a slot. All other subjects are unknown.
         let wrong=if target["condition"]=="multiple-instances"{0}else{support.iter().filter(|s|*s!=expected).count()};
         let mut dimensions=[0f64;5];
         let mut worst=0f64;
@@ -145,7 +175,7 @@ impl NativeSession{
             worst=worst.max(number(&item["sourcePixelBrierBounds"][1])?);
         }
         let pairs=details["pairGeometry"].as_array().ok_or("E_INCOMPLETE: all visible pair observations")?;
-        if pairs.len()as u64!=t*(t-1)/2{return Err("E_INCOMPLETE: missing pair observations".into())}
+        if pairs.len()as u64!=pair_count{return Err("E_INCOMPLETE: missing pair observations".into())}
         for pair in pairs{
             if pair["state"]=="missing-required-instance"{dimensions=[1.;5];continue}
             let axes=pair["dimensions"].as_array().filter(|v|v.len()==5).ok_or("E_INCOMPLETE: pair relation axes")?;
@@ -153,11 +183,19 @@ impl NativeSession{
                 dimensions[index]=dimensions[index].max(number(&axis["normalizedErrorBounds"][1])?);
             }
         }
-        let errors=json!({"verifiedExport":1,"visibleUpper":measured["lossBounds"][1],"visibleLower":measured["lossBounds"][0],
+        let mut errors=json!({"verifiedExport":1,"visibleUpper":measured["lossBounds"][1],"visibleLower":measured["lossBounds"][0],
             "brierUpper":details["instanceBrierBounds"][1],"worstAssignment":worst,
             "unassigned":unmatched,"appearanceMiss":miss,"unsupportedAppearance":wrong,
             "overlap":dimensions[0],"leftContained":dimensions[1],"rightContained":dimensions[2],
             "displacementX":dimensions[3],"displacementY":dimensions[4],"completeInstances":t});
+        if t==0{
+            if details["unmatchedPredictedSlots"].as_array().is_none_or(|v|v.len()as u64!=p){
+                return Err("E_INCOMPLETE: negative observation omitted a predicted slot".into())
+            }
+            let (peak,energy)=empty_support(&payload["observations"]["mask_logits"]["values"],p,area,b)?;
+            errors["emptyPeak"]=json!(peak);
+            errors["emptyEnergy"]=json!(energy);
+        }
         Ok(json!({"revision":self.source.revision(),"outputDigest":output,"errors":errors,
             "independentMeasurement":operative::digest_metered("phone-instance-measurement/1",&measured,&mut |n|b.charge(n,0))?,
             "canonicalWrite":false,"qualityAccepted":false}))
@@ -187,5 +225,23 @@ mod tests{
         assert!(grid(&target,&mut b).is_err());
         target["grid"]=json!(["0110","0220"]);
         assert_eq!(grid(&target,&mut b).unwrap().ids.len(),2);
+        target["condition"]=json!("mixed-roster");
+        assert!(grid(&target,&mut b).is_err());
+        target["identity"]=json!("CH-1");
+        assert_eq!(grid(&target,&mut b).unwrap().ids.len(),2);
+        target["condition"]=json!("empty-scene");
+        target["identity"]=json!("-");
+        assert!(grid(&target,&mut b).is_err());
+        target["grid"]=json!(["00","00"]);
+        assert!(grid(&target,&mut b).unwrap().ids.is_empty());
+    }
+    #[test] fn quiet_slots_cannot_hide_a_concentrated_false_alarm(){
+        let stop=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&stop);
+        let single=empty_support(&json!([-2.,3.,-4.]),1,3,&mut b).unwrap();
+        let extra=empty_support(&json!([-8.,-9.,-7.,-2.,3.,-4.]),2,3,&mut b).unwrap();
+        assert_eq!(single,extra);
+        assert!(single.0>0.95&&single.1>0.30);
+        assert!(empty_support(&json!([-2.,3.]),2,2,&mut b).is_err());
     }
 }

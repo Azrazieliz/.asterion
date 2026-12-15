@@ -3,6 +3,7 @@
 //! exported learned graphs; a caller cannot substitute weights or a decoder.
 use super::*;
 #[path="native_sound_controls.rs"]pub(super) mod controls;
+#[path="native_sound_pulse.rs"]mod pulse;
 use sha2::{Sha256,Digest as _};
 
 struct Layout{
@@ -158,11 +159,16 @@ impl NativeSession{
         }
         let layout=self.sound_sequence_layout(b)?;
         match q["mode"].as_str(){
+            Some("pulse")=>return pulse::render(self,q,&layout,b,cancel),
             Some("section")=>return controls::choose(self,q,&layout,b,cancel),
             Some("grid")=>return controls::grid(q,&layout,operative::field(q,"expected")?,b),
             _=>{}
         }
-        let Layout{frames,prefix,rate,channels,latent_channels,latent_frames,..}=layout;
+        if q.get("pulse").is_some(){return Err("E_TYPE: bar memory requires a matched Sound operation".into())}
+        self.sound_window(q,&layout,None,b,cancel)
+    }
+    fn sound_window(&self,q:&Value,layout:&Layout,guide:Option<&pulse::Reference>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let Layout{frames,prefix,rate,channels,latent_channels,latent_frames,..}=*layout;
         let samples=frames.checked_mul(channels).ok_or("E_LIMIT: Sound sample extent")?;
         let latent=latent_channels.checked_mul(latent_frames).ok_or("E_LIMIT: Sound latent extent")?;
         let slots=layout.context.checked_add(layout.score).and_then(|n|n.checked_mul(layout.width)).ok_or("E_LIMIT: Sound conditioned extent")?;
@@ -216,7 +222,7 @@ impl NativeSession{
             }
             b.output(&result)?;return Ok(result)
         }
-        if q["mode"]!="continue"{return Err("E_TYPE: Sound operation".into())}
+        if q["mode"]!="continue"&&q["mode"]!="pulse"{return Err("E_TYPE: Sound operation".into())}
         ctx["tokens"]=self.sound_sequence_tokens(&layout,phrase,layout.score,true,b)?.input;
         let mut condition=call("score-context",ctx,b)?;
         let mut args=json!({"native":condition["outputs"]["context"].take(),"native_mask":condition["outputs"]["mask"].take(),
@@ -250,6 +256,7 @@ impl NativeSession{
                 for i in 0..prefix{let t=i.min(prefix-1-i).min(taper)as f64/taper as f64;
                     for ch in 0..channels{padded[ch*frames+prefix+i]*=(gain*t*t*(3.-2.*t))as f32;}}
             }
+            if let Some(reference)=guide{reference.condition(&mut padded,&prior,layout,b)?;}
             let mut src=call("source-audio-context",json!({"media":{"shape":[1,channels,frames],"values":padded}}),b)?;
             args["source"]=src["outputs"]["latent"].take();
         }

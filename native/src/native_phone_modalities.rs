@@ -3,6 +3,11 @@
 //! Error axes are measured by the existing independent production observers.
 use super::*;
 
+pub(super) const ROSTER_CHECK:&str="protect-empty-scene-and-mixed-roster";
+pub(super) fn roster_extension(rows:&[Value])->bool{
+    rows.iter().any(|r|matches!(r["target"]["condition"].as_str(),Some("empty-scene"|"mixed-roster")))
+}
+
 pub(super) struct Scope {
     pub whole:bool, pub role:&'static str, pub metric:&'static str, pub check:&'static str,
     pub instrument:&'static str, pub profile:&'static str,
@@ -56,7 +61,11 @@ impl Scope{
         }
         if self.whole&&self.profile=="E05"{return Ok(BTreeSet::from(["window".into(),"development".into(),"reprise".into()]))}
         if self.whole&&self.profile=="E09"{return Ok(BTreeSet::from(["retained-composition".into(),"unfamiliar-composition".into()]))}
-        if self.whole&&self.profile=="E08"{return Ok(BTreeSet::from(["known-appearance".into(),"unknown-appearance".into(),"multiple-instances".into()]))}
+        if self.whole&&self.profile=="E08"{
+            let mut inventory=BTreeSet::from(["known-appearance".into(),"unknown-appearance".into(),"multiple-instances".into()]);
+            if roster_extension(rows){inventory.extend(["empty-scene".to_owned(),"mixed-roster".to_owned()]);}
+            return Ok(inventory)
+        }
         if self.whole&&self.profile=="E07"{
             let mut conditions=BTreeSet::from(["ordered-report".into(),"selected-revision".into()]);
             if rows.iter().any(|r|r["writing"].get("carryDigests").is_some()){conditions.insert(consequences::CONDITION.into());}
@@ -82,7 +91,8 @@ impl Scope{
             match operative::field(&row["target"],"condition")?{
                 "known-appearance"=>"known-appearance","unknown-appearance"=>"unknown-appearance",
                 "multiple-instances"=>"multiple-instances",
-                _=>return Err("E_TYPE: explicit known, unknown or multiple visible subjects".into())
+                "empty-scene"=>"empty-scene","mixed-roster"=>"mixed-roster",
+                _=>return Err("E_TYPE: label the visible subjects and approved roster coverage".into())
             }
         }else if self.whole&&self.profile=="E07"{
             if row["writing"].get("carryDigests").is_some(){consequences::CONDITION}
@@ -617,7 +627,13 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
             // Score the worst defensible loss, not a fitted point estimate
             // in an ambiguous range. The separate guard vetoes every miss.
             let geometry=bounded(x("visibleUpper")?);
-            if row["target"]["condition"]=="multiple-instances"{geometry}
+            if row["target"]["condition"]=="empty-scene"{
+                let peak=x("emptyPeak")?;let energy=x("emptyEnergy")?;
+                if x("completeInstances")?!=0.||peak>1.||energy>1.{
+                    return Err("E_EVIDENCE: complete negative frame required".into())
+                }
+                (geometry+peak+energy+bounded(x("unsupportedAppearance")?))/4.
+            }else if row["target"]["condition"]=="multiple-instances"{geometry}
             else{(geometry+bounded(x("unsupportedAppearance")?+x("appearanceMiss")?))*0.5}
         },
         "E08" if row["target"]["absent"]==true=>(x("absenceBrier")?+x("peakFalseAlarm")?)*0.5,
@@ -653,6 +669,9 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
                 guard(&["downstreamLoss"])?&&preserve(&instrument("E01",true)?,left,right)?)
         }
         if s.profile=="E08"{
+            if read(left,"completeInstances")?==0.||read(right,"completeInstances")?==0.{
+                if !guard(&["emptyPeak","emptyEnergy"])?{return Ok(false)}
+            }
             return Ok(read(left,"completeInstances")?==read(right,"completeInstances")?&&
                 clean(&["unassigned","unsupportedAppearance","appearanceMiss"])?&&
                 guard(&["visibleUpper","visibleLower","brierUpper","worstAssignment","overlap",
@@ -908,6 +927,33 @@ pub(super) fn writing_markers(row:&Value,excluded:&BTreeSet<String>,b:&mut Budge
     if row["textBytes"].as_u64().is_none_or(|v|v<1024){return Err("E_LIMIT: document output allowance".into())}
     markers.insert(format!("subject:{}",operative::digest("phone-controlled-events/1",&json!(chain))?));
     Ok(markers)
+}
+
+#[cfg(test)]
+mod identification_contract_tests{
+    use super::*;
+    #[test] fn negative_scenes_and_mixed_groups_are_new_joint_conditions(){
+        let sensor=instrument("E08",true).unwrap();
+        let scene=json!({"target":{"condition":"empty-scene"}});
+        assert_eq!(sensor.conditions(&[]).unwrap().len(),3);
+        let conditions=sensor.conditions(std::slice::from_ref(&scene)).unwrap();
+        assert!(conditions.len()==5&&conditions.contains("mixed-roster")&&conditions.contains("empty-scene"));
+        let old=json!({"verifiedExport":1,"completeInstances":0,"visibleUpper":0.2,"visibleLower":0.2,
+            "brierUpper":0.2,"worstAssignment":0.2,"emptyPeak":0.4,"emptyEnergy":0.15,
+            "unassigned":0,"unsupportedAppearance":0,"appearanceMiss":0,"overlap":0,
+            "leftContained":0,"rightContained":0,"displacementX":0,"displacementY":0});
+        assert!(preserve(&sensor,&old,&old).unwrap());
+        let mut shifted=old.clone();
+        shifted["emptyEnergy"]=json!(0.01);
+        shifted["emptyPeak"]=json!(0.41);
+        assert!(loss(&sensor,&shifted,&scene).unwrap()<loss(&sensor,&old,&scene).unwrap());
+        assert!(!preserve(&sensor,&old,&shifted).unwrap());
+        shifted["emptyPeak"]=json!(0.1);
+        shifted["unsupportedAppearance"]=json!(1);
+        assert!(!preserve(&sensor,&old,&shifted).unwrap());
+        shifted["emptyPeak"]=Value::Null;
+        assert!(loss(&sensor,&shifted,&scene).is_err());
+    }
 }
 
 #[cfg(test)]
