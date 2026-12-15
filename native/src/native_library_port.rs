@@ -6,6 +6,15 @@ use super::*;
 pub(crate) type EmbeddedLibrary = Arc<dyn Fn(&str,u32)->Result<String> + Send + Sync>;
 
 impl NativeSession {
+    #[cfg(target_os="android")]
+    pub(crate) fn review_record_revision(&self)->Result<String>{
+        if self.edit||self.output_only||!self.compute||self.source.reader.authority()!=AuthorityState::Authorized||
+            self.competence_authorities.is_none()||self.embedded_library.is_none(){
+            return Err("E_PERMISSION: read-only embedded producer and independent enrollment required".into())
+        }
+        Ok(self.source.revision().to_owned())
+    }
+
     pub(crate) fn bind_embedded_library(&mut self, port:EmbeddedLibrary)->Result<()> {
         if self.output_only||!self.compute{
             return Err("E_PERMISSION: embedded Library binding requires a trusted compute session".into());

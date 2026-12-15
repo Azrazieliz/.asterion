@@ -228,29 +228,94 @@ pub(crate) fn voice(rows:&[Bands])->Result<Value>{
     if targets.iter().all(Option::is_none){return Err("E_CONFLICT: vocal spectral ranges disagree".into())}
     Ok(json!({"kind":"VocalEnvelope","target":targets}))
 }
-// Estimate periodic support on the observed signal, independently of
-// the requested voice. Preserve noisy consonants and sudden attacks.
-fn voicing(mono:&[f64],rate:u32,b:&mut Budget<'_>)->Result<Vec<f64>>{
+// Caller owns and accounts for the planar tensor. Borrow it rather
+// than cloning a sample per frame. Fold channels in their original order
+// so each hop, the last partial hop and the global denominator retain the
+// semantics of contour()/measure() on a materialized mono recording.
+struct Planar<'a>{values:&'a [Value],frames:usize,channels:usize}
+impl Planar<'_>{
+    fn mono(&self,index:usize)->Result<f64>{
+        let mut sum=0.;
+        for channel in 0..self.channels{
+            let v=self.values[channel*self.frames+index].as_f64()
+                .filter(|v|v.is_finite()&&v.abs()<1e12).ok_or("E_NUMERIC: audio")?;
+            sum+=v/self.channels as f64;
+        }
+        Ok(sum)
+    }
+    fn survey(&self,rate:u32,vocal:bool,dynamic:bool,b:&mut Budget<'_>)->Result<(Bands,Vec<f64>)>{
+        let step=rate as usize/100;
+        let mut levels=Vec::new();let mut local=0.;let mut total=0.;
+        if dynamic{levels.try_reserve_exact(self.frames/step)?;}
+        let mut filter=split(rate);let mut bands=[0.;4];
+        for i in 0..self.frames{
+            if i%4096==0{b.check()?}
+            let x=self.mono(i)?;
+            if vocal{
+                let y=filter(x);
+                for j in 0..4{bands[j]+=y[j]*y[j];}
+            }
+            if dynamic{
+                let energy=x*x;
+                total+=energy;local+=energy;
+                if (i+1)%step==0{levels.push(local/step as f64);local=0.;}
+            }
+        }
+        if vocal{
+            let power=bands.iter().sum::<f64>();
+            if !power.is_finite()||power<1e-10{return Err("E_INCONCLUSIVE: no measurable audio".into())}
+            bands=bands.map(|v|0.5*libm::log((v/power).max(1e-8)));
+        }
+        if dynamic{
+            let rms=total/self.frames as f64;
+            let floor=(rms*1e-4).max(1e-15);
+            for (i,v) in levels.iter_mut().enumerate(){
+                if i%4096==0{b.check()?}
+                *v=0.5*libm::log((*v+floor)/(rms+floor));
+            }
+        }
+        Ok((bands,levels))
+    }
+}
+fn scratch(frames:usize,rate:u32,vocal:bool,dynamic:bool)->Result<u64>{
+    let hop=rate as usize/100;
+    let observations=if vocal{frames.div_ceil(hop)}else if dynamic{frames/hop}else{0};
+    let window=if vocal{frames.min(3*hop)}else{0};
+    (observations as u64).checked_add(window as u64).and_then(|n|n.checked_mul(8))
+        .and_then(|n|n.checked_add(65536)).ok_or_else(||"E_LIMIT: acoustic scratch".into())
+}
+
+// Estimate periodic support on exactly the same preceding, active and
+// following hops as the full-source algorithm. Reuse the overlap; each
+// frame is folded once in this pass, including the final partial hop.
+fn voicing(source:&Planar<'_>,rate:u32,b:&mut Budget<'_>)->Result<Vec<f64>>{
     let hop=rate as usize/100;
     let stride=(rate as usize/8000).max(1);
-    let mut support=Vec::with_capacity(mono.len()/hop+1);
-    for start in (0..mono.len()).step_by(hop){
-        let end=(start+hop).min(mono.len());
+    let mut support=Vec::new();support.try_reserve_exact(source.frames.div_ceil(hop))?;
+    let mut span=Vec::new();span.try_reserve_exact(source.frames.min(3*hop))?;
+    let mut origin=0;
+    for start in (0..source.frames).step_by(hop){
+        let end=(start+hop).min(source.frames);
+        let lo=start.saturating_sub(hop);let hi=(end+hop).min(source.frames);
         let mut best=0f64;
         b.charge(850000,0)?;
+        if lo>origin{
+            let skip=lo-origin;
+            span.copy_within(skip..,0);span.truncate(span.len()-skip);
+            origin=lo;
+        }
+        for i in lo+span.len()..hi{span.push(source.mono(i)?);}
         let mut rise=0.;let mut before=0.;
-        for i in start..end{
-            rise+=mono[i]*mono[i];
-            if i>=hop{before+=mono[i-hop]*mono[i-hop];}
+        for i in start-lo..end-lo{
+            rise+=span[i]*span[i];
+            if i>=hop{before+=span[i-hop]*span[i-hop];}
         }
         let attack=if start==0{1.}else{libm::sqrt((before+1e-9)/(rise+1e-9)).min(1.)};
-        let lo=start.saturating_sub(hop);
-        let hi=(end+hop).min(mono.len());
         for lag in (rate as usize/650..=rate as usize/70).step_by(stride){
-            if hi-lo<lag+hop{break}
+            if span.len()<lag+hop{break}
             let (mut aa,mut zz,mut az)=(0.,0.,0.);
-            for i in (lo+lag+1..hi).step_by(stride){
-                let a=mono[i]-mono[i-1];let z=mono[i-lag]-mono[i-lag-1];
+            for i in (lag+1..span.len()).step_by(stride){
+                let a=span[i]-span[i-1];let z=span[i-lag]-span[i-lag-1];
                 aa+=a*a;zz+=z*z;az+=a*z;
             }
             best=best.max(2.*az/(aa+zz+1e-10));
@@ -359,13 +424,26 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
     }
     let shape=tensor["shape"].as_array().filter(|s|s.len()==3&&s[0]==1).ok_or("E_SHAPE: audio tensor")?;
     let channels=shape[1].as_u64().filter(|n|(1..=32).contains(n)).ok_or("E_SHAPE: channels")? as usize;
-    let n=shape[2].as_u64().filter(|n|(1..=1<<24).contains(n)).ok_or("E_SHAPE: samples")? as usize;
-    if n as u64*16+65536>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: acoustic study".into())}
-    let values=tensor["values"].as_array_mut().filter(|v|v.len()==channels*n).ok_or("E_TYPE: audio extent")?;
-    b.charge(values.len()as u64*96,0)?;
-    let mut mono=vec![0.;n];
-    for (i,x) in values.iter().enumerate(){mono[i%n]+=x.as_f64().filter(|v|v.is_finite()&&v.abs()<1e12).ok_or("E_NUMERIC: audio")?/channels as f64;}
-    let current=if vocal{measure(&mono,rate,b)?}else{[0.;4]};
+    let n=usize::try_from(shape[2].as_u64().filter(|n|*n>0).ok_or("E_SHAPE: samples")?)?;
+    let extent=channels.checked_mul(n).ok_or("E_LIMIT: planar sample extent")?;
+    let values=tensor["values"].as_array_mut().filter(|v|v.len()==extent).ok_or("E_TYPE: audio extent")?;
+    let exponent=if !vocal&&model.get("levelExponent").is_some(){
+        model["levelExponent"].as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_RANGE: acoustic dynamics")?*gain
+    }else{0.};
+    let attack=if vocal{0.}else{attack_exponent(model)?*gain};
+    let release=if vocal{0.}else{release_exponent(model)?*gain};
+    let dynamic=exponent!=0.||attack!=0.||release!=0.;
+    if dynamic&&n/(rate as usize/100)<2{return Err("E_CAPACITY: auditory dynamics need two 10 ms windows".into())}
+    if scratch(n,rate,vocal&&gain!=0.,dynamic)? > b.limits.memory_bytes{
+        return Err("E_RESOURCE_EXHAUSTED: acoustic observations and rolling window".into())
+    }
+    let per_sample=96u64+(if release!=0.{32}else{0})+(if attack!=0.{16}else{0});
+    let per_frame=if dynamic{120}else if vocal{70}else{0};
+    let work=(extent as u64).checked_mul(per_sample)
+        .and_then(|w|w.checked_add((n as u64).checked_mul(per_frame)?)).ok_or("E_LIMIT: acoustic work")?;
+    b.charge(work,0)?;
+    let source=Planar{values:values.as_slice(),frames:n,channels};
+    let (current,levels)=source.survey(rate,vocal,dynamic,b)?;
     let params=model[if vocal{"target"}else{"offset"}].as_array().filter(|a|a.len()==4).ok_or("E_TYPE: four band law")?;
     let mut gains=[1.;4];
     for k in 0..4{
@@ -373,21 +451,8 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         let delta=params[k].as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: acoustic parameter")?-current[k];
         gains[k]=libm::exp(gain*delta.clamp(-0.69,0.69));
     }
-    let exponent=if !vocal&&model.get("levelExponent").is_some(){
-        model["levelExponent"].as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_RANGE: acoustic dynamics")?*gain
-    }else{0.};
-    let attack=if vocal{0.}else{attack_exponent(model)?*gain};
-    let release=if vocal{0.}else{release_exponent(model)?*gain};
-    let levels=if exponent!=0.||attack!=0.||release!=0.{
-        b.charge(n as u64*120,0)?;
-        if release!=0.{b.charge(values.len()as u64*32,0)?;}
-        if attack!=0.{b.charge(values.len()as u64*16,0)?;}
-        let v=contour(&mono,rate);
-        if v.len()<2{return Err("E_CAPACITY: auditory dynamics need two 10 ms windows".into())}
-        v
-    }else{Vec::new()};
     if gain==0.{return Ok(tensor)}
-    let periodic=if vocal{voicing(&mono,rate,b)?}else{Vec::new()};
+    let periodic=if vocal{voicing(&source,rate,b)?}else{Vec::new()};
     let step=(rate/100) as f64;
     for channel in values.chunks_exact_mut(n){
         let mut filter=split(rate);
@@ -419,6 +484,41 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
 #[cfg(test)]
 mod transient_tests{
     use super::*;
+
+    #[test]
+    fn bounded_planar_observations_preserve_fold_order_and_partial_hops(){
+        use std::sync::atomic::AtomicBool;
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:300_000_000,..Default::default()},&cancel);
+        let frames=1_823;
+        let signal=(0..frames*2).map(|i|json!((i as f64*0.032).sin()*0.71)).collect::<Vec<_>>();
+        let mono=(0..frames).map(|i|signal[i].as_f64().unwrap()/2.+signal[i+frames].as_f64().unwrap()/2.).collect::<Vec<_>>();
+        let source=Planar{values:&signal,frames,channels:2};
+        for rate in [8_000,11_025,16_000,44_100,192_000]{
+            let hop=rate as usize/100;
+            let (bands,_)=source.survey(rate,true,false,&mut b).unwrap();
+            assert_eq!(bands,measure(&mono,rate,&mut b).unwrap());
+            assert_eq!(source.survey(rate,false,true,&mut b).unwrap().1,contour(&mono,rate));
+            let support=voicing(&source,rate,&mut b).unwrap();
+            assert_eq!(support.len(),frames.div_ceil(hop));
+            for (k,&value) in support.iter().enumerate(){
+                // An independently cut three-hop neighbourhood must yield
+                // the same middle support as the corresponding full stream.
+                if k==0{continue}
+                let lo=(k-1)*hop;let hi=((k+2)*hop).min(frames);
+                let clip=mono[lo..hi].iter().map(|v|json!(v)).collect::<Vec<_>>();
+                let local=Planar{values:&clip,frames:hi-lo,channels:1};
+                assert_eq!(value,voicing(&local,rate,&mut b).unwrap()[1]);
+            }
+        }
+    }
+    #[test]
+    fn acoustic_admission_charges_a_full_clock_and_only_live_frame_context(){
+        let frames=(1usize<<24)+1;
+        assert_eq!(scratch(frames,16_000,false,false).unwrap(),65536);
+        assert_eq!(scratch(frames,16_000,false,true).unwrap(),65536+8*(frames/160)as u64);
+        assert_eq!(scratch(frames,16_000,true,false).unwrap(),65536+8*(480+frames.div_ceil(160))as u64);
+    }
 
     #[test]
     fn release_detector_observes_new_tails_and_resets_on_silence(){

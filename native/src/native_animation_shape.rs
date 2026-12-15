@@ -135,6 +135,20 @@ mod tests{
         let animated=Blend{brush:p,weight:0.25};
         assert_eq!(animated.apply(ZERO).unwrap(),[0.,0.125,0.]);
     }
+    #[test]fn validate_rest_support_and_reject_a_fold_or_wrong_vertex(){
+        let mut row=json!({"schema":"e04.rest-sculpt/1","vertex":1,"vertices":3,"rest":[1.,0.,0.],
+            "radius":0.5,"span":4.0,"offset":[0.,0.25,0.],"keys":[[0,0.],[4,1.]]});
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let shape=Shape::read(&row,5,&mut b).unwrap();
+        assert_eq!(shape.brush.delta([1.,0.,0.]),[0.,0.5,0.]);
+        assert!(Shape::read(&row,4,&mut b).is_err());
+        row["vertex"]=json!(3);
+        assert!(Shape::read(&row,5,&mut b).is_err());
+        row["vertex"]=json!(1);
+        row["offset"]=json!([0.4,0.4,0.]);
+        assert!(Shape::read(&row,5,&mut b).is_err());
+    }
     #[test]fn local_weights_advance_across_window_boundaries(){
         let shape=Shape{brush:brush(),samples:vec![(4,1.),(8,0.5)]};
         assert!(shape.changes(true));

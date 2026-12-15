@@ -6,7 +6,7 @@ use super::*;
 
 pub(crate) fn header(
     source:&[u8],body:usize,joints:usize,targets:&[usize],count:usize,end:f32,tail:usize,
-    b:&mut Budget,c:&AtomicBool
+    shape:Option<(usize,[f32;3])>,b:&mut Budget,c:&AtomicBool
 )->Result<Vec<u8>>{
     let remaining=b.max_bytes.saturating_sub(b.live_bytes);
     let mut limits=crate::operative::Limits::default();
@@ -22,31 +22,55 @@ pub(crate) fn header(
         doc.get("animations").is_some()||doc["nodes"][0]["skin"]!=0||
         doc["skins"][0]["joints"].as_array().is_none_or(|a|a.len()!=joints)||
         doc["asset"]!=json!({"version":"2.0","generator":"Asterion native owned output"})||
-        count<3||end<=0.||!end.is_finite()||targets.is_empty()||targets.len()>joints{
+        count<3||end<=0.||!end.is_finite()||(targets.is_empty()&&shape.is_none())||targets.len()>joints{
         return Err("E_BINDING: E04 needs a completed direct-pivot GLB and a moving clip".into())
     }
+    if let Some((vertices,delta))=shape{
+        let prim=&doc["meshes"][0]["primitives"][0];
+        if vertices<3||prim.get("targets").is_some()||doc["meshes"][0].get("weights").is_some()||
+            prim["attributes"]["POSITION"]!=0||prim["attributes"]["NORMAL"]!=1||
+            doc["accessors"][0]["count"]!=vertices||doc["accessors"][1]["count"]!=vertices||
+            delta.iter().any(|v|!v.is_finite())||delta==[0.;3]{
+            return Err("E_BINDING: shape must preserve the measured E03 rest layout".into())
+        }
+    }
     let mut offset=body;
-    let mut append=|width:usize|->Result<usize>{
-        let bytes=count.checked_mul(width*4).ok_or("E_LIMIT: E04 clip accessor")?;
+    let mut append=|width:usize,rows:usize,clock:bool|->Result<usize>{
+        let bytes=rows.checked_mul(width*4).ok_or("E_LIMIT: E04 clip accessor")?;
         let views=doc["bufferViews"].as_array_mut().ok_or("E_TYPE: E04 GLB views")?;
         let view=views.len();
         views.push(json!({"buffer":0,"byteOffset":offset,"byteLength":bytes}));
         offset=offset.checked_add(bytes).ok_or("E_LIMIT: E04 GLB offset")?;
         let fields=doc["accessors"].as_array_mut().ok_or("E_TYPE: E04 GLB accessors")?;
         let index=fields.len();
-        fields.push(if width==1{
-            json!({"bufferView":view,"componentType":5126,"type":"SCALAR","count":count,"min":[0.0],"max":[end]})
-        }else{json!({"bufferView":view,"componentType":5126,"type":"VEC4","count":count})});
+        let schema=match width{1=>"SCALAR",3=>"VEC3",4=>"VEC4",_=>return Err("E_SHAPE: GLB sample width".into())};
+        let mut accessor=json!({"bufferView":view,"componentType":5126,"type":schema,"count":rows});
+        if clock{accessor["min"]=json!([0.0]);accessor["max"]=json!([end]);}
+        fields.push(accessor);
         Ok(index)
     };
-    let clock=append(1)?;
+    let clock=append(1,count,true)?;
     let mut samplers=Vec::with_capacity(targets.len());let mut channels=Vec::with_capacity(targets.len());
     for (i,&target) in targets.iter().enumerate(){
         b.charge(2048,c)?;
-        let lane=append(4)?;
+        let lane=append(4,count,false)?;
         if target>=joints||i>0&&targets[i-1]>=target{return Err("E_BINDING: E04 animation palette".into())}
         samplers.push(json!({"input":clock,"output":lane,"interpolation":"STEP"}));
         channels.push(json!({"sampler":i,"target":{"node":target+1,"path":"rotation"}}));
+    }
+    if let Some((vertices,push))=shape{
+        b.charge(8192,c)?;
+        let weight=append(1,count,false)?;
+        let positions=append(3,vertices,false)?;
+        let normals=append(3,vertices,false)?;
+        // Exact extrema. One vertex is the center and at least one lies
+        // outside support by construction. The host rereads both endpoints.
+        doc["accessors"][positions]["min"]=json!(push.map(|x|x.min(0.0)));
+        doc["accessors"][positions]["max"]=json!(push.map(|x|x.max(0.0)));
+        doc["meshes"][0]["primitives"][0]["targets"]=json!([{"POSITION":positions,"NORMAL":normals}]);
+        doc["meshes"][0]["weights"]=json!([0.0]);
+        samplers.push(json!({"input":clock,"output":weight,"interpolation":"STEP"}));
+        channels.push(json!({"sampler":targets.len(),"target":{"node":0,"path":"weights"}}));
     }
     if offset.checked_sub(body)!=Some(tail){return Err("E_INTEGRITY: E04 binary tail extent".into())}
     for &target in targets{
@@ -70,7 +94,8 @@ pub(crate) fn header(
     let check:Value=serde_json::from_slice(raw)?;
     if check!=doc{return Err("E_EXPORT: E04 GLB numeric or document roundtrip".into())}
     let clip=parsed.animations().next().ok_or("E_EXPORT: E04 clip")?;
-    if clip.channels().len()!=targets.len()||clip.samplers().len()!=targets.len(){
+    let tracks=targets.len()+usize::from(shape.is_some());
+    if clip.channels().len()!=tracks||clip.samplers().len()!=tracks{
         return Err("E_EXPORT: E04 sampled clip channels".into())
     }
     for (channel,&target) in clip.channels().zip(targets){
@@ -85,6 +110,30 @@ pub(crate) fn header(
             input.dimensions()!=gltf::accessor::Dimensions::Scalar||
             input.data_type()!=gltf::accessor::DataType::F32||output.data_type()!=gltf::accessor::DataType::F32{
             return Err("E_EXPORT: E04 rotation channel no longer matches its signed sample clock".into())
+        }
+    }
+    if let Some((vertices,_))=shape{
+        let mesh=parsed.meshes().next().ok_or("E_EXPORT: E04 rest surface")?;
+        let primitive=mesh.primitives().next().ok_or("E_EXPORT: E04 rest primitive")?;
+        let target=primitive.morph_targets().next().ok_or("E_EXPORT: E04 shape")?;
+        let channel=clip.channels().nth(targets.len()).ok_or("E_EXPORT: E04 blend track")?;
+        let lane=channel.sampler();
+        if mesh.weights()!=Some(&[0.0][..])||primitive.morph_targets().len()!=1||
+            target.tangents().is_some()||channel.target().node().index()!=0||
+            channel.target().property()!=gltf::animation::Property::MorphTargetWeights||
+            lane.interpolation()!=gltf::animation::Interpolation::Step||
+            lane.input().index()!=clock||lane.input().count()!=count||lane.output().count()!=count||
+            lane.input().data_type()!=gltf::accessor::DataType::F32||lane.output().data_type()!=gltf::accessor::DataType::F32||
+            lane.input().dimensions()!=gltf::accessor::Dimensions::Scalar||
+            lane.output().dimensions()!=gltf::accessor::Dimensions::Scalar{
+            return Err("E_EXPORT: E04 blend weight clock or rest effect changed".into())
+        }
+        for field in [target.positions(),target.normals()]{
+            let v=field.ok_or("E_EXPORT: E04 target requires position and normal deltas")?;
+            if v.count()!=vertices||v.dimensions()!=gltf::accessor::Dimensions::Vec3||
+                v.data_type()!=gltf::accessor::DataType::F32{
+                return Err("E_EXPORT: E04 target layout changed".into())
+            }
         }
     }
     Ok(prefix)

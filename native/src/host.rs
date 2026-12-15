@@ -544,6 +544,8 @@ fn parse_json(bytes:&[u8],limits:crate::operative::Limits,cancel:&AtomicBool)->R
 /// Its envelope uses the existing host default grant before any Value tree is
 /// allocated. Per-operation resource settings remain separately validated.
 pub(crate) fn parse_control(bytes:&[u8])->Result<Value>{parse_json(bytes,crate::operative::Limits::default(),&AtomicBool::new(false))}
+#[cfg(any(target_os="android",test))]
+#[path="native_review_wire.rs"]pub(crate) mod review_wire;
 fn validate_request_extent(bytes:&[u8],q:&Value)->Result<()>{
     if bytes.len()>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask")){
         return Err("E_LIMIT: ordinary native request".into());
@@ -586,7 +588,7 @@ fn reply_work_grant(maximum:u64,already:u64,output:u64)->Result<(u64,u64)>{
 /// serialization share both the work grant and the same session lock.
 pub(crate) fn request_encoded(id:u64,bytes:&[u8],transfer_copies:u64)->Result<EncodedReply>{
     let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL")?;host.cancel.store(false,Ordering::Relaxed);
-    request_encoded_locked(&host,&mut state,bytes,transfer_copies,0,0)
+    request_encoded_locked(&host,&mut state,bytes,transfer_copies,0,0,validate_request_extent)
 }
 #[cfg(target_os="android")]
 pub(crate) fn request_encoded_transfer(id:u64,source_memory:u64,transfer_work:u64,
@@ -597,17 +599,17 @@ pub(crate) fn request_encoded_transfer(id:u64,source_memory:u64,transfer_work:u6
     let text=convert()?;
     // Charge peak conversion extent while materializing. Keep a conservative
     // charge for the JNI input when the response crosses the boundary too.
-    request_encoded_locked(&host,&mut state,text.as_bytes(),6,source_memory,transfer_work)
+    request_encoded_locked(&host,&mut state,text.as_bytes(),6,source_memory,transfer_work,validate_request_extent)
 }
 fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copies:u64,
-    source_memory:u64,transfer_work:u64)->Result<EncodedReply>{
+    source_memory:u64,transfer_work:u64,validate:impl FnOnce(&[u8],&Value)->Result<()>)->Result<EncodedReply>{
     if !(1..=6).contains(&transfer_copies){return Err("E_INTERNAL: host response transfer allowance".into());}
     let limits=parse_limits(state)?;
     let mut parser_limits=limits.clone();
     parser_limits.memory_bytes=parser_limits.memory_bytes.checked_sub(source_memory).ok_or("E_RESOURCE_EXHAUSTED: FFI input and parser memory")?;
     parser_limits.work=parser_limits.work.checked_sub(transfer_work).ok_or("E_RESOURCE_EXHAUSTED: FFI input and parser work")?;
     let(q,parse_work)=parse_json_metered(bytes,parser_limits,&host.cancel)?;
-    validate_request_extent(bytes,&q)?;
+    validate(bytes,&q)?;
     let reply_maximum=match q.get("maximumReplyBytes"){
         Some(value)=>value.as_u64().filter(|bytes|*bytes>0).ok_or("E_TYPE: positive host reply transfer grant")?,None=>u64::MAX,
     };

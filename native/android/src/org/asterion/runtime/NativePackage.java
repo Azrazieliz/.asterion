@@ -86,6 +86,23 @@ public final class NativePackage implements Closeable {
         }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: native request envelope",error);}}
         return requestDirect(json);
     }
+    /** Typed, read-only transport for an independent certificate or diagnosis.
+     * Page boundaries do not alter the signed numeric representation. Neither
+     * files, paths, callbacks nor general host requests can use this port. */
+    public String verifyReviewRecord(byte[][] pages,int bytes,String sha256)throws IOException {
+        final int page=32768;
+        if(handle.get()==0||nexusLibrary==null||!nexusLibrary.isEmbedded()||canonicalActions!=null||
+            nexusAcquisition!=null||nexusResearch!=null||portraitReference!=null)
+            throw new IOException("E_PERMISSION: dedicated embedded review opening required");
+        if(bytes<1||bytes>(64<<20)||pages==null||pages.length!=(bytes-1)/page+1||
+            sha256==null||!sha256.matches("[0-9a-f]{64}"))
+            throw new IOException("E_SCHEMA: invalid review transfer extent");
+        for(byte[] block:pages)if(block==null||block.length!=page)
+            throw new IOException("E_SCHEMA: incomplete review page");
+        ForeignMemory.collect();
+        NativeAcceleration.enterWorker();
+        return verifyReviewRecord0(handle.get(),pages,bytes,sha256);
+    }
     String requestDirect(String json) throws IOException {
         ForeignMemory.collect();
         NativeAcceleration.enterWorker();
@@ -236,6 +253,7 @@ public final class NativePackage implements Closeable {
     private static native long open0(String path, String options) throws IOException;
     private static native void bindEmbeddedLibrary0(long handle, NexusLibraryPort library) throws IOException;
     private static native String request0(long handle, String request) throws IOException;
+    private static native String verifyReviewRecord0(long handle,byte[][] pages,int bytes,String digest)throws IOException;
     private static native int[] frame0(long handle, int width, int height) throws IOException;
     private static native int[] objectFrame0(long handle,String request,int width,int height) throws IOException;
     private static native byte[] range0(long handle, String name, long start, long end) throws IOException;

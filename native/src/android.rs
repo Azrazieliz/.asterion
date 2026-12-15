@@ -145,6 +145,29 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_request0(
     })
 }
 #[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_NativePackage_verifyReviewRecord0(
+    env:JNIEnv,_:JClass,id:jlong,pages:jni::objects::JObjectArray,length:jint,digest:JString,
+)->jstring{
+    use crate::host::review_wire;
+    use jni::objects::JByteArray;
+    boundary(env,|e|{
+        if pages.is_null(){return Err("E_TYPE: missing independent review pages".into())}
+        let count=usize::try_from(e.get_array_length(&pages)?)?;
+        let digest=bounded_string(e,&digest,64)?;
+        let response=review_wire::verify(u64::try_from(id)?,usize::try_from(length)?,count,&digest,|index,scratch|{
+            e.with_local_frame(4,|env|->Result<()>{
+                let page=JByteArray::from(env.get_object_array_element(&pages,jint::try_from(index)?)?);
+                if page.is_null()||usize::try_from(env.get_array_length(&page)?)?!=review_wire::PAGE{
+                    return Err("E_TYPE: independent review page extent changed".into())
+                }
+                env.get_byte_array_region(&page,0,scratch)?;
+                Ok(())
+            })
+        })?;
+        Ok(e.new_string(std::str::from_utf8(&response.bytes)?)?.into_raw())
+    })
+}
+#[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_NativePackage_range0(
     env: JNIEnv,
     _: JClass,
