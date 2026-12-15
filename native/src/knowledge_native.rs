@@ -213,16 +213,35 @@ pub fn character_correspondence(snapshot:&Value,q:&Value)->Result<Value>{
 
 /// Skinning changes task geometry only; canonical bind buffers and identities stay pinned.
 pub fn character_deform(snapshot:&Value,q:&Value)->Result<Value>{
-    let id=text(q,"mesh")?;let mesh=object(snapshot,id)?;let vertices=array(&mesh["vertices"])?;
-    let weights=array(&mesh["skinWeights"])?;if weights.len()!=vertices.len(){return Err("E_SHAPE: vertex skin weights".into());}
+    let cancel=std::sync::atomic::AtomicBool::new(false);
+    let mut b=crate::operative::Budget::new(crate::operative::Limits::default(),&cancel);
+    character_deform_bounded(snapshot,q,&mut b)
+}
+pub(crate) fn character_deform_bounded(snapshot:&Value,q:&Value,b:&mut crate::operative::Budget<'_>)->Result<Value>{
+    if q.get("expected").is_some_and(|v|v!=&snapshot["revision"]){return Err("E_REVISION_CONFLICT: Knowledge snapshot changed".into());}
+    let id=text(q,"mesh")?;let mesh=object(snapshot,id)?;
+    let vertices=mesh["vertices"].as_array().ok_or("E_TYPE: native skin vertices")?;
+    let weights=mesh["skinWeights"].as_array().ok_or("E_TYPE: native skin weights")?;
+    if weights.len()!=vertices.len(){return Err("E_SHAPE: vertex skin weights".into());}
+    b.check()?;
+    let memory=b.limits.memory_bytes;
+    let mesh_bytes=crate::native_program::value_bytes(mesh,memory,0)?;
+    let transform_bytes=crate::native_program::value_bytes(&q["transforms"],memory,0)?;
+    let workspace=mesh_bytes.checked_add(transform_bytes.checked_mul(3).ok_or("E_LIMIT: skin pose workspace")?)
+        .and_then(|v|v.checked_add((vertices.len()as u64).checked_mul(256)?))
+        .and_then(|v|v.checked_add(8192)).filter(|v|*v<=memory)
+        .ok_or("E_RESOURCE_EXHAUSTED: Character pose and output workspace")?;
+    b.charge(transform_bytes.div_ceil(32)+1,0)?;
     let transforms=keyed(&q["transforms"])?;let mut matrices=BTreeMap::new();
-    for (joint,value) in transforms{matrices.insert(joint,matrix(value.get("matrix").unwrap_or(&value))?);}
-    let mut out=Vec::with_capacity(vertices.len());
-    for (vertex,influences) in vertices.iter().zip(weights){
+    for(joint,value)in transforms{b.charge(16,0)?;matrices.insert(joint,matrix(value.get("matrix").unwrap_or(&value))?);}
+    let mut out=Vec::new();out.try_reserve_exact(vertices.len())?;
+    for(vertex,influences)in vertices.iter().zip(weights){
+        b.charge(1,0)?;
         let p=v3(vertex)?;let influences=array(influences)?;
         if influences.is_empty()||influences.len()>64{return Err("E_LIMIT: skin influences".into());}
         let mut total=0.;let mut point=[0.;3];
         for influence in influences{
+            b.charge(24,0)?;
             let weight=number(&influence["weight"])?;
             if !(0. ..=1.).contains(&weight){return Err("E_RANGE: skin weight".into());}
             let joint=text(influence,"joint")?;let matrix=*matrices.get(joint).ok_or("E_UNAVAILABLE: joint transform")?;
@@ -231,10 +250,16 @@ pub fn character_deform(snapshot:&Value,q:&Value)->Result<Value>{
         if (total-1.).abs()>1e-8{return Err("E_INVARIANT: skin weights must sum to one".into());}
         if point.iter().any(|n|!n.is_finite()){return Err("E_NUMERIC: deformation overflow".into());}out.push(point);
     }
+    b.charge(mesh_bytes.div_ceil(64)+1,0)?;
     let mut result=mesh.clone();result["vertices"]=json!(out);
+    let mut free=memory.checked_sub(workspace).ok_or("E_RESOURCE_EXHAUSTED: Character anchor workspace")?;
     let mut anchors=Vec::new();
     if let Some(edges)=knowledge(snapshot,"character")["correspondences"].as_array(){for edge in edges{
+        b.charge(1,0)?;
         if edge["representation"]!=id||edge["locator"]["kind"]!="triangle-barycentric"{continue;}
+        let extent=crate::native_program::value_bytes(edge,free,0)?.checked_add(512).ok_or("E_LIMIT: pose anchor extent")?;
+        free=free.checked_sub(extent).ok_or("E_RESOURCE_EXHAUSTED: Character anchor workspace")?;
+        b.charge(extent.div_ceil(32)+1,0)?;
         let triangle=edge["locator"]["triangle"].as_u64().ok_or("E_TYPE: correspondence triangle")? as usize;
         let face=mesh["faces"].as_array().and_then(|a|a.get(triangle)).ok_or("E_RANGE: correspondence triangle")?;
         let face=array(face)?;let bary=v3(&edge["locator"]["barycentric"])?;
@@ -1679,6 +1704,33 @@ pub(crate) fn character_graph_match_bounded(snapshot:&Value,q:&Value,authenticat
             json!({"position":position,"chosen":chosen})).collect::<Vec<_>>()})}else{Value::Null}}))
 }
 
+pub(crate) fn accepts_request(method:&str)->bool{
+    matches!(method,"characterCorrespondence"|"characterDeform"|"characterFit"|"characterGraphMatch"|
+        "methodologySelect"|"methodologyRewrite"|"methodologyPopulation"|"themeResolve"|"themeImpact"|
+        "styleTransform"|"artistCompose"|"motionEvaluate"|"motionCompose"|"taxonomyTraverse"|"taxonomyNarrow")
+}
+pub(crate) fn retained_analytic_ids(snapshot:&Value,q:&Value,b:&mut crate::operative::Budget<'_>)->Result<BTreeSet<String>>{
+    let mut ids=BTreeSet::new();
+    match q["method"].as_str(){
+        Some("characterDeform")=>{ids.insert(text(q,"mesh")?.to_owned());},
+        Some("characterCorrespondence")=>{
+            let feature=text(q,"feature")?;
+            for edge in array(&knowledge(snapshot,"character")["correspondences"])?{
+                b.charge(1,0)?;
+                if edge["feature"]==feature&&(q.get("representation").is_none()||edge["representation"]==q["representation"]){
+                    let id=text(edge,"representation")?;
+                    let after=(ids.len()as u64+1).checked_mul(4608).ok_or("E_LIMIT: correspondence candidates")?;
+                    if !ids.contains(id){
+                        if after>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: correspondence selectors".into());}
+                        ids.insert(id.to_owned());
+                    }
+                }
+            }
+        },
+        _=>{},
+    }Ok(ids)
+}
+
 pub fn request(snapshot:&Value,q:&Value)->Result<Value>{
     if let Some(expected)=q.get("expected"){if expected!=&snapshot["revision"]{return Err("E_REVISION_CONFLICT: Knowledge snapshot changed".into());}}
     match text(q,"method")?{
@@ -1722,5 +1774,31 @@ mod character_fit_budget_fixtures{
         cancel.store(true,Ordering::Release);
         let mut stopped=Budget::new(Limits::default(),&cancel);
         assert!(character_fit_bounded(&snapshot,&q,&mut stopped).unwrap_err().to_string().contains("E_CANCELLED"));
+    }
+}
+
+
+#[cfg(test)]
+mod character_deform_budget_fixtures{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn posed_vertices_are_metered_and_leave_the_exact_base_mesh_unchanged(){
+        use crate::operative::{Budget,Limits};
+        let snapshot=json!({"revision":"v","namespace":"n","objects":{
+            "mesh":{"payload":{"vertices":[[1,2,3]],"skinWeights":[[{"joint":"a","weight":1}]],
+                "faces":[]}}
+        }});
+        let q=json!({"method":"characterDeform","expected":"v","mesh":"mesh","transforms":{
+            "a":{"matrix":[[1,0,0,2],[0,1,0,4],[0,0,1,6],[0,0,0,1]]}
+        }});
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&cancel);
+        let result=character_deform_bounded(&snapshot,&q,&mut b).unwrap();
+        assert_eq!(result["native"]["vertices"][0],json!([3.0,6.0,9.0]));
+        assert_eq!(result["receiverModified"],false);
+        assert_eq!(snapshot["objects"]["mesh"]["payload"]["vertices"][0],json!([1,2,3]));
+        let mut denied=Budget::new(Limits{work:1,..Default::default()},&cancel);
+        assert!(character_deform_bounded(&snapshot,&q,&mut denied).unwrap_err().to_string().contains("E_RESOURCE_EXHAUSTED"));
     }
 }

@@ -1919,7 +1919,42 @@ impl NativeSession {
                 result["budget"]=b.receipt();
                 Ok(result)
             },
-            _=>crate::knowledge_native::request(&self.snapshot_metered(&mut b,Some(cancel.clone()))?,&q),
+            _=>{
+                if !crate::knowledge_native::accepts_request(&method){return Err("E_OPERATION: native Knowledge request".into());}
+                if self.foreign_request(&q){return Err("E_STALE: open the exact native Knowledge revision for this analytic operation".into());}
+                // Analytic calls never consult contextual offers. Avoid
+                // allocating or consuming an attached foreign capability in
+                // order to inspect an unrelated local retained calculation.
+                let cap=b.limits.memory_bytes;
+                let mut view=self.snapshot_source_bounded(&self.source,None,&mut b)?;
+                let extent=crate::native_program::value_bytes(&view,cap,0)?;
+                let _projection=self.reserve_external(extent)?;
+                let available=cap.checked_sub(extent).ok_or("E_RESOURCE_EXHAUSTED: analytic Knowledge projection")?;
+                let ids=b.with_memory_cap(available,|b|crate::knowledge_native::retained_analytic_ids(&view,&q,b))?;
+                let mut used=0u64;
+                for id in &ids{
+                    b.check()?;
+                    if let Some(record)=self.generated.get(id){
+                        let extent=crate::native_program::value_bytes(record,available,0)?
+                            .checked_add(id.len()as u64+512).ok_or("E_LIMIT: retained analytic input")?;
+                        used=used.checked_add(extent).filter(|v|*v<=available).ok_or("E_RESOURCE_EXHAUSTED: selected native analytic inputs")?;
+                        b.charge(extent.div_ceil(32)+1,0)?;
+                    }
+                }
+                let _retained=if used==0{None}else{Some(self.reserve_external(used)?)};
+                for id in ids{
+                    b.check()?;
+                    if let Some(record)=self.generated.get(&id){view["objects"][&id]=record.clone();}
+                }
+                let available=available.checked_sub(used).filter(|v|*v>0).ok_or("E_RESOURCE_EXHAUSTED: remaining analytic work memory")?;
+                let result=b.with_memory_cap(available,|b|{
+                    b.check()?;
+                    let result=if method=="characterDeform"{crate::knowledge_native::character_deform_bounded(&view,&q,b)?}
+                        else{crate::knowledge_native::request(&view,&q)?};
+                    b.output(&result)?;Ok(result)
+                })?;
+                Ok(result)
+            },
         }
     }
     fn graph_match(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
