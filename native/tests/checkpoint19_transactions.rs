@@ -193,12 +193,15 @@ fn joint_current_resolution_blocks_partial_delivery_and_requires_both_actual_sou
     let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
     let keys=BTreeMap::from([(a.namespace.to_string(),vec![hex(&a.key.verifying_key().to_bytes())]),(b.namespace.to_string(),vec![hex(&b.key.verifying_key().to_bytes())])]);
     let files_a=BTreeMap::from([(a.namespace.to_string(),a.path.clone())]);let files_b=BTreeMap::from([(b.namespace.to_string(),b.path.clone())]);
-    let mut coherent_limits=Limits::default();coherent_limits.work=200_000_000;
+    // A joint read verifies both participants' signed source and closure under one grant.
+    let coherent_limits=transaction_limits();
     let q=json!({"operation":"coherentState","journal":path_a,"participant":"store-a","files":files_a,"trustedKeys":keys,"budget":coherent_limits,
         "coordinators":[a.namespace.to_string()],"transaction":"joint-current","coordinatorJournal":path_a,"participants":{
             "store-a":{"journal":path_a,"files":files_a},"store-b":{"journal":path_b,"files":files_b}}});
     assert!(asterion_store::native_transactions::request(&q,&cancel).unwrap_err().to_string().contains("E_PENDING"));
     jb.decide(&receipt(&vb)?,&ab)?;
+    let mut underfunded=q.clone();underfunded["budget"]=serde_json::to_value(Limits::default())?;
+    assert!(asterion_store::native_transactions::request(&underfunded,&cancel).unwrap_err().to_string().contains("E_RESOURCE_EXHAUSTED"));
     let current=asterion_store::native_transactions::request(&q,&cancel)?;assert_eq!(current["status"],"coherent_current");assert!(current.get("epoch").is_none());
     assert_eq!(current["heads"][a.namespace.to_string()],a.new.to_string());assert_eq!(current["heads"][b.namespace.to_string()],b.new.to_string());
     assert_eq!(current["participants"]["store-a"]["vector"]["transaction"],"joint-current");
@@ -539,7 +542,7 @@ fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordi
     let pb=proposal("remote-common",jb.current()?,&b,&[&b],&a)?;
     let mut aa=admission(&[&a,&b],&a);aa.participant="store-a".into();
     let mut ab=admission(&[&a,&b],&a);ab.participant="store-b".into();
-    let cancel=AtomicBool::new(false);let mut limits=Limits::default();limits.work=200_000_000;
+    let cancel=AtomicBool::new(false);let limits=transaction_limits();
     // The two independently authorized participants have independent work
     // budgets, exactly as their later request boundaries do.
     let mut budget=Budget::new(limits.clone(),&cancel);
@@ -688,6 +691,7 @@ fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordi
     advance.heads.insert(a.namespace.to_string(),next_a.to_string());
     let mut body=serde_json::to_value(&advance)?;body.as_object_mut().ok_or("later proposal")?.remove("authority");
     advance.authority=json!({"grants":[{"namespace":a.namespace.to_string(),"proof":proof(&a.key,"transaction-proposal",&body)?}]});
+    let mut budget=Budget::new(limits.clone(),&cancel);
     let advance_vote=ja.prepare(&advance,&aa,&mut budget)?;
     let mut later=decision(&advance,&advance_vote,&a,Decision::Commit)?;
     later.participants=BTreeMap::from([("store-a".into(),advance_vote)]);
