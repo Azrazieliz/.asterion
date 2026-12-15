@@ -81,17 +81,18 @@ pub(crate) fn rational(value:&Value)->Result<(u64,u64)>{
     let denominator=value["denominator"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: positive frame duration denominator")?;
     if numerator==0{return Err("E_TYPE: positive frame duration".into());}let(mut a,mut d)=(numerator,denominator);while d!=0{let r=a%d;a=d;d=r;}Ok((numerator/a,denominator/a))
 }
+#[path="owned_codec_apng.rs"]pub(crate) mod apng;
 pub(crate) fn animation(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,plays:u32)->Result<Vec<u8>>{
     let durations=durations.as_array().filter(|d|d.len()==frames.len()).ok_or("E_TYPE: exact frame schedule")?;
-    let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;
-    let mut control=Vec::new();control.extend_from_slice(&u32::try_from(frames.len())?.to_be_bytes());control.extend_from_slice(&plays.to_be_bytes());png_chunk(&mut out,b"acTL",&control)?;
-    let mut sequence=0u32;
-    for(index,frame)in frames.iter().enumerate(){let(n,d)=rational(&durations[index])?;let(n,d)=(u16::try_from(n).map_err(|_|"E_RANGE: exact APNG numerator")?,u16::try_from(d).map_err(|_|"E_RANGE: exact APNG denominator")?);
-        let mut f=Vec::new();f.extend_from_slice(&sequence.to_be_bytes());sequence=sequence.checked_add(1).ok_or("E_LIMIT: APNG sequence")?;
-        f.extend_from_slice(&u32::try_from(width)?.to_be_bytes());f.extend_from_slice(&u32::try_from(height)?.to_be_bytes());f.extend_from_slice(&[0;8]);
-        f.extend_from_slice(&n.to_be_bytes());f.extend_from_slice(&d.to_be_bytes());f.extend_from_slice(&[0,0]);png_chunk(&mut out,b"fcTL",&f)?;
-        let data=compressed_rows(frame,width,height)?;if index==0{png_chunk(&mut out,b"IDAT",&data)?;}else{let mut data_record=sequence.to_be_bytes().to_vec();sequence=sequence.checked_add(1).ok_or("E_LIMIT: APNG sequence")?;data_record.extend(data);png_chunk(&mut out,b"fdAT",&data_record)?;}
-    }png_chunk(&mut out,b"IEND",&[])?;Ok(out)
+    let mut out=apng::begin(width,height,frames.len(),plays,true)?;
+    for (index,frame) in frames.iter().enumerate(){
+        let(n,d)=rational(&durations[index])?;
+        let n=u16::try_from(n).map_err(|_|"E_RANGE: exact APNG numerator")?;
+        let d=u16::try_from(d).map_err(|_|"E_RANGE: exact APNG denominator")?;
+        apng::frame(&mut out,index,frame,width,height,[n,d])?;
+    }
+    apng::end(&mut out)?;
+    Ok(out)
 }
 fn ugoira(frames:&[Vec<u8>],width:usize,height:usize,delays:&[u64])->Result<Vec<u8>>{
     if delays.len()!=frames.len(){return Err("E_TYPE: exact conventional Ugoira schedule".into());}

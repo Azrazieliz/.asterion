@@ -105,10 +105,14 @@ impl NativeSession{
             return Err("E_INTEGRITY: exported vocal PCM and timed phrase differ".into())
         }
         let mut pcm=Vec::new();let mut power=vec![0.;segments.len()];let mut k=0;
+        let mut saturated=0usize;
+        let review=q["reviewTransition"]==true;
+        if review&&payload["notes"]!=q["notes"]{return Err("E_INTEGRITY: changed Voice notes".into())}
         for (i,item) in reader.samples::<i32>().enumerate(){
             if i%1024==0{b.check()?;}
             let sample=item?;
             let code=pcm24(sample,spec.bits_per_sample)?;
+            if review&&(i64::from(sample).abs()>=(1i64<<(spec.bits_per_sample-1))-1||code.abs()>=8388607){saturated+=1;}
             if i/channels>=end{return Err("E_SHAPE: extra phrase data".into())}
             if segments[k]["end"]==i/channels{k+=1;}
             power[k]+=(code as f64/8388608.).powi(2);pcm.push(code);
@@ -119,10 +123,11 @@ impl NativeSession{
             libm::sqrt(x/(frames as f64*channels as f64))
         }).collect::<Vec<_>>();
         let pitches=observe_notes(&pcm,rate,channels,segments,notes,b)?;
-        let output=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,
+        let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,
             "noteObservations":pitches,
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
+        if review{output["saturated"]=json!(saturated);}
         b.output(&output)?;Ok(output)
     }
 }

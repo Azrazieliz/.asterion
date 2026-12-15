@@ -125,3 +125,146 @@ mod tests{
         assert_eq!(&wave[40..],&12u32.to_le_bytes());
     }
 }
+
+// The measured Studio route and the independent observer must run the same
+// bounded whole-form search. It sees only ordinary input phrases. In
+// particular it cannot choose the best sounding path against a held-out WAV.
+pub(crate) const SEARCH: &str = "asterion.sound-matched-frontier/1";
+
+#[derive(Clone)]
+struct FormPath {
+    order: Vec<usize>,
+    form: f64,
+    score: f64,
+}
+impl FormPath {
+    fn dominates(&self, other: &Self) -> bool {
+        self.form <= other.form && self.score <= other.score &&
+            (self.form < other.form || self.score < other.score)
+    }
+    fn original(&self) -> bool { self.order.iter().all(|i| *i == 0) }
+}
+
+fn frontier(rows: &[FormPath]) -> Result<Vec<FormPath>> {
+    let original = rows.iter().position(FormPath::original).ok_or("E_INTEGRITY: original Sound path")?;
+    let mut keep = vec![original];
+    let mut remaining = (0..rows.len()).collect::<Vec<_>>();
+    while !remaining.is_empty() && keep.len() < 4 {
+        let layer = remaining.iter().copied().filter(|&i|
+            !remaining.iter().any(|&j| rows[j].dominates(&rows[i]))).collect::<Vec<_>>();
+        let mut a = *layer.first().ok_or("E_NUMERIC: arrangement frontier")?;
+        let mut z = a;
+        for &i in &layer {
+            if rows[i].form < rows[a].form { a = i; }
+            if rows[i].score < rows[z].score { z = i; }
+        }
+        for i in [a, z].into_iter().chain(layer.iter().copied()) {
+            if !keep.contains(&i) && keep.len() < 4 { keep.push(i); }
+        }
+        remaining.retain(|i| !layer.contains(i));
+    }
+    Ok(keep.into_iter().map(|i| rows[i].clone()).collect())
+}
+
+pub(super) fn search(session: &NativeSession, q: &Value, layout: &Layout, b: &mut Budget<'_>,
+                     cancel: Arc<AtomicBool>) -> Result<Value> {
+    let rows = q["sections"].as_array().filter(|v| (3..=128).contains(&v.len()))
+        .ok_or("E_SHAPE: search needs 3–128 sections")?;
+    let extent = crate::native_program::value_bytes(q, b.limits.memory_bytes, 0)?;
+    let held = extent.checked_mul(10).and_then(|v| v.checked_add(256*1024))
+        .ok_or("E_LIMIT: score frontier")?;
+    let cap = b.limits.memory_bytes.checked_sub(held).filter(|n| *n > 0)
+        .ok_or("E_RESOURCE_EXHAUSTED: score frontier")?;
+    b.charge(held, 0)?;
+    b.with_memory_cap(cap, |b| {
+        let mut sections = Vec::new();
+        for row in rows {
+            let options = row.as_array().filter(|v| (1..=4).contains(&v.len()))
+                .ok_or("E_TYPE: arrangement alternatives")?;
+            let mut section = Vec::new();
+            for choice in options {
+                let phrase = choice.as_str().filter(|s| !s.trim().is_empty() &&
+                    s.len() <= layout.score - 2 && s.len() < layout.form)
+                    .ok_or("E_CAPACITY: complete Sound phrase")?;
+                section.push(phrase);
+            }
+            sections.push(section);
+        }
+        if sections[0].len()!=1 || sections[sections.len()-1].len()!=1 ||
+            !sections.iter().any(|row| row.len()>1) {
+            return Err("E_INCOMPLETE: fixed ends and competing developments required".into());
+        }
+        let mut beam = vec![FormPath{order: Vec::new(), form: 0., score: 0.}];
+        let mut truncated = false;
+        let mut calls = 0usize;
+        let mut trace = Sha256::new();
+        trace.update(SEARCH.as_bytes());
+        for options in &sections {
+            let mut expanded = Vec::new();
+            for path in &beam {
+                for (choice, &phrase) in options.iter().enumerate() {
+                    b.check()?;
+                    b.branch()?;
+                    b.charge(extent.saturating_mul(2), 0)?;
+                    let mut first = path.order.len();
+                    let mut bytes = phrase.len();
+                    while first > 0 {
+                        let len = sections[first-1][path.order[first-1]].len();
+                        if bytes + 1 + len >= layout.form { break; }
+                        first -= 1;
+                        bytes += 1 + len;
+                    }
+                    let previous = (first..path.order.len()).map(|i| sections[i][path.order[i]])
+                        .collect::<Vec<_>>().join("\n");
+                    let form = if previous.is_empty() { phrase.to_owned() } else { format!("{previous}\n{phrase}") };
+                    let r = session.sound_sequence(&json!({"expected":q["expected"],"mode":"arrange",
+                        "instruction":q["instruction"],"previousForm":previous,"form":form,"score":phrase}),b,cancel.clone())?;
+                    if r["revision"]!=q["expected"] || dimension(&r["formTargets"])?==0 || dimension(&r["scoreTargets"])?==0 {
+                        return Err("E_INTEGRITY: incomplete learned arrangement scores".into());
+                    }
+                    let loss = |k:&str| r[k].as_f64().filter(|v| v.is_finite()).ok_or("E_NUMERIC: arrangement score");
+                    let mut next = path.clone();
+                    next.order.push(choice);
+                    next.form += loss("formNll")?;
+                    next.score += loss("scoreNll")?;
+                    if !next.form.is_finite() || !next.score.is_finite() {
+                        return Err("E_NUMERIC: complete arrangement score".into());
+                    }
+                    calls += 1;
+                    trace.update((calls as u64).to_be_bytes());
+                    trace.update((first as u64).to_be_bytes());
+                    trace.update(next.order.iter().map(|i| *i as u8).collect::<Vec<_>>());
+                    trace.update(next.form.to_bits().to_be_bytes());
+                    trace.update(next.score.to_bits().to_be_bytes());
+                    expanded.push(next);
+                }
+            }
+            b.charge(65536, 0)?;
+            beam = frontier(&expanded)?;
+            truncated |= beam.len() < expanded.len();
+        }
+        let original = beam.first().ok_or("E_INCOMPLETE: missing supplied path")?;
+        let retained = beam.iter().find(|row| row.dominates(original)).unwrap_or(original);
+        let selected = retained.order.iter().enumerate().map(|(i,&n)| sections[i][n]).collect::<Vec<_>>();
+        let result = json!({"revision":q["expected"],"policy":SEARCH,"selected":selected,
+            "formSearch":{"schema":SEARCH,"frontier":4,"calls":calls,"truncated":truncated,
+              "trace":format!("{:x}",trace.finalize()),"selected":{"choices":retained.order,
+              "form":retained.form,"score":retained.score},"qualityAccepted":false}});
+        b.output(&result)?;
+        Ok(result)
+    })
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+    #[test]
+    fn search_keeps_original_and_both_likelihood_extremes() {
+        let paths=[(10.,10.),(1.,9.),(5.,5.),(2.,6.),(7.,2.),(8.,1.)]
+            .into_iter().enumerate().map(|(i,(form,score))|FormPath{order:vec![0,i],form,score})
+            .collect::<Vec<_>>();
+        let result=frontier(&paths).unwrap();
+        assert_eq!(result.iter().map(|p|p.order[1]).collect::<Vec<_>>(),vec![0,1,5,2]);
+        assert!(frontier(&paths[1..]).is_err());
+    }
+}

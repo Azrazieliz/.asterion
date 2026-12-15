@@ -115,6 +115,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         return Err("E_SCOPE: an independent language request is required for every production case".into())
     }
 
+    let spatial=sensor.whole&&sensor.profile=="E08"&&modalities::spatial_extension(rows);
     if sensor.whole&&sensor.profile=="E08"{
         let rules=q["edition"]["candidate"]["operators"].as_array().ok_or("E_TYPE: exact evaluation roster")?;
         let mut people=BTreeSet::new();
@@ -150,7 +151,14 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         }
         let positives=rows.iter().filter(|r|r["target"]["condition"]=="known-appearance")
             .map(|r|operative::field(&r["target"],"identity")).collect::<Result<BTreeSet<_>>>()?;
-        if people.len()<2||positives!=people{
+        if spatial{
+            // edition_vector reopened both signed resolvers. No Character,
+            // taxonomy or absence marker may enter even a crossed arm.
+            if q["productionMatrix"]!="sealed-matched-axes/1"||!people.is_empty()||!exposed.is_empty()||
+                [&dependencies_before,&dependencies_after].iter().any(|pins|pins.len()!=1||!pins.contains_key("E07")){
+                return Err("E_SCOPE: spatial review needs two exact roster-free production arms".into())
+            }
+        }else if people.len()<2||positives!=people{
             return Err("E_INCOMPLETE: label independent known examples for every Character and at least one alternative".into())
         }
         if modalities::roster_extension(rows){
@@ -175,11 +183,27 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         }
     }
     let mut checks=one(sensor.check);
+    if creator::proposals(rows)?{
+        if !sensor.whole||sensor.profile!="E09"||q["productionMatrix"]!="sealed-matched-axes/1"||
+            !modalities::emission(&sensor,rows)?{
+            return Err("E_SCOPE: Creator proposal protection requires full signed K03 output controls".into())
+        }
+        checks.insert(creator::PROPOSALS.into());
+    }
+    if spatial{checks.insert(modalities::SPATIAL_CHECK.into());}
     if sensor.whole&&sensor.profile=="E08"&&modalities::roster_extension(rows){
         checks.insert(modalities::ROSTER_CHECK.into());
     }
     if q.get("productionMatrix").is_some(){checks.insert(crate::native_competence::MATRIX.into());}
     if modalities::emission(&sensor,rows)?{checks.insert(modalities::publication(sensor.profile).into());}
+    if modalities::material_views(&sensor,rows)?{
+        if q["productionMatrix"]!="sealed-matched-axes/1"{return Err("E_SCOPE: matched material review required".into())}
+        checks.insert(modalities::MATERIAL_CHECK.into());
+    }
+    if modalities::animation_emission(&sensor,rows)?{
+        if q["productionMatrix"]!="sealed-matched-axes/1"{return Err("E_SCOPE: matched animation publication required".into())}
+        checks.insert(modalities::APNG_CHECK.into());
+    }
     if rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some()){
         if !sensor.whole||sensor.profile!="E04"{return Err("E_SCOPE: drawing disclosure requires a production Animation case".into())}
         checks.insert("protect-exact-drawings-and-interior-motion".into());
@@ -187,8 +211,23 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     if sensor.profile=="E07"&&sensor.whole&&rows.iter().any(|r|r["writing"].get("carryDigests").is_some()){
         checks.insert(consequences::CHECK.into());
     }
+    if rows.iter().any(|r|r["writing"].get("earlierSection").is_some()||r["writingTruth"].get("recall").is_some()){
+        if sensor.profile!="E07"||!sensor.whole||!checks.contains(consequences::CHECK)||
+            !checks.contains(crate::native_competence::MATRIX){
+            return Err("E_SCOPE: earlier recall requires matched reports, edits and carried revisions".into())
+        }
+        checks.insert(consequences::RECALL_CHECK.into());
+    }
     if sensor.profile=="E03"&&sensor.whole{checks.insert("independent-multiview-and-articulation".into());}
+    if sensor.profile=="E05"&&sensor.whole&&modalities::sound_extension(rows){
+        if q.get("productionMatrix").is_none(){return Err("E_SCOPE: expanded Sound requires matched controls".into())}
+        checks.insert(modalities::SOUND_CHECK.into());
+    }
     if sensor.profile=="E06"&&sensor.whole{
+        if modalities::voice_extension(rows){
+            if q.get("productionMatrix").is_none(){return Err("E_SCOPE: phrase transitions require matched controls".into())}
+            checks.insert(modalities::VOICE_CHECK.into());
+        }
         // Open only one signed file at once. Both inventories must agree
         // exactly on the reviewed IDs, their language/symbol and sample clock.
         let vocabulary=|side:&str,b:&mut Budget<'_>|->Result<String>{
@@ -279,7 +318,9 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         partition.sealed.insert(source.clone());
         partition.evidence.insert(source.clone(),Evidence{id:source.clone(),kind:EvidenceKind::IndependentWitness,
             source_digest:source,provenance_group:group,derived_from:BTreeSet::new(),subject_groups:one(&input),
-            rights:json!({"evaluate":true,"learn":false}),instrument:json!(sensor.instrument),
+            rights:json!({"evaluate":true,"learn":false}),instrument:json!(if spatial{
+                "original-and-frozen-visible-instances-without-comparators"
+            }else{sensor.instrument}),
             coordinate_or_time:Value::Null,uncertainty:json!("evaluator-declared"),scope:sensor.role.into()});
     }
     if sensor.conditions(rows)?.iter().any(|k|population.get(k.as_str()).is_none_or(|groups|groups.len()<12)){
@@ -399,6 +440,9 @@ fn observe(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut
             let mut value=if let Some(pair)=probe.get("voiceContrast"){
                 let other=modalities::pcm(a,&pair["wave"],b)?.ok_or("E_EVIDENCE: private contrast WAV")?;
                 session.phone_contrast(&probe,reference.ok_or("E_EVIDENCE: private reference WAV")?,other,b,flag)?
+            }else if probe.get("animationEmission").is_some()&&probe["editionTarget"]!="window"{
+                session.phone_directed_export(&probe,reference.ok_or("E_EVIDENCE: private animation reference")?,
+                    modalities::scratch(a,id,index,3)?,b,flag)?
             }else{session.phone_observe(&probe,reference,canvas,b,flag)?};
             if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
             Ok(value)
@@ -472,7 +516,9 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
         if observation["resolvedInput"]!=digest{return Err("E_INTEGRITY: missing matched interpretation".into())}
         value.output_digests.insert("asterion.request.resolve".into(),digest);
     }
-    if sensor.whole&&sensor.profile=="E09"{creator::verify(a,&allocation.id,index,observation,b)?;}
+    if sensor.whole&&sensor.profile=="E09"{
+        creator::verify(a,&allocation.id,index,observation,row,&record["dependencies"],b)?;
+    }
     modalities::check_export(row,observation)?;
     let errors=&observation["errors"];
     value.losses.insert(sensor.metric.into(),modalities::loss(&sensor,errors,row)?);
@@ -721,25 +767,69 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         (!allocation.policy.exact_checks.contains(consequences::CHECK)||!sensor.whole||sensor.profile!="E07"){
         return Err("E_PERMISSION: consequence propagation is outside this sealed review".into())
     }
+    let recall=rows.iter().any(|r|r["writing"].get("earlierSection").is_some()||r["writingTruth"].get("recall").is_some());
+    if recall!=allocation.policy.exact_checks.contains(consequences::RECALL_CHECK)||
+        recall&&(sensor.profile!="E07"||!sensor.whole||!allocation.policy.exact_checks.contains(consequences::CHECK)||
+            q["productionMatrix"]!="sealed-matched-axes/1"){
+        return Err("E_PERMISSION: earlier passage recall is outside the frozen comparison".into())
+    }
     let matrix=q.get("productionMatrix").is_some();
     if matrix!=allocation.policy.exact_checks.contains(crate::native_competence::MATRIX){
         return Err("E_PERMISSION: observation matrix outside frozen production grant".into())
+    }
+    let spatial=sensor.whole&&sensor.profile=="E08"&&modalities::spatial_extension(rows);
+    if spatial!=allocation.policy.exact_checks.contains(modalities::SPATIAL_CHECK)||spatial&&!matrix{
+        return Err("E_PERMISSION: spatial-only observations need their own prospective matched review".into())
     }
     let roster=sensor.whole&&sensor.profile=="E08"&&modalities::roster_extension(rows);
     if roster!=allocation.policy.exact_checks.contains(modalities::ROSTER_CHECK)||roster&&!matrix{
         return Err("E_PERMISSION: mixed roster and negative observations need a prospective paired review".into())
     }
+    let sound=sensor.whole&&sensor.profile=="E05"&&modalities::sound_extension(rows);
+    if sound!=allocation.policy.exact_checks.contains(modalities::SOUND_CHECK)||sound&&!matrix{
+        return Err("E_PERMISSION: arrangement controls outside the prospective Sound contract".into())
+    }
+    let paired_voice=sensor.whole&&sensor.profile=="E06"&&modalities::voice_extension(rows);
+    if paired_voice!=allocation.policy.exact_checks.contains(modalities::VOICE_CHECK)||paired_voice&&!matrix{
+        return Err("E_PERMISSION: phrase transitions outside the prospective Voice contract".into())
+    }
     let png=modalities::emission(&sensor,rows)?;
     if png!=allocation.policy.exact_checks.contains(modalities::publication(sensor.profile)){
         return Err("E_PERMISSION: progressive output not covered by this sealed review".into())
+    }
+    let textured=modalities::material_views(&sensor,rows)?;
+    if textured!=allocation.policy.exact_checks.contains(modalities::MATERIAL_CHECK)||
+        textured&&(!matrix||!allocation.policy.exact_checks.contains("independent-multiview-and-articulation")){
+        return Err("E_PERMISSION: unapproved Geometry material observation".into())
+    }
+    let apng=modalities::animation_emission(&sensor,rows)?;
+    if apng!=allocation.policy.exact_checks.contains(modalities::APNG_CHECK)||apng&&!matrix{
+        return Err("E_PERMISSION: unapproved animation publication".into())
+    }
+    let proposals=creator::proposals(rows)?;
+    if proposals!=allocation.policy.exact_checks.contains(creator::PROPOSALS)||
+        proposals&&(!sensor.whole||sensor.profile!="E09"||!matrix||!png||allocation.policy.evaluator_revision!=modalities::revision()){
+        return Err("E_PERMISSION: proposal tasks require their prospective Creator inventory".into())
     }
     let disclosures=rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some());
     if disclosures!=allocation.policy.exact_checks.contains("protect-exact-drawings-and-interior-motion")||
         disclosures&&(!sensor.whole||sensor.profile!="E04"){
         return Err("E_PERMISSION: drawing inputs are outside this sealed review".into())
     }
+    // 1b8a5ff: exact SHA-256 over all 54 previously shipped instrument
+    // sources in order. Never let a retired allocation acquire a newer
+    // controlled observation via an earlier compatibility clause.
+    let revision=modalities::revision();
+    if allocation.policy.evaluator_revision!=revision&&allocation.policy.exact_checks.iter().any(|key|
+        key.as_str()!=sensor.check&&!matches!(key.as_str(),crate::native_competence::MATRIX|modalities::ROSTER_CHECK|
+            modalities::PNG_CHECK|modalities::LAYOUT_CHECK|consequences::CHECK|
+            "protect-exact-drawings-and-interior-motion"|"independent-multiview-and-articulation"|
+            "independent-minimal-pair-and-clock")){
+        return Err("E_STALE: historical evaluator cannot authorize a new measurement".into())
+    }
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
-        (allocation.policy.evaluator_revision!=modalities::revision()&&
+        (allocation.policy.evaluator_revision!=revision&&
+            allocation.policy.evaluator_revision!="aa3f16f44f6fb95089f757945d229e669099a6bb22b97ec47d4e60e9177bcd65"&&
             // Exact engineering baseline before matched post-activation replay.
             // No historical approval ever authorized the new extra controls.
             !(allocation.policy.evaluator_revision=="38bed2f32332f654ef68aa3071085d78cee295afa41a92b9a18ba991e253687b"&&

@@ -145,3 +145,38 @@ mod tests{
         Ok(())
     }
 }
+
+pub(crate) const RECALL_CONDITION:&str="earlier-continuity";
+pub(crate) const RECALL_CHECK:&str="protect-earlier-excerpt-and-exact-recall";
+
+/// Freeze a distinct middle section before either producer is opened.
+pub(crate) fn recall(row:&Value,b:&mut Budget<'_>)->Result<Option<usize>>{
+    let plan=&row["writing"];
+    let truth=&row["writingTruth"];
+    if plan.get("earlierSection").is_none()&&truth.get("recall").is_none(){return Ok(None)}
+    let steps=plan["directions"].as_array().ok_or("E_TYPE: ordered Writing directions")?;
+    let at=usize::try_from(plan["earlierSection"].as_u64().ok_or("E_TYPE: earlier section number")?)?;
+    if at<2||at.checked_add(1)!=Some(steps.len())||plan.get("edit").is_some()||
+        plan.get("carryDigests").is_some()||truth.get("consequences").is_some()||
+        truth.get("keep").is_some()||truth.get("added").is_some(){
+        return Err("E_SCOPE: recall only the third-to-last section, without a revision".into())
+    }
+    let bytes=crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?;
+    if bytes>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: earlier Writing controls".into())}
+    b.charge(bytes.checked_mul(96).ok_or("E_LIMIT: earlier Writing evidence")?,0)?;
+    let held=operative::field(truth,"recall")?;
+    let secret=key(held);
+    if secret.chars().count()<8||secret.starts_with("recall:")||held!=held.trim()||held.contains(['<','>','=','|','\t','\n','\r']){
+        return Err("E_EVIDENCE: exact non-claim recall phrase required".into())
+    }
+    let labels=truth["events"].as_array().ok_or("E_EVIDENCE: missing chronology")?;
+    for text in [&row["case"]["utterance"],&row["case"]["brief"],&row["relation"]["brief"],
+        &row["relation"]["argument"],&row["relation"]["statement"]].into_iter().chain(steps).chain(labels){
+        let s=text.as_str().ok_or("E_TYPE: literal recall control")?;
+        b.charge((secret.len() as u64+s.len() as u64)*4,0)?;
+        if key(s).contains(secret.as_str()){
+            return Err("E_EVIDENCE: withheld phrase in a request, direction, event or relation".into())
+        }
+    }
+    Ok(Some(at))
+}

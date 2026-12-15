@@ -1,6 +1,7 @@
 //! E04 production review. The only generator is the signed E04 session.
-//! Decode every delivered APNG picture or observe each final straight RGBA
-//! picture that Studio submits to its lossless APNG writer. The privately
+//! Decode every delivered APNG picture. Prospective directed reviews
+//! additionally reopen every ordered Studio picture in its final APNG.
+//! Existing grants retain the original straight RGBA comparison. The privately
 //! reopened reference and its trajectory never enter a production request.
 //! Only a prospective, separately disclosed pair can supply the first and
 //! last drawings. Interior frames always remain private to the evaluator.
@@ -11,6 +12,7 @@ use sha2::{Digest as _,Sha256};
 use std::io::{Read,Seek,SeekFrom};
 
 #[path="native_phone_drawings.rs"]mod drawings;
+#[path="native_phone_animation_export.rs"]mod publication;
 
 struct Sealed{file:std::fs::File,length:usize,reads:u64,limit:u64}
 impl ImageByteSource for Sealed{
@@ -162,8 +164,12 @@ fn verify_handle(source:&mut Sealed,target:&Value,b:&mut Budget<'_>)->Result<()>
     Ok(())
 }
 impl NativeSession{
+    pub(crate) fn check_phone_animation_export(row:&Value,observation:&Value)->Result<()>{
+        publication::validate(row,observation)
+    }
     pub(crate) fn phone_animation_admit(row:&Value,target:&Value,file:std::fs::File,b:&mut Budget<'_>)->Result<Vec<String>>{
         let clock=Clock::parse(&row["case"],&row["direction"])?;
+        publication::limit(row,&clock)?;
         if row["target"]!=clock.kind{return Err("E_INTEGRITY: Animation condition".into())}
         let cap=b.limits.memory_bytes.checked_sub(clock.scratch()?).ok_or("E_RESOURCE_EXHAUSTED: Animation reference")?;
         let series=b.with_memory_cap(cap,|b|reference(file,target,&clock,b))?;
@@ -286,7 +292,8 @@ fn next(&mut self,session:&NativeSession,q:&Value,clock:&Clock<'_>,shot:&Value,o
     ordered(&shown,count*stride,b)
 }
 }
-fn directed(session:&NativeSession,q:&Value,clock:&Clock<'_>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Series>{
+fn directed(session:&NativeSession,q:&Value,clock:&Clock<'_>,stage:&mut Option<publication::Stage>,
+            b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Series>{
     let stride=clock.stride()?;
     let mut output=Series::new(clock.total)?;
     let mut windows=Windows::default();
@@ -296,7 +303,10 @@ fn directed(session:&NativeSession,q:&Value,clock:&Clock<'_>,b:&mut Budget<'_>,c
         while offset<duration{
             let rgba=windows.next(session,q,clock,shot,offset,None,b,cancel)?;
             let count=rgba.len()/stride;
-            for frame in rgba.chunks_exact(stride){output.push(clock,frame,b)?;}
+            for frame in rgba.chunks_exact(stride){
+                if let Some(writer)=stage.as_mut(){writer.push(clock,output.rows.len(),frame,b)?;}
+                output.push(clock,frame,b)?;
+            }
             offset+=count;
         }
     }
@@ -304,18 +314,31 @@ fn directed(session:&NativeSession,q:&Value,clock:&Clock<'_>,b:&mut Budget<'_>,c
     Ok(output)
 }
 pub(super) fn observe(session:&NativeSession,q:&Value,reference_file:std::fs::File,direct:Option<&Value>,
-    b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    scratch_file:Option<std::fs::File>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
     let clock=Clock::parse(&q["case"],&q["direction"])?;
+    let limit=publication::limit(q,&clock)?;
+    if scratch_file.is_some()!=(limit.is_some()&&direct.is_none()){
+        return Err("E_PERMISSION: isolated directed animation scratch required".into())
+    }
+    let encode=if scratch_file.is_some(){
+        (clock.stride()? as u64).checked_mul(12).and_then(|n|n.checked_add(4<<20)).ok_or("E_LIMIT: APNG frame workspace")?
+    }else{0};
     if q["editionTarget"]!=clock.kind||direct.is_some()!=clock.shots.is_empty(){
         return Err("E_INTEGRITY: wrong animation condition".into())
     }
     let scratch=clock.scratch()?.checked_add(crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?.saturating_mul(3))
+        .and_then(|n|n.checked_add(encode))
         .ok_or("E_LIMIT: Animation window envelope")?;
     let cap=b.limits.memory_bytes.checked_sub(scratch).ok_or("E_RESOURCE_EXHAUSTED: directed Animation and reference")?;
     b.with_memory_cap(cap,|b|{
-        let (actual,errors)=if clock.kind=="drawn-interval"{
+        let mut stage=match (scratch_file,limit){
+            (Some(file),Some(maximum))=>Some(publication::Stage::start(file,&clock,maximum,b)?),
+            _=>None,
+        };
+        let mut direct_bytes=None;
+        let (actual,mut errors)=if clock.kind=="drawn-interval"{
             let expected=reference(reference_file.try_clone()?,&q["target"],&clock,b)?;
-            drawings::observe(session,q,&clock,reference_file,expected,b,cancel)?
+            drawings::observe(session,q,&clock,reference_file,expected,&mut stage,b,cancel)?
         }else{
         let actual=if let Some(result)=direct{
             let artifact=&array(&result["artifacts"],1)?[0];
@@ -325,19 +348,33 @@ pub(super) fn observe(session:&NativeSession,q:&Value,reference_file:std::fs::Fi
             b.record_observed(numeric.work,0,false)?;
             let bytes=bytes?;b.charge(bytes.len()as u64*8,0)?;
             if artifact["sha256"]!=format!("{:x}",Sha256::digest(&bytes)){return Err("E_INTEGRITY: exported APNG hash".into())}
+            if let Some(maximum)=limit{
+                if bytes.len()as u64>maximum{return Err("E_RESOURCE_EXHAUSTED: delivered APNG exceeds publication grant".into())}
+                direct_bytes=Some((operative::field(artifact,"sha256")?.to_owned(),bytes.len()as u64));
+            }
             let free=b.limits.memory_bytes.checked_sub(bytes.len()as u64).ok_or("E_RESOURCE_EXHAUSTED: actual Animation export")?;
             b.with_memory_cap(free,|b|decode(&mut SliceSource(&bytes),&clock,b))?
-        }else{directed(session,q,&clock,b,cancel)?};
+        }else{directed(session,q,&clock,&mut stage,b,cancel)?};
         let expected=reference(reference_file,&q["target"],&clock,b)?;
         let errors=compare(&actual,&expected,&clock,b)?;
         (actual,errors)
         };
         let pixels=format!("{:x}",actual.digest.finalize());
-        let digest=operative::digest("phone-delivered-e04/1",&json!([clock.grid(),clock.fps,pixels]))?;
+        let export=match (limit,stage,direct_bytes){
+            (Some(_),Some(writer),None)=>Some(writer.finish(&clock,&pixels,b)?),
+            (Some(_),None,Some((sha,bytes)))=>Some(publication::proof(&clock,&pixels,sha,bytes)),
+            (None,None,None)=>None,
+            _=>return Err("E_INTEGRITY: incomplete presentation export".into()),
+        };
+        let digest=if let Some(value)=&export{
+            errors["verifiedApng"]=json!(1);
+            operative::digest("phone-observed-animation-export/1",value)?
+        }else{operative::digest("phone-delivered-e04/1",&json!([clock.grid(),clock.fps,pixels]))?};
         let mut result=json!({"revision":q["expected"],"outputDigest":digest,"errors":errors,
             "details":{"orderedRgbaSha256":pixels,"frames":clock.total,"fps":clock.fps,"shots":clock.cuts.len()},
             "scope":"complete displayed paths and appearance against independent APNG; not identity, contacts or inferred depth",
             "canonicalWrite":false,"qualityAccepted":false});
+        if let Some(export)=export{result["animationExport"]=export;}
         if q.get("visualKnowledge").is_some(){result["jointProducerSha256"]=q["producerSha256"].clone();}
         b.output(&result)?;Ok(result)
     })

@@ -185,6 +185,22 @@ pub(super) fn observe(profile:u8,result:&Value,case:&Value,target:&Value,errors:
 impl NativeSession{
     pub(crate) fn phone_interpret(&self,utterance:&str,profile:&str,checkpoint:&str,b:&mut Budget<'_>,
                                  cancel:Arc<AtomicBool>)->Result<Value>{
+        self.phone_interpret_exact(utterance,profile,checkpoint,"K03",b,cancel)
+    }
+
+    // The existing private composition arm still requires K03. A separate
+    // sealed proposal task may request exactly one other declared derivative.
+    // Never pass that expected kind (or a held answer) into the resolver.
+    pub(crate) fn phone_interpret_proposal(&self,utterance:&str,checkpoint:&str,kind:&str,b:&mut Budget<'_>,
+                                          cancel:Arc<AtomicBool>)->Result<Value>{
+        if !matches!(kind,"K01"|"K02"|"K03"|"K04"|"K05"|"K06"|"K07"){
+            return Err("E_SCOPE: signed Creator proposal kind".into())
+        }
+        self.phone_interpret_exact(utterance,"E09",checkpoint,kind,b,cancel)
+    }
+
+    fn phone_interpret_exact(&self,utterance:&str,profile:&str,checkpoint:&str,kind:&str,b:&mut Budget<'_>,
+                             cancel:Arc<AtomicBool>)->Result<Value>{
         use std::str::FromStr;
         self.phone_edition(profile,checkpoint,b)?;
         let resolver=self.source.reader.manifest().manifest.exports.get("asterion.request.resolve")
@@ -239,8 +255,8 @@ impl NativeSession{
         let mut case=json!({"brief":operative::field(&intent["inputs"],"instruction")?});
         if matches!(profile,"E01"|"E02"){return Ok(case)}
         if profile=="E09"{
-            if intent["inputs"]["derivative"]!="K03"{return Err("E_SCOPE: composition Knowledge only".into())}
-            case["argument"]=json!("K03");
+            if intent["inputs"]["derivative"]!=kind{return Err("E_SCOPE: unexpected Creator derivative".into())}
+            case["argument"]=json!(kind);
             return Ok(case)
         }
         if profile=="E03"{case["argument"]=json!(operative::field(&intent["inputs"],"construction")?);}

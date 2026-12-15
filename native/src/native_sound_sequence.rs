@@ -177,6 +177,7 @@ impl NativeSession{
         let layout=self.sound_sequence_layout(b)?;
         match q["mode"].as_str(){
             Some("pulse")=>return pulse::render(self,q,&layout,b,cancel),
+            Some("form-search")=>return controls::search(self,q,&layout,b,cancel),
             Some("section")=>return controls::choose(self,q,&layout,b,cancel),
             Some("grid")=>return controls::grid(q,&layout,operative::field(q,"expected")?,b),
             _=>{}

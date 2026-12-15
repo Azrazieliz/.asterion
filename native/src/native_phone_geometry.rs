@@ -10,6 +10,8 @@ use std::fs::File;
 use std::io::Read;
 use std::collections::{BTreeSet,VecDeque};
 
+#[path="native_phone_material_views.rs"] mod material;
+
 type Point=[f64;3];
 type Matrix=[[f64;4];4]; // actual glTF column-major matrices
 const ID:Matrix=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
@@ -39,10 +41,22 @@ fn reserve(b:&mut Workspace,count:usize,unit:u64)->Result<()>{
 }
 struct Rig{
     positions:Vec<Point>,influence:Vec<f64>,faces:Vec<[usize;3]>,pivot:Point,
-    moments:Value,participation:f64,spread:f64,
+    moments:Value,participation:f64,spread:f64,material:Option<material::Views>,
 }
 impl Rig{
-    fn load(bytes:&[u8],name:&str,b:&mut Workspace,c:&AtomicBool)->Result<Self>{
+    fn load(bytes:&[u8],name:&str,target:&Value,b:&mut Workspace,c:&AtomicBool)->Result<Self>{
+        let textured=target.get("materialViews").is_some();
+        if textured&&target["materialViews"]!="textured-surface/1"{
+            return Err("E_TYPE: unknown material observation".into())
+        }
+        let mut rig=Self::mesh(bytes,name,textured,b,c)?;
+        if textured{
+            let side=u32::try_from(target["cells"].as_u64().ok_or("E_RANGE: material viewport")?)?;
+            rig.material=Some(material::observe(bytes,side,b,c)?);
+        }
+        Ok(rig)
+    }
+    fn mesh(bytes:&[u8],name:&str,textured:bool,b:&mut Workspace,c:&AtomicBool)->Result<Self>{
         let glb=gltf::binary::Glb::from_slice(bytes)?;
         let binary=glb.bin.as_deref().ok_or("E_TYPE: independent embedded GLB")?;
         let (doc,_,_)=crate::scene_asset::reopen_editable_glb_document(bytes,&glb.json,binary,None,b,c)?;
@@ -188,10 +202,11 @@ impl Rig{
             }
         }
         if faces.len()!=corners/3||used.contains(&false)||surface<=1e-12{return Err("E_SHAPE: unused or absent geometry".into())}
+        if textured{material::check_uv(&primitive,binary,count,&faces,b,c)?;}
         participation/=surface;
         let spread=(second/surface-participation*participation).max(0.);
         let moments=json!([lengths[0]/scale,lengths[1]/scale,lengths[2]/scale,centroid[0],centroid[1],centroid[2],surface]);
-        Ok(Self{positions,influence,faces,pivot,moments,participation,spread})
+        Ok(Self{positions,influence,faces,pivot,moments,participation,spread,material:None})
     }
 
     // At bind pose world(j) · inverseBind(j) is identity (checked above).
@@ -243,9 +258,10 @@ fn original(mut file:File,target:&Value,name:&str,b:&mut Budget<'_>)->Result<Rig
     }
     let mut numeric=Workspace::new(b.limits.memory_bytes/3,b.limits.work.saturating_sub(b.work));
     numeric.reserve(length)?;
-    let model=Rig::load(&bytes,name,&mut numeric,b.cancellation());
+    let model=Rig::load(&bytes,name,target,&mut numeric,b.cancellation());
     b.record_observed(numeric.work,0,false)?;
     let model=model?;
+    if let Some(views)=&model.material{material::reference(views)?;}
     if model.spread<=f64::EPSILON{
         return Err("E_EVIDENCE: choose a reference articulation affecting only part of the surface".into())
     }
@@ -380,7 +396,7 @@ pub(super) fn compare(file:File,result:&Value,target:&Value,b:&mut Budget<'_>,fl
         numeric.charge(bytes.len()as u64*8,flag)?;
         let sha=format!("{:x}",Sha256::digest(&bytes));
         if artifact["sha256"]!=sha{return Err("E_INTEGRITY: measured GLB".into())}
-        Rig::load(&bytes,control.delivered,&mut numeric,flag)
+        Rig::load(&bytes,control.delivered,target,&mut numeric,flag)
     })();
     b.record_observed(numeric.work,0,false)?;
     let output=output?;
@@ -388,6 +404,11 @@ pub(super) fn compare(file:File,result:&Value,target:&Value,b:&mut Budget<'_>,fl
         "rigPivot":norm(delta(output.pivot,reference.pivot)),
         "rigParticipation":(output.participation-reference.participation).abs(),
         "rigDistribution":(output.spread-reference.spread).abs()});
+    if target.get("materialViews").is_some(){
+        let a=reference.material.as_ref().ok_or("E_INCOMPLETE: original material views")?;
+        let z=output.material.as_ref().ok_or("E_INCOMPLETE: finished material views")?;
+        errors["materialViews"]=material::compare(a,z,control.cells as usize,target,artifact,b)?;
+    }
     for (pose,angle) in [0.,control.angle,-control.angle].into_iter().enumerate(){
         for camera in 0..4{
             let observed=view(&reference,&output,&control,camera,angle,b)?;
@@ -402,7 +423,7 @@ mod tests{
     use super::*;
     #[test] fn declared_hinge_moves_its_influence_only(){
         let r=Rig{positions:vec![[1.,0.,0.];3],influence:vec![0.,0.5,1.],faces:vec![],
-            pivot:[0.;3],moments:Value::Null,participation:0.5,spread:0.25};
+            pivot:[0.;3],moments:Value::Null,participation:0.5,spread:0.25,material:None};
         let turn=std::f64::consts::FRAC_PI_2;
         assert_eq!(r.pose(0,2,turn),[1.,0.,0.]);
         assert!(norm(delta(r.pose(1,2,turn),[0.5,0.5,0.]))<1e-12);

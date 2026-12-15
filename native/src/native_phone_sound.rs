@@ -3,7 +3,8 @@
 //! continuation operator, including reprise from previously emitted samples.
 //! No reference audio, classification, target or evaluator signal is ever
 //! supplied to those heads. The only retained PCM is a short prefix, the
-//! unconsumed portion of one native window and (when requested) one motif.
+//! unconsumed portion of one native window and (when requested) one motif
+//! plus a rolling bar of its own PCM. No holdout data enters bar memory.
 use super::*;
 use crate::native_session::sound_sequence::controls;
 use sha2::{Digest as _,Sha256};
@@ -12,16 +13,24 @@ use std::collections::{BTreeSet,VecDeque};
 const RATE:usize=16000;
 struct Plan<'p>{
     sections:Vec<Vec<&'p str>>, ends:Vec<usize>, recall:bool,
+    bpm:usize, beats:usize, bars:usize, search:bool, memory:bool,
 }
 impl<'p> Plan<'p>{
     fn parse(score:&'p str,schedule:&str)->Result<Self>{
-        let mut clock=schedule.split('x');
+        let (search,memory,pattern)=match schedule.split_once(':'){
+            Some(("search",p))=>(true,false,p),
+            Some(("bars",p))=>(false,true,p),
+            Some(("search-bars",p))=>(true,true,p),
+            Some(_)=>return Err("E_TYPE: unknown arrangement mode".into()),
+            None=>(false,false,schedule),
+        };
+        let mut clock=pattern.split('x');
         let mut field=|max:usize|->Result<usize>{
             Ok(clock.next().and_then(|v|v.parse::<usize>().ok()).filter(|v|*v>0&&*v<=max)
                 .ok_or("E_TYPE: arrangement needs BPM x beats per bar x bars per section")?)
         };
         let (bpm,beats,bars)=(field(300)?,field(16)?,field(128)?);
-        if bpm<30||clock.next().is_some(){return Err("E_TYPE: arrangement tempo".into())}
+        if bpm<30||memory&&bars<2||clock.next().is_some(){return Err("E_TYPE: arrangement tempo".into())}
         let mut sections=Vec::new();
         for line in score.split('/'){
             let options=line.split('|').take(5).map(str::trim).collect::<Vec<_>>();
@@ -41,10 +50,36 @@ impl<'p> Plan<'p>{
         }
         let ends=controls::ends(bpm,beats,bars,count,RATE as u32)?;
         controls::header(ends[count-1],RATE as u32,2)?;
-        Ok(Self{sections,ends,recall})
+        Ok(Self{sections,ends,recall,bpm,beats,bars,search,memory})
     }
     fn frames(&self)->usize{self.ends[self.ends.len()-1]}
-    fn kind(&self)->&'static str{if self.recall{"reprise"}else{"development"}}
+    fn kind(&self)->&'static str{
+        match (self.search,self.memory,self.recall){
+            (false,false,false)=>"development",(false,false,true)=>"reprise",
+            (true,false,false)=>"search-development",(true,false,true)=>"search-reprise",
+            (false,true,false)=>"bars-development",(false,true,true)=>"bars-reprise",
+            (true,true,false)=>"search-bars-development",(true,true,true)=>"search-bars-reprise",
+        }
+    }
+    fn tick(&self,bar:usize)->usize{
+        ((bar as u64*self.beats as u64*60*RATE as u64+self.bpm as u64/2)/self.bpm as u64)as usize
+    }
+    // Same independently rounded, absolute bar clock as Studio. A short
+    // tail or an explicit reprise never gets a synthesized reference.
+    fn span(&self,section:usize,position:usize,limit:usize)->(usize,Option<(usize,usize)>){
+        let mut lo=section*self.bars;
+        let mut hi=lo+self.bars;
+        while hi-lo>1{
+            let mid=(lo+hi)/2;
+            if self.tick(mid)<=position{lo=mid}else{hi=mid}
+        }
+        let count=(self.tick(lo+1)-position).min(limit);
+        if lo%self.bars==0||self.recall&&section+1==self.sections.len()||count<RATE.div_ceil(25){
+            return (count,None);
+        }
+        let earlier=self.tick(lo-1)+(position-self.tick(lo));
+        (count,(earlier+count<=self.tick(lo)).then_some((lo,earlier)))
+    }
 }
 impl NativeSession{
     pub(crate) fn phone_sound_condition(case:&Value,schedule:&str,frames:u64)->Result<&'static str>{
@@ -92,7 +127,10 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
     }
     // Reserve all concurrently live evaluator allocations before rendering.
     let rules=q.get("visualKnowledge");
-    let held=(motif as u64).checked_mul(8)
+    let ring=if plan.memory{plan.tick(1)+1}else{0};
+    let stride=window-prefix-(prefix/4).min((window-prefix-2)/2);
+    if plan.memory&&stride<RATE.div_ceil(25){return Err("E_SHAPE: bar memory needs 40 ms of new Sound".into())}
+    let held=(motif as u64+ring as u64).checked_mul(8)
         .and_then(|n|n.checked_add((window as u64).checked_mul(512)?))
         .and_then(|n|n.checked_add(crate::native_program::value_bytes(q,b.limits.memory_bytes,0).ok()?.checked_mul(3)?))
         .ok_or("E_LIMIT: sequence observer storage")?;
@@ -101,7 +139,21 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
     b.with_memory_cap(free,|b|{
         let mut selected=Vec::<String>::new();
         let mut decisions=0usize;
-        for options in &plan.sections{
+        if plan.search{
+            let result=invoke(json!({"mode":"form-search","sections":plan.sections}),b)?;
+            if result["policy"]!=controls::SEARCH||result["formSearch"]["schema"]!=controls::SEARCH||
+                result["formSearch"]["qualityAccepted"]!=false||result["formSearch"]["frontier"]!=4{
+                return Err("E_INTEGRITY: wrong arrangement frontier".into())
+            }
+            let choices=result["selected"].as_array().filter(|v|v.len()==plan.sections.len())
+                .ok_or("E_INCOMPLETE: complete Sound plan")?;
+            decisions=size(&result["formSearch"],"calls")?;
+            if decisions<=choices.len(){return Err("E_INCOMPLETE: missing alternative scores".into())}
+            for (choice,options) in choices.iter().zip(&plan.sections){
+                let phrase=choice.as_str().filter(|s|options.contains(s)).ok_or("E_INTEGRITY: invented phrase")?;
+                selected.push(phrase.to_owned());
+            }
+        }else{for options in &plan.sections{
             let section=invoke(json!({"mode":"section","previous":selected,"options":options}),b)?;
             let phrase=operative::field(&section,"selected")?;
             if section["policy"]!=controls::POLICY||!options.contains(&phrase){
@@ -109,7 +161,10 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
             }
             decisions+=section["comparisons"].as_array().ok_or("E_INCOMPLETE: Sound alternatives")?.len();
             selected.push(phrase.to_owned());
-        }
+        }}
+        let mut prior_bar=VecDeque::<Frame>::new();
+        prior_bar.try_reserve_exact(ring)?;
+        let mut pulse_count=0usize;
         let mut prefix_pcm=VecDeque::<Frame>::new();
         prefix_pcm.try_reserve_exact(prefix)?;
         let mut recall=Vec::<Frame>::new();
@@ -145,6 +200,28 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
                         request["motif"]=retained(prefix,|j|recall[at+j]);
                         recalls+=1;
                     }
+                    let (remaining,reference)=if plan.memory{plan.span(section,position,stride)}
+                        else{(plan.ends[section]-position,None)};
+                    if remaining==0{return Err("E_CLOCK: empty bar".into())}
+                    request["stream"]["remaining"]=json!(remaining);
+                    let mut ref_digest=None;
+                    if let Some((bar,earlier))=reference{
+                        let oldest=position-prior_bar.len();
+                        let from=earlier.checked_sub(oldest).ok_or("E_INCOMPLETE: prior bar samples")?;
+                        if from+remaining>prior_bar.len(){return Err("E_INCOMPLETE: bar reaches future PCM".into())}
+                        b.charge(remaining as u64*128,0)?;
+                        let mut values=Vec::new();values.try_reserve_exact(remaining*2)?;
+                        let mut hash=Sha256::new();
+                        for i in from..from+remaining{
+                            if i%1024==0{b.check()?;}
+                            for code in prior_bar[i]{controls::append(&mut hash,code);values.push(code);}
+                        }
+                        let source=format!("{:x}",hash.finalize());
+                        request["mode"]=json!("pulse");
+                        request["pulse"]=json!({"policy":"asterion.sound-bar-memory/1","bar":bar,"start":earlier,
+                            "beats":plan.beats,"bars":plan.bars,"bpm":plan.bpm,"sha256":source,"pcm24":values});
+                        ref_digest=Some(source);
+                    }
                     let result=invoke(request,b)?;
                     let available=size(&result,"frames")?;
                     if result["sampleRate"]!=RATE||result["channels"]!=2||result["prefixFrames"]!=prefix||
@@ -154,7 +231,20 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
                     }
                     let values=array(&result["pcm24"],window*2)?;
                     if values.len()!=available*2{return Err("E_INCOMPLETE: native PCM window".into())}
-                    let take=available.min(plan.ends[section]-position);
+                    let take=available.min(remaining);
+                    if plan.memory&&take!=remaining{return Err("E_INCOMPLETE: bar did not cover its planned span".into())}
+                    if let Some((_,earlier))=reference{
+                        let note=&result["pulse"];
+                        let chosen=note["selected"].as_bool().ok_or("E_INCOMPLETE: prior bar decision")?;
+                        if note["policy"]!="asterion.sound-bar-memory/1"||note["frames"]!=take||
+                            note["start"]!=earlier||note["reference"].as_str()!=ref_digest.as_deref()||
+                            note[if chosen{"guided"}else{"baseline"}]!=result["delivery"]["sha256"]||
+                            note["independentQualification"]!=false||
+                            chosen&&(note["guided"]==note["baseline"]||note["guided"]==note["reference"]){
+                            return Err("E_INTEGRITY: bar comparison not bound to delivered samples".into())
+                        }
+                        pulse_count+=1;
+                    }else if result.get("pulse").is_some(){return Err("E_SCOPE: unsolicited bar memory".into())}
                     b.charge(take as u64*128,0)?;
                     let mut chunk=Sha256::new();
                     for pair in values[..take*2].chunks_exact(2){
@@ -169,6 +259,10 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
                             }
                         }
                         if position<motif{recall.push(frame);}
+                        if ring>0{
+                            if prior_bar.len()==ring{prior_bar.pop_front();}
+                            prior_bar.push_back(frame);
+                        }
                         if prefix_pcm.len()==prefix{prefix_pcm.pop_front();}
                         prefix_pcm.push_back(frame);
                         pending.push_back(frame);
@@ -185,7 +279,7 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
             Ok(block)
         })?;
         if position!=frames||!pending.is_empty()||continuations==0||plan.recall!=(recalls>0)||
-            decisions<2||errors["durationSamples"]!=0||errors["recurrencePairs"].as_u64().is_none_or(|n|n==0){
+            decisions<2||plan.memory!=(pulse_count>0)||errors["durationSamples"]!=0||errors["recurrencePairs"].as_u64().is_none_or(|n|n==0){
             return Err("E_INCOMPLETE: full multisection path and structural evidence required".into())
         }
         errors["clippedFraction"]=json!(clipped as f64/(frames*2)as f64);
@@ -195,6 +289,11 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
             "errors":errors,"scope":"stereo priority-policy arrangement, continuation and reprise at seed 0; excludes global search and subjective musical quality",
             "details":{"frames":frames,"sections":selected.len(),"comparisons":decisions,"continuations":continuations,"recalled":recalls},
             "qualityAccepted":false,"canonicalWrite":false});
+        if plan.search||plan.memory{
+            response["scope"]=json!("frozen searched form and/or matched previous-bar continuation at seed 0, not subjective acceptance");
+            response["errors"]["formSearchCalls"]=json!(if plan.search{decisions}else{0});
+            response["errors"]["previousBarDecisions"]=json!(pulse_count);
+        }
         if rules.is_some(){response["jointProducerSha256"]=q["producerSha256"].clone();}
         b.output(&response)?;
         Ok(response)
@@ -204,6 +303,19 @@ pub(super) fn observe(session:&NativeSession,q:&Value,pcm:std::fs::File,b:&mut B
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn expanded_modes_are_separate_and_only_use_an_earlier_bar(){
+        let score="A / B|C / A";
+        let plan=Plan::parse(score,"search-bars:137x1x4").unwrap();
+        assert_eq!(plan.kind(),"search-bars-reprise");
+        assert_eq!(plan.span(0,0,1408),(1408,None));
+        assert_eq!(plan.span(0,14015,1408),(1408,Some((2,7007))));
+        assert_eq!(plan.span(0,plan.tick(2)-600,1408),(600,None));
+        assert_eq!(plan.span(1,plan.tick(4),1408),(1408,None));
+        assert_eq!(plan.span(2,plan.tick(9),1408),(1408,None));
+        assert!(Plan::parse(score,"bars:120x4x1").is_err());
+        assert!(Plan::parse(score,"other:120x4x2").is_err());
+        assert_eq!(Plan::parse("A / B|C / D","search:120x4x1").unwrap().kind(),"search-development");
+    }
     #[test]fn arrangement_clock_follows_each_rounded_public_boundary(){
         let score="A / B|C / A";
         let plan=Plan::parse(score,"117x4x1").unwrap();

@@ -102,7 +102,7 @@ impl Between{
 }
 
 pub(super) fn observe(session:&NativeSession,q:&Value,clock:&Clock<'_>,file:std::fs::File,expected:Series,
-    b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Series,Value)>{
+    stage:&mut Option<publication::Stage>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Series,Value)>{
     let stride=clock.stride()?;
     expected.boundary.validate(stride)?;
     let pair=expected.boundary.public();
@@ -136,6 +136,7 @@ pub(super) fn observe(session:&NativeSession,q:&Value,clock:&Clock<'_>,file:std:
             b.charge(stride as u64*8,0)?;
             check.update(truth);
             score.at(index,clock,shown,truth,pair,b)?;
+            if let Some(writer)=stage.as_mut(){writer.push(clock,index,shown,b)?;}
             actual.push(clock,shown,b)?;
             within=next;
             Ok(())

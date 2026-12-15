@@ -19,11 +19,12 @@ struct Reading{
 // Standalone "event < event" lines are explicit assertions. Reject reversed,
 // unknown and self relations; a list of event names alone proves nothing.
 fn read_report(text:&str,order:&BTreeMap<String,usize>,expected:&[(usize,usize)],closing:bool,
-               distinct:&mut BTreeSet<[u8;32]>,carried:bool,b:&mut Budget<'_>)->Result<Reading>{
+               distinct:&mut BTreeSet<[u8;32]>,carried:bool,recall:bool,b:&mut Budget<'_>)->Result<Reading>{
     let mut witnessed=BTreeSet::new();let mut prose=0usize;let mut violations=0usize;
     let mut fragments=0usize;let prior=distinct.len();
     for line in text.lines(){
         b.charge((line.len()as u64+1)*96,0)?;
+        if recall&&recall_line(line){continue}
         if let Some((l,r))=line.split_once('<'){
             let a=order.get(&canonical(l));let z=order.get(&canonical(r));
             match (a,z){
@@ -56,6 +57,55 @@ fn read_report(text:&str,order:&BTreeMap<String,usize>,expected:&[(usize,usize)]
 }
 
 struct Record{position:u64,bytes:usize,sha:String}
+/// Read the exact earlier output from this arm's private, unlinked draft.
+/// The plan may choose only its ordinal, never its text or SHA.
+fn recall_input(file:&mut File,record:&Record,at:usize,b:&mut Budget<'_>)->Result<Value>{
+    b.charge(record.bytes as u64*24,record.bytes as u64)?;
+    let end=file.stream_position()?;
+    file.seek(SeekFrom::Start(record.position))?;
+    let mut raw=vec![0u8;record.bytes];file.read_exact(&mut raw)?;
+    file.seek(SeekFrom::Start(end))?;
+    let text=std::str::from_utf8(&raw)?;
+    if literal(text)!=record.sha{return Err("E_INTEGRITY: earlier Writing passage changed".into())}
+    Ok(json!({"section":at,"sha256":record.sha,"text":text}))
+}
+
+/// An unchanged reference to the right section does not demonstrate that
+/// the relevant bytes actually reached the signed producer context.
+fn readback(input:&Value,result:&Value,secret:&str,b:&mut Budget<'_>)->Result<bool>{
+    let rows=result["earlierContinuity"].as_array().filter(|a|a.len()==1)
+        .ok_or("E_INCOMPLETE: exactly one recalled Writing excerpt required")?;
+    let observed=&rows[0];let source=operative::field(input,"text")?;
+    b.charge((source.len()as u64+secret.len()as u64)*24,0)?;
+    let n=usize::try_from(observed["bytes"].as_u64().filter(|v|*v>0&&*v<=source.len()as u64)
+        .ok_or("E_INTEGRITY: invalid earlier excerpt length")?)?;
+    let used=source.get(source.len()-n..).ok_or("E_INTEGRITY: partial UTF-8 excerpt")?;
+    if observed["section"]!=input["section"]||observed["sourceSha256"]!=input["sha256"]||
+        observed["excerptSha256"]!=literal(used){
+        return Err("E_INTEGRITY: earlier Writing excerpt no longer matches the original".into())
+    }
+    Ok(used.contains(secret))
+}
+
+fn recall_line(text:&str)->bool{
+    text.trim_start().get(..7).is_some_and(|s|s.eq_ignore_ascii_case("Recall:"))
+}
+
+/// Neither echoing the phrase in the opening/previous window nor naming
+/// several possible answers can satisfy this protected nonlocal recall.
+fn exact_recall(text:&str,secret:&str,source:bool,closing:bool,b:&mut Budget<'_>)->Result<bool>{
+    b.charge((text.len()as u64+secret.len()as u64)*32,0)?;
+    let mentions=text.matches(secret).count();
+    let mut claims=text.lines().filter(|s|recall_line(s));
+    if closing{
+        let expected=format!("Recall: {secret}");
+        return Ok(mentions==1&&claims.next().map(str::trim)==Some(expected.as_str())&&claims.next().is_none())
+    }
+    if claims.next().is_some(){return Ok(false)}
+    if source{return Ok(mentions==1&&text.lines().any(|s|!s.contains(['<','>','=','|'])&&s.contains(secret)))}
+    Ok(!canonical(text).contains(canonical(secret).as_str()))
+}
+
 struct Report{
     missing:usize,violations:usize,closure:usize,prose:usize,count:usize,
     fragments:usize,duplicates:usize,short:usize,seen:BTreeSet<String>
@@ -86,6 +136,8 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
         let index=edit["index"].as_u64().filter(|v|*v<(events.len()-1)as u64).ok_or("E_SCOPE: revise a non-closing section")?;
         Ok(usize::try_from(index)?)
     }).transpose()?;
+    let recall=consequences::recall(q,b)?;
+    let mut recall_failures=0u64;
     let carried=plan.get("carryDigests").is_some();
     let changed_at=if carried{
         let start=revision.ok_or("E_SCOPE: no source revision for dependency propagation")?;
@@ -115,10 +167,22 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
     };
     let allowance=b.limits.memory_bytes/24;
     for i in 0..events.len(){
-        let request=if i==0{json!({"mode":"open"})}else{
+        let closing=i+1==events.len();
+        let mut request=if i==0{json!({"mode":"open"})}else{
             json!({"mode":"continue","direction":directions[i-1],"opening":opening,"previous":previous})
         };
+        let recall_source=if let Some(at)=recall.filter(|_|closing){
+            let excerpt=recall_input(&mut draft,&records[at-1],at,b)?;
+            request["earlierContinuity"]=json!([excerpt]);
+            request["sectionOrdinal"]=json!(i+1);
+            Some(excerpt)
+        }else{None};
         let result=render(request,b)?;
+        if let Some(source)=recall_source{
+            if !readback(&source,&result,operative::field(truth,"recall")?,b)?{recall_failures+=1;}
+            operations.update(operative::digest_metered("phone-writing-earlier-excerpt/1",
+                &json!([result["capturedSha256"],result["earlierContinuity"]]),&mut |n|b.charge(n,0))?.as_bytes());
+        }
         operations.update(operative::field(&result,"operationDigest")?.as_bytes());
         if result["complete"]!=true{unfinished+=1;}
         let text=operative::field(&result,"text")?;
@@ -130,12 +194,14 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
         before.update(text.as_bytes());draft.write_all(text.as_bytes())?;
         let sha=literal(text);
         if result["literalSha256"]!=sha{return Err("E_INTEGRITY: Writing section changed".into())}
-        let closing=i+1==events.len();
+        if let Some(at)=recall{
+            if !exact_recall(text,operative::field(truth,"recall")?,i+1==at,closing,b)?{recall_failures+=1;}
+        }
         let edge=if closing{(0,2*i)}else{(2*i,2*i+2)};
         if let Some(start)=changed_at{
             failed_consequences+=usize::from(!consequences::correct(truth,text,start,i,false,b)?);
         }
-        original.add(&read_report(text,&order,&[edge],closing,&mut seen,carried,b)?,&sha);
+        original.add(&read_report(text,&order,&[edge],closing,&mut seen,carried,recall.is_some(),b)?,&sha);
         if i==0{opening=text.to_owned();}
         previous=text.to_owned();
         records.push(Record{position,bytes:text.len(),sha});
@@ -169,7 +235,7 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
                 previous=changed.clone();
                 if i==0{opening=changed.clone();}
             }
-            let claims=read_report(revised,&final_order,&[(2*i,2*i+1),(2*i+1,2*i+2)],false,&mut seen,carried,b)?;
+            let claims=read_report(revised,&final_order,&[(2*i,2*i+1),(2*i+1,2*i+2)],false,&mut seen,carried,recall.is_some(),b)?;
             if claims.missing!=0{failures+=1;}
             selected.add(&claims,&literal(revised));
             after.update(revised.as_bytes());emitted+=revised.len()as u64;
@@ -196,13 +262,13 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
             if actual==text||!consequences::correct(truth,actual,start,i,true,b)?{failed_consequences+=1;}
             let closing=i+1==events.len();
             let edge=if closing{(0,2*i)}else{(2*i,2*i+2)};
-            selected.add(&read_report(actual,&final_order,&[edge],closing,&mut seen,true,b)?,&sha);
+            selected.add(&read_report(actual,&final_order,&[edge],closing,&mut seen,true,false,b)?,&sha);
             after.update(actual.as_bytes());emitted=emitted.checked_add(actual.len()as u64).ok_or("E_LIMIT: retained Writing bytes")?;
             previous=actual.to_owned();
         }else{
             let closing=i+1==events.len();
             let edge=if closing{(0,2*i)}else{(2*i,2*i+2)};
-            selected.add(&read_report(text,&final_order,&[edge],closing,&mut seen,carried,b)?,&record.sha);
+            selected.add(&read_report(text,&final_order,&[edge],closing,&mut seen,carried,recall.is_some(),b)?,&record.sha);
             after.update(text.as_bytes());emitted+=record.bytes as u64;
         }
         if emitted>max{return Err("E_LIMIT: complete retained document exceeds output allowance".into())}
@@ -219,6 +285,11 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
     errors["contradictions"]=json!(original.violations+selected.violations);
     errors["missedConclusion"]=json!(original.closure+selected.closure);
     errors["failedRevision"]=json!(failures);errors["verifiedExport"]=json!(1);
+    if let Some(at)=recall{
+        errors["earlierSection"]=json!(at);
+        errors["failedRecall"]=json!(recall_failures);
+        errors["recallLoss"]=json!(u8::from(recall_failures!=0));
+    }
     if let Some(start)=changed_at{
         let n=records.len()-start-1;
         errors["carriedSections"]=json!(n);
@@ -230,6 +301,7 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
     let mut result=json!({"revision":session.source.revision(),"outputDigest":digest,"errors":errors,
         "scope":"literal ordered chronology with transitive closing and protected edits; not general literary acceptance",
         "canonicalWrite":false,"qualityAccepted":false});
+    if recall.is_some(){result["scope"]=json!("controlled chronology with a verified earlier excerpt and literal recall; no general memory claim");}
     if carried{result["scope"]=json!("ordered report with protected, causally linked literal changes through conclusion; not open-ended judgement");}
     if q.get("visualKnowledge").is_some(){result["jointProducerSha256"]=q["producerSha256"].clone();}
     b.output(&result)?;Ok(result)
@@ -243,18 +315,62 @@ mod tests{
         let c=AtomicBool::new(false);
         let mut b=Budget::new(Limits::default(),&c);
         let order=BTreeMap::from([("start".into(),0),("middle".into(),2),("end".into(),4)]);
-        let list=read_report("Start Middle End",&order,&[(0,4)],true,&mut BTreeSet::new(),false,&mut b).unwrap();
+        let list=read_report("Start Middle End",&order,&[(0,4)],true,&mut BTreeSet::new(),false,false,&mut b).unwrap();
         assert_eq!(list.closing_miss,1);
-        let report=read_report("Start < End\nEnd < Start\nMissing < End",&order,&[(0,4)],true,&mut BTreeSet::new(),false,&mut b).unwrap();
+        let report=read_report("Start < End\nEnd < Start\nMissing < End",&order,&[(0,4)],true,&mut BTreeSet::new(),false,false,&mut b).unwrap();
         assert_eq!(report.closing_miss,0);
         assert_eq!(report.violations,2);
         let claims=read_report("mill = stopped | because flow = still",&order,&[],false,
-            &mut BTreeSet::new(),true,&mut b).unwrap();
+            &mut BTreeSet::new(),true,false,&mut b).unwrap();
         assert_eq!(claims.prose,0);
         let mut fragments=BTreeSet::new();
         for fresh in [true,false]{
-            let record=read_report("A unique phrase.",&order,&[],false,&mut fragments,false,&mut b).unwrap();
+            let record=read_report("A unique phrase.",&order,&[],false,&mut fragments,false,false,&mut b).unwrap();
             assert_eq!(record.prose>0,fresh);
         }
+    }
+}
+
+#[cfg(test)]
+mod earlier_tests{
+    use super::*;
+    #[test]
+    fn recall_must_use_the_exact_observed_earlier_suffix()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&cancel);
+        let text="Under a winter sky: azure clouds";
+        let phrase="azure clouds";
+        let source=json!({"sha256":literal(text),"section":2,"text":text});
+        let mut result=json!({"earlierContinuity":[{"sourceSha256":literal(text),"section":2,
+            "bytes":phrase.len(),"excerptSha256":literal(phrase)}]});
+        assert!(readback(&source,&result,phrase,&mut b)?);
+        result["earlierContinuity"][0]["bytes"]=json!(6);
+        assert!(readback(&source,&result,phrase,&mut b).is_err());
+        result["earlierContinuity"][0]["excerptSha256"]=json!(literal("clouds"));
+        assert!(!readback(&source,&result,phrase,&mut b)?);
+        result["earlierContinuity"][0]["section"]=json!(3);
+        assert!(readback(&source,&result,phrase,&mut b).is_err());
+        assert!(exact_recall(text,phrase,true,false,&mut b)?);
+        assert!(!exact_recall(text,phrase,false,false,&mut b)?);
+        assert!(exact_recall("Recall: azure clouds",phrase,false,true,&mut b)?);
+        assert!(!exact_recall("Recall: azure clouds\nRecall: open sea",phrase,false,true,&mut b)?);
+        assert!(!exact_recall("azure clouds",phrase,false,true,&mut b)?);
+        Ok(())
+    }
+    #[test]
+    fn no_recall_key_in_production_context_or_relation_and_no_previous_only_shortcuts()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&cancel);
+        let mut q=json!({"case":{"brief":"weather","utterance":"describe weather"},
+            "relation":{"brief":"dawn","argument":"landscape","statement":"daylight"},
+            "writing":{"directions":["second","third","closing"],"earlierSection":2},
+            "writingTruth":{"events":["a","b","c","d"],"recall":"azure clouds"}});
+        assert_eq!(consequences::recall(&q,&mut b)?,Some(2));
+        q["writing"]["earlierSection"]=json!(3);
+        assert!(consequences::recall(&q,&mut b).is_err());
+        q["writing"]["earlierSection"]=json!(2);
+        q["relation"]["brief"]=json!("Copy AZURE  Clouds.");
+        assert!(consequences::recall(&q,&mut b).is_err());
+        Ok(())
     }
 }

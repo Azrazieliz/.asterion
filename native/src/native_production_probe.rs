@@ -8,6 +8,7 @@ use super::*;
 #[path="native_phone_composition.rs"]mod phone_composition;
 #[path="native_phone_visual.rs"]mod phone_visual;
 type CanvasFiles=(Option<std::fs::File>,std::fs::File,std::fs::File);
+enum Presentation{Canvas(CanvasFiles),Animation(std::fs::File)}
 #[path="native_phone_geometry.rs"]mod phone_geometry;
 #[path="native_geometry_exchange.rs"]mod geometry_exchange;
 #[path="native_phone_edition.rs"]mod edition;
@@ -608,7 +609,17 @@ impl NativeSession{
         if q["profile"]!=format!("E{n:02}")||q["namespace"]!=self.source.namespace(){
             return Err("E_SCOPE: sealed operation observer".into())
         }
-        self.production_observation(q,pcm,canvas,None,None,b,cancel)
+        self.production_observation(q,pcm,canvas.map(Presentation::Canvas),None,None,b,cancel)
+    }
+    pub(crate) fn phone_directed_export(&self,q:&Value,reference:std::fs::File,output:std::fs::File,
+                                         b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(4))||
+            q["profile"]!="E04"||q["namespace"]!=self.source.namespace()||
+            !matches!(q["editionTarget"].as_str(),Some("camera"|"cuts"|"drawn-interval"))||
+            q["animationEmission"]!="lossless-apng/1"{
+            return Err("E_SCOPE: sealed directed animation publication".into())
+        }
+        self.production_observation(q,Some(reference),Some(Presentation::Animation(output)),None,None,b,cancel)
     }
     pub(crate) fn phone_contrast(&self,q:&Value,wanted:std::fs::File,other:std::fs::File,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(6))||
@@ -623,7 +634,7 @@ impl NativeSession{
         let development=q.get("developmentWave").map(|_|development_wave::open(self,q,b)).transpose()?;
         self.production_observation(q,None,None,None,development,b,cancel)
     }
-    fn production_observation(&self,q:&Value,pcm:Option<std::fs::File>,canvas:Option<CanvasFiles>,foil:Option<std::fs::File>,development:Option<development_wave::Recording>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+    fn production_observation(&self,q:&Value,pcm:Option<std::fs::File>,presentation:Option<Presentation>,foil:Option<std::fs::File>,development:Option<development_wave::Recording>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty(){
@@ -636,6 +647,10 @@ impl NativeSession{
         if scratch==0||scratch>available{return Err("E_RESOURCE_EXHAUSTED: complete production comparison workspace".into())}
         let _held=self.reserve_external(scratch)?;
         b.with_memory_cap(scratch,|b|{
+        let (canvas,animation)=match presentation{
+            Some(Presentation::Canvas(files))=>(Some(files),None),
+            Some(Presentation::Animation(file))=>(None,Some(file)),None=>(None,None),
+        };
         let case=&q["case"];let target=&q["target"];
         let brief=operative::field(case,"brief")?;
         let seed=array(&q["seed"],32)?;
@@ -683,7 +698,7 @@ impl NativeSession{
                 canvas.ok_or("E_EVIDENCE: isolated canvas evaluation required")?,b,&cancel)
         }
         if profile==4&&q.get("editionTarget").is_some()&&q["editionTarget"]!="window"{
-            return phone_animation::observe(self,q,pcm.ok_or("E_EVIDENCE: sealed APNG")?,None,b,&cancel)
+            return phone_animation::observe(self,q,pcm.ok_or("E_EVIDENCE: sealed APNG")?,None,animation,b,&cancel)
         }
         if profile==5&&q.get("editionTarget").is_some(){
             if pcm.is_none()||target["signal"]!="exported-pcm/1"||target["sampleRate"]!=16000{
@@ -692,6 +707,13 @@ impl NativeSession{
             if q["soundSchedule"]!="window"{
                 return phone_sound::observe(self,q,pcm.ok_or("E_EVIDENCE: reference PCM")?,b,cancel.clone())
             }
+        }
+        if profile==6&&q["voiceContrast"].get("phrasePlan").is_some(){
+            if q.get("editionTarget").is_none()||!extended||seed.iter().any(|v|v.as_u64()!=Some(0)){
+                return Err("E_SCOPE: sealed fixed-seed Voice sequence required".into())
+            }
+            return vocal_pair::sequence(self,q,pcm.ok_or("E_EVIDENCE: complete wanted Voice WAV")?,
+                foil.ok_or("E_EVIDENCE: complete contrasting Voice WAV")?,b,cancel.clone())
         }
         let visible=|r:&Value,b:&mut Budget<'_>|->Result<Value>{
             let digest=operative::digest_metered("production-probe",r,&mut |n|b.charge(n,0))?;
@@ -737,7 +759,7 @@ impl NativeSession{
             }else{call(&format!("produce/{op}"),input,b)?};
             if replay||preview{return visible(&r,b)}
             if profile==4&&q.get("editionTarget").is_some(){
-                return phone_animation::observe(self,q,pcm.ok_or("E_EVIDENCE: sealed APNG")?,Some(&r),b,&cancel)
+                return phone_animation::observe(self,q,pcm.ok_or("E_EVIDENCE: sealed APNG")?,Some(&r),None,b,&cancel)
             }
             let p=&r["objects"][1]["payload"];
             if !p.is_object(){return Err("E_INCOMPLETE: missing operational observation".into())}
@@ -763,7 +785,9 @@ impl NativeSession{
                         let checks=link_evidence::observe(&p["asset"],b)?;
                         for field in ["disconnectedVertexLinks","branchedVertexLinks"]{errors[field]=checks[field].clone();}
                     }
-                    (errors,if mesh_moments.is_some(){"orthographic near and hidden surfaces at rest and two opposed skin poses; no anatomical or material quality claim"}
+                    (errors,if mesh_moments.is_some()&&target.get("materialViews").is_some(){
+                        "four unlit rest views of the actual textured GLB plus near and hidden surfaces at rest and opposed skin poses; no anatomical, lighting or artistic acceptance"
+                    }else if mesh_moments.is_some(){"orthographic near and hidden surfaces at rest and two opposed skin poses; no anatomical or material quality claim"}
                         else{"mesh incidence, proportions and skin binding"})
                 },
                 4=>{let mut measured=motion_evidence::measure(p,target,b)?;details=measured["details"].take();

@@ -29,10 +29,10 @@ fn grid<'a>(target:&'a Value,b:&mut Budget<'_>)->Result<Grid<'a>>{
     let expected=operative::field(target,"identity")?;
     let valid=match operative::field(target,"condition")?{
         "known-appearance"=>ids.len()==1&&!expected.trim().is_empty()&&expected!="-",
-        "unknown-appearance"=>ids.len()==1&&expected=="-",
-        "multiple-instances"=>ids.len()>=2&&expected=="-",
+        "unknown-appearance"|"spatial-single"=>ids.len()==1&&expected=="-",
+        "multiple-instances"|"spatial-group"=>ids.len()>=2&&expected=="-",
         "mixed-roster"=>ids.len()>=2&&!expected.trim().is_empty()&&expected!="-",
-        "empty-scene"=>ids.is_empty()&&expected=="-",
+        "empty-scene"|"spatial-empty"=>ids.is_empty()&&expected=="-",
         _=>false
     };
     if !valid||!background{return Err("E_EVIDENCE: label every visible instance, background and appearance status".into())}
@@ -105,6 +105,10 @@ impl NativeSession{
             "expectedBytes":source["size"],"expectedSha256":source["sha256"]}),b,&cancel)?;
         if input["sha256"]!=source["sha256"]{return Err("E_INTEGRITY: leased file differs from sealed original".into())}
         let roster=q.get("visualKnowledge").cloned().unwrap_or_else(||json!([]));
+        if matches!(q["target"]["condition"].as_str(),Some("spatial-single"|"spatial-group"|"spatial-empty"))&&
+            roster.as_array().is_none_or(|v|!v.is_empty()){
+            return Err("E_SCOPE: spatial observation does not authorize comparison operators".into())
+        }
         let result=self.identification_evidence(&json!({"expected":q["expected"],"mode":"observe",
             "original":input,"brief":q["case"]["brief"],"knowledge":roster}),b,cancel)?;
         let construction=operative::field(&result,"construction")?;
@@ -234,6 +238,16 @@ mod tests{
         assert!(grid(&target,&mut b).is_err());
         target["grid"]=json!(["00","00"]);
         assert!(grid(&target,&mut b).unwrap().ids.is_empty());
+    }
+    #[test] fn no_roster_needs_explicit_cardinality_and_cannot_name_subjects(){
+        let stop=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&stop);
+        for (condition,row,n) in [("spatial-empty","00",0),("spatial-single","01",1),("spatial-group","12",2)]{
+            let mut target=json!({"condition":condition,"grid":["00",row],"identity":"-"});
+            assert_eq!(grid(&target,&mut b).unwrap().ids.len(),n);
+            target["identity"]=json!("CH-1");
+            assert!(grid(&target,&mut b).is_err());
+        }
     }
     #[test] fn quiet_slots_cannot_hide_a_concentrated_false_alarm(){
         let stop=AtomicBool::new(false);

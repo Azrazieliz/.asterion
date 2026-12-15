@@ -113,9 +113,9 @@ fn observe_signal(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std
     };
     let contrast=if let Some((annotations,foil))=pair{
         if !actual||!voice{return Err("E_SCOPE: vocal contrast needs real delivered PCM".into())}
-        Some(vocal_pair::measure(&out,shape[2],rate,target,&mut file,annotations,foil,b)?)
+        Some(vocal_pair::measure(&out,shape[2],rate,target,&mut file,annotations,foil,None,b)?)
     }else{None};
-    let mut errors=measure(payload,target,voice,rate,file,container,b,actual,shape,&out,clip,|start,n,channels,stride,b|{
+    let mut errors=measure(payload,target,voice,rate,file,container,b,actual,shape,&out,clip,None,|start,n,channels,stride,b|{
         b.check()?;
         let mut block=Vec::with_capacity(n*channels);
         for channel in 0..channels{
@@ -136,12 +136,34 @@ fn observe_signal(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std
 // previously emitted audio. It cannot access the sealed comparison file.
 pub(super) fn sequence(target:&Value,frames:usize,rate:usize,file:std::fs::File,b:&mut Budget<'_>,
     mut render:impl FnMut(usize,usize,&mut Budget<'_>)->Result<Vec<f64>>)->Result<Value>{
-    measure(&Value::Null,target,false,rate,file,None,b,true,vec![1,2,frames],&[],0.,
+    measure(&Value::Null,target,false,rate,file,None,b,true,vec![1,2,frames],&[],0.,None,
         |start,n,_,_,b|render(start,n,b))
 }
 
+// A gap is an explicitly requested silent region, not a phone or a note.
+// Only the two-phrase observer can supply one; no timeline field or
+// producer assertion can waive the single-phrase clock checks.
+pub(super) fn phrases(payload:&Value,target:&Value,rate:usize,file:std::fs::File,b:&mut Budget<'_>,
+                      out:&[f64],clip:f64,split:usize,start:usize,end:usize)->Result<Value>{
+    let frames=out.len()/2;
+    if out.len()!=2*frames||split==0||start<128||start>end||end.saturating_add(128)>frames||
+        (0..2).any(|c|out[c*frames+start..c*frames+end].iter().any(|v|*v!=0.)){
+        return Err("E_CLOCK: incomplete vocal program or non-silent pause".into())
+    }
+    measure(payload,target,true,rate,file,None,b,true,vec![1,2,frames],out,clip,Some((split,start,end)),
+        |offset,n,_,stride,b|{
+            b.check()?;
+            let mut chunk=Vec::with_capacity(n*2);
+            for channel in 0..2{
+                let first=channel*stride+offset;
+                chunk.extend_from_slice(&out[first..first+n]);
+            }
+            Ok(chunk)
+        })
+}
+
 fn measure(payload:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,container:Option<u64>,b:&mut Budget<'_>,
-    actual:bool,shape:Vec<usize>,out:&[f64],clip:f64,
+    actual:bool,shape:Vec<usize>,out:&[f64],clip:f64,gap:Option<(usize,usize,usize)>,
     mut delivered:impl FnMut(usize,usize,usize,usize,&mut Budget<'_>)->Result<Vec<f64>>)->Result<Value>{
     let mut music=if actual&&!voice{
         if b.limits.memory_bytes<1<<20{return Err("E_RESOURCE_EXHAUSTED: music comparison".into())}
@@ -237,7 +259,16 @@ fn measure(payload:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::
         let notes=payload["notes"].as_array().ok_or("E_SHAPE: produced note sequence")?;
         let mut cursor=0usize;let mut pitch_error=0.;let mut unknown=0;
         if !notes.is_empty()&&segments.len()!=notes.len(){return Err("E_INCOMPLETE: singing alignment".into())}
+        if gap.is_some_and(|(split,_,_)|split>=segments.len()){
+            return Err("E_CLOCK: missing second phrase".into())
+        }
         for (i,segment) in segments.iter().enumerate(){
+            if let Some((split,finish,resume))=gap{
+                if i==split{
+                    if cursor!=finish{return Err("E_CLOCK: shifted vocal pause".into())}
+                    cursor=resume;
+                }
+            }
             let end=usize::try_from(segment["end"].as_u64().ok_or("E_SHAPE: segment end")?)?;
             if segment["start"]!=cursor||end<=cursor||end>duration{return Err("E_SHAPE: vocal alignment gap".into())}
             if let Some(note)=notes.get(i){

@@ -4,6 +4,131 @@
 use super::*;
 use crate::native_session::NativeSession;
 
+pub(super) const PROPOSALS:&str="preserve-all-seven-creator-proposals";
+const KINDS:[&str;7]=["K01","K02","K03","K04","K05","K06","K07"];
+const AXES:[&str;5]=["unreachableNodes","duplicateKeys","missingPaths","contradictedValues","failedRelations"];
+
+fn packet(row:&Value)->Result<&[Value]>{
+    let rows=row["creatorProposals"].as_array().filter(|v|v.len()==KINDS.len())
+        .ok_or("E_INCOMPLETE: Creator needs seven independently labelled proposals")?;
+    for (sample,kind) in rows.iter().zip(KINDS){
+        if sample.as_object().is_none_or(|v|v.len()!=2)||sample["case"].as_object().is_none_or(|v|v.len()!=3)||
+            sample["case"]["argument"]!=kind||!sample["case"]["utterance"].is_string()||
+            !sample["case"]["brief"].is_string()||!sample["target"].is_array(){
+            return Err("E_EVIDENCE: exact ordered Creator proposal tasks and independent answers".into())
+        }
+    }
+    Ok(rows)
+}
+
+pub(super) fn proposals(rows:&[Value])->Result<bool>{
+    if !rows.iter().any(|r|r.get("creatorProposals").is_some()){return Ok(false)}
+    for row in rows{packet(row)?;}
+    Ok(true)
+}
+
+// Keep the request commitment separate from expected interpretation and
+// private reference answers, exactly as for the Illustration controls.
+pub(super) fn proposal_evidence(row:&Value,input:&str,source:&str)->Result<(String,String)>{
+    let requests=packet(row)?.iter().map(|sample|&sample["case"]["utterance"]).collect::<Vec<_>>();
+    let joined=operative::digest("phone-creator-requests/1",&json!([input,requests]))?;
+    let evidence=operative::digest("phone-creator-held/1",&json!([source,joined,row["creatorProposals"]]))?;
+    Ok((evidence,joined))
+}
+
+// Every derivative has its own independent literal and relationship test.
+// The derivative tag itself is named by the caller and is not an answer.
+fn assertions(sample:&Value)->Result<()>{
+    let claims=sample["target"].as_array().ok_or("E_EVIDENCE: labelled Creator assertions")?;
+    let mut literal=false;let mut relation=false;
+    for fact in claims{
+        if ["path","related","operand"].iter().any(|key|fact[*key][0]=="derivative"){
+            return Err("E_EVIDENCE: the requested Knowledge kind is not a hidden fact".into())
+        }
+        if fact.get("related").is_some(){
+            if fact.get("literal").is_some()||fact.get("operand").is_some()&&fact["operand"]==fact["related"]{
+                return Err("E_EVIDENCE: distinct operands and unambiguous relationship required".into())
+            }
+            relation=true;
+        }else if fact["literal"].as_str().is_some_and(|s|!s.trim().is_empty()){literal=true;}
+    }
+    if !literal||!relation{return Err("E_EVIDENCE: include an independent value and relationship for every proposal".into())}
+    Ok(())
+}
+
+fn proposal_markers(a:&Authority,row:&Value,excluded:&BTreeSet<String>,reserved:&mut BTreeSet<String>,
+                    keys:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<()>{
+    let scope=modalities::scope("E09")?;
+    for sample in packet(row)?{
+        let (markers,relation)=modalities::admit(&scope,sample,a,excluded,reserved,b)?;
+        assertions(sample)?;
+        if !relation{return Err("E_EVIDENCE: independent proposal relationship required".into())}
+        let request=operative::field(&sample["case"],"utterance")?;
+        b.charge(request.len()as u64*8+128,0)?;
+        let clean=normalized(request);
+        let tag=hash(clean.as_bytes());
+        if clean.is_empty()||excluded.contains(&tag)||excluded.contains(&hash(request.as_bytes()))||
+            !reserved.insert(format!("proposal-request:{tag}")){
+            return Err("E_EVIDENCE: unique, unseen Creator proposal request required".into())
+        }
+        keys.extend(markers);
+        keys.insert(format!("text:{tag}"));
+        // A Producer must not be handed an old scoped holdout through
+        // the wider instrument, even within the same declared family.
+        let brief=operative::field(&sample["case"],"brief")?;
+        if !reserved.insert(format!("proposal-brief:{}",hash(normalized(brief).as_bytes()))){
+            return Err("E_EVIDENCE: repeated proposal instruction".into())
+        }
+    }
+    Ok(())
+}
+
+fn observe_proposals(q:&Value,side:&str,row:&Value,index:usize,owner:&Value,b:&mut Budget<'_>,
+                     flag:&Arc<AtomicBool>)->Result<Value>{
+    let dependency=dependencies(index,width(q));
+    let resolver=operative::field(&q["edition"][dependency]["dependencies"],"E07")?;
+    let mut receipts=Vec::new();
+    for (sample,kind) in packet(row)?.iter().zip(KINDS){
+        b.check()?;
+        let case=&sample["case"];
+        let input=open(q,dependency,b)?.phone_interpret_proposal(operative::field(case,"utterance")?,resolver,kind,b,flag.clone())?;
+        if input!=json!({"brief":case["brief"],"argument":kind}){
+            return Err("E_INTERPRETATION: Creator request differs from the frozen proposal task".into())
+        }
+        let held=crate::native_program::value_bytes(&input,b.limits.memory_bytes,0)?;
+        let free=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: Creator request")?;
+        let mut receipt=b.with_memory_cap(free,|b|{
+            open(q,side,b)?.phone_creator_proposal(owner,&input,&sample["target"],b,flag.clone())
+        })?;
+        receipt["resolved"]=json!(operative::digest_metered("phone-interpreted-input",&input,&mut |n|b.charge(n,0))?);
+        receipts.push(receipt);
+    }
+    Ok(json!({"resolver":resolver,"deliveries":receipts}))
+}
+
+fn failures(row:&Value,receipts:&Value,resolver:&str,b:&mut Budget<'_>)->Result<u64>{
+    let deliveries=receipts["deliveries"].as_array().filter(|v|v.len()==KINDS.len())
+        .ok_or("E_INCOMPLETE: missing signed Creator proposal observations")?;
+    if receipts["resolver"]!=resolver{return Err("E_STALE: Creator proposal interpreter changed".into())}
+    let mut count=0u64;let mut distinct=BTreeSet::new();
+    for (sample,delivery) in packet(row)?.iter().zip(deliveries){
+        let case=&sample["case"];
+        let task=json!({"brief":case["brief"],"argument":case["argument"]});
+        let resolved=operative::digest_metered("phone-interpreted-input",&task,&mut |n|b.charge(n,0))?;
+        let sha=operative::field(delivery,"output")?;
+        modalities::physical(sha)?;
+        if delivery["kind"]!=case["argument"]||delivery["resolved"]!=resolved||!distinct.insert(sha){
+            return Err("E_INTEGRITY: missing, repeated or changed Creator proposal".into())
+        }
+        let mut failed=false;
+        for axis in AXES{
+            failed|=delivery["errors"][axis].as_u64().ok_or("E_INCOMPLETE: unsigned proposal error axis")?>0;
+        }
+        count+=u64::from(failed);
+    }
+    Ok(count)
+}
+
 fn opened(pin:&Value,b:&mut Budget<'_>)->Result<NativeSession>{
     let mut trust=pin["trust"].clone();
     if trust.as_object().is_none_or(|m|m.keys().any(|name|!matches!(name.as_str(),"trustedKeys"|"minimumEpochs"|"revokedKeys"))){
@@ -112,6 +237,7 @@ fn study(a:&Authority,row:&Value,b:&mut Budget<'_>)->Result<Value>{
 
 pub(super) fn markers(a:&Authority,row:&Value,excluded:&BTreeSet<String>,reserved:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
     let mut keys=BTreeSet::new();
+    if row.get("creatorProposals").is_some(){proposal_markers(a,row,excluded,reserved,&mut keys,b)?;}
     for name in ["utterance","brief"]{
         let text=operative::field(&row["consumer"],name)?;
         let normalized=normalized(text);
@@ -257,6 +383,9 @@ pub(super) fn observe(q:&Value,side:&str,resolved:&Value,row:&Value,a:&Authority
         return Err("E_PERMISSION: separate authorization for private signed study required".into())
     }
     let owner=json!({"namespace":q["target"]["namespace"],"revision":q["target"][side],"sha256":q["target"][format!("{side}Sha256")]});
+    let proposals=if row.get("creatorProposals").is_some(){
+        Some(observe_proposals(q,side,row,index,&owner,b,&flag)?)
+    }else{None};
     let namespace=match retained{
         Some(pin)=>operative::field(pin,"namespace")?.to_owned(),
         None=>NamespaceId::mint()?.to_string()
@@ -317,6 +446,11 @@ pub(super) fn observe(q:&Value,side:&str,resolved:&Value,row:&Value,a:&Authority
         "competing":competing["sha256"],"input":input,"output":produced["outputDigest"],"controls":controls,
         "published":false,"evaluatorOnly":true});
     if layout{receipt["progressiveExport"]=produced["progressiveExport"].clone();}
+    if let Some(packet)=proposals{
+        let resolver=operative::field(&q["edition"][dependencies(index,width(q))]["dependencies"],"E07")?;
+        errors["creatorProposalFailures"]=json!(failures(row,&packet,resolver,b)?);
+        receipt["creatorProposals"]=packet;
+    }
     errors["fixedComparators"]=json!(fixed(&receipt,b)?);
     let digest=operative::digest_metered("phone-issued-composition/1",&receipt,&mut |n|b.charge(n,0))?;
     Ok(json!({"revision":owner["revision"],"outputDigest":digest,"downstream":receipt,
@@ -336,8 +470,14 @@ fn fixed(receipt:&Value,b:&mut Budget<'_>)->Result<String>{
         controls["competing"]["outputDigest"],controls["competing"]["errors"]]),&mut |n|b.charge(n,0))
 }
 
-pub(super) fn verify(a:&Authority,id:&str,index:usize,observation:&Value,b:&mut Budget<'_>)->Result<()>{
+pub(super) fn verify(a:&Authority,id:&str,index:usize,observation:&Value,row:&Value,dependencies:&Value,b:&mut Budget<'_>)->Result<()>{
     let receipt=&observation["downstream"];
+    if row.get("creatorProposals").is_some(){
+        let count=failures(row,&receipt["creatorProposals"],operative::field(dependencies,"E07")?,b)?;
+        if observation["errors"]["creatorProposalFailures"]!=count{return Err("E_INTEGRITY: changed Creator proposal verdict".into())}
+    }else if receipt.get("creatorProposals").is_some()||observation["errors"].get("creatorProposalFailures").is_some(){
+        return Err("E_SCOPE: unsolicited Creator proposal observation".into())
+    }
     let issued=&receipt["issued"];
     let path=a.root.join(format!("composition-{id}-{index}.asterion"));
     if observation["errors"]["fixedComparators"]!=fixed(receipt,b)?||receipt["published"]!=false||receipt["evaluatorOnly"]!=true||issued["file"]!=json!(path)||
@@ -360,6 +500,38 @@ pub(super) fn verify(a:&Authority,id:&str,index:usize,observation:&Value,b:&mut 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn seven_companion_observations_are_sealed_separately_and_cannot_offset_an_error(){
+        let flag=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&flag);
+        let mut tasks=Vec::new();let mut proofs=Vec::new();
+        for kind in KINDS{
+            let input=json!({"brief":format!("independent {kind}"),"argument":kind});
+            let mut case=input.clone();case["utterance"]=json!(format!("request {kind}"));
+            tasks.push(json!({"case":case,"target":[{"path":["a"],"literal":"1"},{"path":["a"],"related":["b"],"operator":"less"}]}));
+            proofs.push(json!({"kind":kind,"output":hash(kind.as_bytes()),
+                "resolved":operative::digest("phone-interpreted-input",&input).unwrap(),
+                "errors":{"unreachableNodes":0,"duplicateKeys":0,"missingPaths":0,"contradictedValues":0,"failedRelations":0}}));
+        }
+        let sample=json!({"creatorProposals":tasks});
+        let mut receipt=json!({"resolver":"pinned","deliveries":proofs});
+        assert!(proposals(std::slice::from_ref(&sample)).unwrap());
+        assert!(proposals(&[sample.clone(),json!({})]).is_err());
+        let mut shuffled=sample.clone();shuffled["creatorProposals"].as_array_mut().unwrap().swap(1,2);
+        assert!(packet(&shuffled).is_err());
+        let (source,input)=proposal_evidence(&sample,"task","reference").unwrap();
+        let mut altered=sample.clone();altered["creatorProposals"][5]["target"][0]["literal"]=json!("2");
+        let (new_source,new_input)=proposal_evidence(&altered,"task","reference").unwrap();
+        assert_ne!(source,new_source);assert_eq!(input,new_input);
+        assert_eq!(failures(&sample,&receipt,"pinned",&mut b).unwrap(),0);
+        assert!(failures(&sample,&receipt,"moved",&mut b).is_err());
+        receipt["deliveries"][4]["errors"]["failedRelations"]=json!(1);
+        assert_eq!(failures(&sample,&receipt,"pinned",&mut b).unwrap(),1);
+        receipt["deliveries"][3]["errors"]["missingPaths"]=Value::Null;
+        assert!(failures(&sample,&receipt,"pinned",&mut b).is_err());
+        altered["creatorProposals"][5]["target"][0]["path"]=json!(["derivative"]);
+        assert!(assertions(&altered["creatorProposals"][5]).is_err());
+    }
     #[test]
     fn changed_rival_or_interpreter_invalidates_the_match_but_producer_gain_is_not_a_control(){
         let flag=AtomicBool::new(false);
