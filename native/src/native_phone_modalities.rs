@@ -137,6 +137,7 @@ pub(super) fn revision()->String{
         include_bytes!("knowledge_appearance.rs").as_slice(),
         include_bytes!("native_phone_layout.rs").as_slice(),
         include_bytes!("native_phone_png.rs").as_slice(),include_bytes!("native_phone_visual.rs").as_slice(),include_bytes!("native_canvas.rs").as_slice(),
+        include_bytes!("native_competence_matrix.rs").as_slice(),
         include_bytes!("initial_image_study.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat())
 }
 pub(super) fn physical(s:&str)->Result<()>{

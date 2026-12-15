@@ -6,6 +6,8 @@ use crate::{operative::{self, Budget, evolution::{ReleasePolicy, EvaluationBatch
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+#[path="native_competence_matrix.rs"]mod matrix;
+pub(crate) const MATRIX:&str="closed-matched-production-axes";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all="camelCase")]
@@ -242,7 +244,12 @@ pub(crate) fn observe(contract:&Contract, observation:&Observation, policy:&Rele
         return Err("E_EVALUATION: batch does not reproduce independently observed output trials".into());
     }
     let mut interactions=Vec::new();
-    if contract.dependency_changed() {
+    let mut production_matrix=None;
+    if policy.exact_checks.contains(MATRIX){
+        let (proof,aggregates)=matrix::collect(contract,observation,policy,batch,
+            experiment_failures.is_empty(),resource_failures.is_empty(),b)?;
+        production_matrix=Some(proof);interactions=aggregates;
+    }else if contract.dependency_changed() {
         let producer=&observation.cells["candidate/previous"];let dependency=&observation.cells["previous/candidate"];
         for (id,old) in &before.trials {
             let (new,p,d)=(&after.trials[id],&producer.trials[id],&dependency.trials[id]);
@@ -254,13 +261,15 @@ pub(crate) fn observe(contract:&Contract, observation:&Observation, policy:&Rele
             }
         }
     }
-    Ok(json!({"schema":"asterion.competence-observation/1","contractDigest":contract.digest()?,"scope":contract.capabilities,
+    let mut result=json!({"schema":"asterion.competence-observation/1","contractDigest":contract.digest()?,"scope":contract.capabilities,
         "baseline":contract.baseline,"candidate":contract.candidate,"baselineSha256":contract.baseline_sha256,"candidateSha256":contract.candidate_sha256,
         "dependenciesBefore":contract.dependencies_before,"dependenciesAfter":contract.dependencies_after,
         "activation":contract.activation,"resourceFailures":resource_failures,"resourceSuitable":resource_failures.is_empty(),
         "experimentComplete":experiment_failures.is_empty(),"experimentFailures":experiment_failures,
         "matchedCombinations":names,"interactions":interactions,"completed":complete,"attempted":before.trials.len(),
-        "unobservedCapabilities":"No competence claim beyond the independently frozen inventory and conditions"}))
+        "unobservedCapabilities":"No competence claim beyond the independently frozen inventory and conditions"});
+    if let Some(matrix)=production_matrix{result["productionMatrix"]=matrix;}
+    Ok(result)
 }
 
 /// Verify a portable qualification with the opening host's existing trust.
@@ -331,11 +340,17 @@ pub(crate) fn verify_certificate(envelope:&Value, namespace:&str, revision:&str,
         return Err("E_INTEGRITY: imported competence policy differs from its independent review or measured authority".into());
     }
     contract.validate(&policy,&measured_scope,b)?;
-    Ok(json!({"schema":"asterion.verified-competence/1","issuer":issuer,"profile":contract.profile,"namespace":namespace,
+    let mut result=json!({"schema":"asterion.verified-competence/1","issuer":issuer,"profile":contract.profile,"namespace":namespace,
         "baseline":contract.baseline,"candidate":contract.candidate,"baselineSha256":contract.baseline_sha256,"candidateSha256":contract.candidate_sha256,
         "contractDigest":contract.digest()?,"certificateDigest":operative::digest("evaluator-record",envelope)?,
         "reviewDigest":body["reviewDigest"],"scope":body["scope"],"activation":contract.activation,
         "dependenciesBefore":contract.dependencies_before,"dependenciesAfter":contract.dependencies_after,
         "architectureChanged":contract.baseline_architecture!=contract.candidate_architecture,
-        "capabilities":contract.capabilities,"resourceCeilings":contract.resource_ceilings,"qualityAccepted":false,"published":false}))
+        "capabilities":contract.capabilities,"resourceCeilings":contract.resource_ceilings,"qualityAccepted":false,"published":false});
+    if policy.exact_checks.contains(MATRIX){
+        result["productionMatrix"]=matrix::verify(&contract,&policy,allocation,observed,b)?;
+    }else if observed.get("productionMatrix").is_some(){
+        return Err("E_SCOPE: production matrix was not frozen before observation".into())
+    }
+    Ok(result)
 }

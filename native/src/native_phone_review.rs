@@ -168,6 +168,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         }
     }
     let mut checks=one(sensor.check);
+    if q.get("productionMatrix").is_some(){checks.insert(crate::native_competence::MATRIX.into());}
     if modalities::emission(&sensor,rows)?{checks.insert(modalities::publication(sensor.profile).into());}
     if rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some()){
         if !sensor.whole||sensor.profile!="E04"{return Err("E_SCOPE: drawing disclosure requires a production Animation case".into())}
@@ -614,6 +615,12 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         decode_hex::<32>(generation.as_str().ok_or("E_TYPE: review generation")?)?;
         identity["generation"]=generation.clone();
     }
+    if let Some(mode)=q.get("productionMatrix"){
+        if !sensor.whole||q.get("generation").is_none()||mode!="sealed-matched-axes/1"{
+            return Err("E_SCOPE: prospective full production matrix required".into())
+        }
+        identity["productionMatrix"]=mode.clone();
+    }
     if let Some(grant)=q.get("productionMonitor"){
         if !sensor.whole||q.get("generation").is_none()||grant!="retired-production/1"{
             return Err("E_PERMISSION: a separate historical production check grant is required".into())
@@ -703,6 +710,10 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         (!allocation.policy.exact_checks.contains(consequences::CHECK)||!sensor.whole||sensor.profile!="E07"){
         return Err("E_PERMISSION: consequence propagation is outside this sealed review".into())
     }
+    let matrix=q.get("productionMatrix").is_some();
+    if matrix!=allocation.policy.exact_checks.contains(crate::native_competence::MATRIX){
+        return Err("E_PERMISSION: observation matrix outside frozen production grant".into())
+    }
     let png=modalities::emission(&sensor,rows)?;
     if png!=allocation.policy.exact_checks.contains(modalities::publication(sensor.profile)){
         return Err("E_PERMISSION: progressive output not covered by this sealed review".into())
@@ -714,6 +725,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     }
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            !(allocation.policy.evaluator_revision=="defa5205770262fda6efa87a02430000fda2f093e6b29576db3ae8243b771606"&&!matrix)&&
             !(allocation.policy.evaluator_revision=="1036ed596145d0b8d185681ae56260a14c13ba70ba1f942ed55cf497ad229c11"&&
                 !(sensor.profile=="E09"&&png))&&
             !(allocation.policy.evaluator_revision=="4b3965b595caf2a405d502384b4d78a2cba7c5490fba43f3738e5d91a8bb11b6"&&!png)&&

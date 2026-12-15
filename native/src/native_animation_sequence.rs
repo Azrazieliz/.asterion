@@ -6,6 +6,7 @@ use super::*;
 use sha2::{Digest as _, Sha256};
 #[path="native_animation_camera.rs"]mod camera;
 #[path="native_animation_writing.rs"]mod writing;
+#[path="native_animation_seam.rs"]mod seam;
 
 fn positive(v:&Value)->Result<usize>{
     Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
@@ -212,6 +213,14 @@ impl NativeSession{
             let result=json!({"schema":"asterion.e04-pivot-clip/1","revision":self.source.revision(),
                 "namespace":self.source.namespace(),"qualityAccepted":false});
             return camera::surface::pivots::clip::emit(q,result,memory,b,&cancel)
+        }
+        if q["mode"]=="repeat-blend"{
+            let len=seam::bytes(q,w,h)?;
+            let memory=product(&[len,24])?.checked_add(65536).ok_or("E_LIMIT: E04 repeat memory")?;
+            let _held=self.reserve_external(u64::try_from(memory)?)?;
+            let result=json!({"schema":"asterion.e04-repeat-blend/1","revision":self.source.revision(),
+                "namespace":self.source.namespace(),"qualityAccepted":false});
+            return seam::page(q,len,result,b)
         }
         let stride=product(&[w,h,4])?;
         let samples=product(&[stride,frames])?;
