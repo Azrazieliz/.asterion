@@ -181,7 +181,7 @@ impl NativeSession{
         let mut decoded=call("decode",json!({"latent":state}),b)?;
         let raw=decoded["outputs"]["media"].take();
         if raw["shape"]!=json!([1,channels,h,w]){return Err("E_SHAPE: actual decoded region".into())}
-        let planned=crate::visual_transfer::apply(raw,&q["knowledge"],b)?;
+        let planned=crate::visual_transfer::apply_in_frame(raw,&q["knowledge"],overview,b)?;
         let v=planned["values"].as_array().filter(|v|v.len()==channels*n).ok_or("E_SHAPE: decoded region samples")?;
         // Lift the parent in its original spatial frame using a K04
         // predictor admitted on distinct works. Never synthesize a tile

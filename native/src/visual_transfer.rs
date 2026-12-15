@@ -48,7 +48,10 @@ impl Transfer {
     }
 }
 
-pub(crate) fn apply(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
+pub(crate) fn apply(tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
+    apply_in_frame(tensor,models,true,b)
+}
+pub(crate) fn apply_in_frame(mut tensor:Value,models:&Value,whole:bool,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}
     let ops=models.as_array().filter(|v|v.len()<=4).ok_or("E_LIMIT: visual operator roster")?;
     if ops.is_empty(){return Ok(tensor)}
@@ -59,7 +62,7 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Va
         let free=b.limits.memory_bytes.checked_sub(extent+roster*3+65536).ok_or("E_RESOURCE_EXHAUSTED: appearance constraint")?;
         b.charge(extent.div_ceil(8)+roster,0)?;
         return b.with_memory_cap(free,|b|{
-            let mut out=apply(tensor.clone(),&Value::Array(ops[1..].to_vec()),b)?;
+            let mut out=apply_in_frame(tensor.clone(),&Value::Array(ops[1..].to_vec()),whole,b)?;
             crate::knowledge_appearance::constrain(&tensor,&mut out,&ops[0],b)?;
             Ok(out)
         })
@@ -87,8 +90,22 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Va
         if order<=last{return Err("E_CONFLICT: expected theme, style, then residual procedure".into())}
         last=order;
         if let Some(raw)=row.get("structure"){
-            let m:crate::visual_structure::Structure=serde_json::from_value(raw.clone())?;
+            let mut m:crate::visual_structure::Structure=serde_json::from_value(raw.clone())?;
             m.check(model.profile())?;
+            // A cut-out has no observed full surround. Never let unobserved
+            // colour behind transparent pixels steer a scene-level tint.
+            if let Some(field)=&mut m.field{
+                if !whole{
+                    field.local_only();
+                }else if channels==4{
+                    for alpha in values[3*n..].chunks(2048){
+                        b.check()?;
+                        if alpha.iter().any(|v|v.as_f64().is_none_or(|a|a<= -1.)){
+                            field.local_only();break
+                        }
+                    }
+                }
+            }
             if gain>0.{group.push((m,gain));}
         }
         let available=b.limits.memory_bytes;

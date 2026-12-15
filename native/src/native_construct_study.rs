@@ -30,6 +30,15 @@ pub(super) fn motion_bytes(q:&Value,limits:ReadLimits,budget:&mut operative::Bud
 
 pub(super) fn originals(profile:Profile,prev:&Value,next:&Value,before:&[Value],after:&[Value],
                         budget:&mut operative::Budget<'_>)->Result<bool>{
+    if matches!(profile,Profile::Knowledge(3|4)){
+        let prior=&prev["evaluation"]["survey"]["illumination"];
+        let revised=&next["evaluation"]["survey"]["illumination"];
+        if let Some(controls)=prior.get("controls"){
+            if controls.as_array().is_none_or(|a|a.len()!=2||a[0]==a[1])||controls!=&revised["controls"]{
+                return Err("E_EVIDENCE: preserve the exact earlier lighting controls".into())
+            }
+        }
+    }
     if profile==Profile::Knowledge(6){
         let a=&prev["evaluation"]["motion"];let z=&next["evaluation"]["motion"];
         if a["clockHz"]!=z["clockHz"]||a.get("regionMask").map_or(Some(65535),Value::as_u64)!=

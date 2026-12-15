@@ -603,16 +603,6 @@ impl NativeSession{
             };
             report["previousChannelMAE"]=json!(baseline);
         }
-        // A style inherits a theme's layout in its actual rendering program.
-        // Measure the composed result on the selection example as well.
-        if profile=="K04"&&!parents.is_empty(){
-            let mut chain=parents.clone();
-            chain.push(json!({"model":model,"structure":structure,"strength":1.}));
-            let sample=&rows[rows.len()-1];
-            let out=crate::visual_transfer::apply(project(&sample.raw,SIDE,SIDE)?,&Value::Array(chain),b)?;
-            let pixels=(0..N).map(|i|std::array::from_fn(|c|(out["values"][c*N+i].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect::<Vec<Rgb>>();
-            report["jointToneDeviation"]=json!(distance(&signature(&pixels,profile,33),&signature(&sample.pixels,profile,33)));
-        }
         if let Some(bank)=q.get("surveys"){
             let (field,study)=crate::visual_field::fit(bank,profile,&q["predecessor"],b)?;
             report["survey"]=study;
@@ -629,6 +619,16 @@ impl NativeSession{
             }
         }
         structure.check(profile)?;
+        // A style inherits a theme's layout in its actual rendering program.
+        // Measure the composed result on the selection example as well.
+        if profile=="K04"&&!parents.is_empty(){
+            let mut chain=parents.clone();
+            chain.push(json!({"model":model,"structure":structure,"strength":1.}));
+            let sample=&rows[rows.len()-1];
+            let out=crate::visual_transfer::apply(project(&sample.raw,SIDE,SIDE)?,&Value::Array(chain),b)?;
+            let pixels=(0..N).map(|i|std::array::from_fn(|c|(out["values"][c*N+i].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect::<Vec<Rgb>>();
+            report["jointToneDeviation"]=json!(distance(&signature(&pixels,profile,33),&signature(&sample.pixels,profile,33)));
+        }
         report["structure"]=assessment;
         report["detailExtent"]=json!(side);
         report["scope"]=json!("visual relationships only");

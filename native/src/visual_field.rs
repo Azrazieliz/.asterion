@@ -5,6 +5,7 @@ use crate::{operative::Budget,visual_transfer::Rgb,Result};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 #[path="visual_induction.rs"] mod induction;
+#[path="visual_illumination.rs"] mod illumination;
 
 #[derive(Clone,serde::Serialize,serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,10 +16,16 @@ pub(crate) struct Field{
     pub(crate) lift:Option<crate::visual_lift::Predictor>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     program:Option<induction::Program>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    illumination:Option<illumination::Study>,
     estimates:Vec<Option<[f64;3]>>,
 }
 impl Field{
+    // A refinement tile is not a new composition. Its parent layout has
+    // already received the lighting law in whole-image coordinates.
+    pub(crate) fn local_only(&mut self){self.illumination=None;}
     pub(crate) fn check(&self,role:&str)->bool{
+        self.illumination.as_ref().is_none_or(|m|m.check(role))&&
         self.program.as_ref().is_none_or(|p|p.check(role))&&self.lift.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.estimates.len()==(if role=="K04"{4}else{16})&&self.estimates.iter().flatten().all(|v|
             v.iter().all(|x|x.is_finite()&&x.abs()<=16.)&&v[1]>=0.&&v[2]>=0.)
     }
@@ -196,9 +203,15 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
         let (predictor,selection)=crate::visual_lift::fit(rows,accepted.iter().map(|r|r.0),old.as_ref(),b)?;
         report["lift"]=selection;predictor
     }else{None};
-    let (program,selection)=induction::discover(rows,accepted.iter().map(|r|r.0).collect(),role,prior,b)?;
+    let indices=accepted.iter().map(|r|r.0).collect::<Vec<_>>();
+    let illumination=if matches!(role,"K03"|"K04"){
+        let (study,observation)=illumination::learn(rows,&indices,role,prior,b)?;
+        report["illumination"]=observation;
+        study
+    }else{None};
+    let (program,selection)=induction::discover(rows,indices,role,prior,b)?;
     report["induction"]=selection;
-    Ok((Some(Field{estimates,lift,program}),report))
+    Ok((Some(Field{estimates,lift,program,illumination}),report))
 }
 
 fn measure(v:&[Rgb],i:usize,w:usize,h:usize)->(Rgb,f64,usize){
@@ -240,7 +253,7 @@ pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,fields:&[(&
         let y=0.2126*fine[0]+0.7152*fine[1]+0.0722*fine[2];
         for c in 0..3{p[c]=(p[c]+gain*(y+(fine[c]-y)*chroma/mass)).clamp(0.,1.);}
     }
-    Ok(())
+    illumination::apply(target,w,h,fields,b)
 }
 
 #[cfg(test)]
