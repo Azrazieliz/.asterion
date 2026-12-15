@@ -9,6 +9,7 @@ use super::*;
 #[path="native_phone_visual.rs"]mod phone_visual;
 type CanvasFiles=(Option<std::fs::File>,std::fs::File,std::fs::File);
 #[path="native_phone_geometry.rs"]mod phone_geometry;
+#[path="native_geometry_exchange.rs"]mod geometry_exchange;
 #[path="native_phone_edition.rs"]mod edition;
 #[path="native_phone_pcm.rs"]mod phone_pcm;
 #[path="native_phone_contrast.rs"]mod vocal_pair;
@@ -463,10 +464,43 @@ impl NativeSession{
             if mesh["mime"]!="model/gltf-binary"{return Err("E_TYPE: complete Geometry GLB required".into())}
             self.check_output_retention(&result["dependencies"],"local",&cancel)?;
         }
+        let exchange=if q["method"]=="nativeMeasuredGeometry"&&q["prepareInterchange"]==true{
+            // This is owner-requested format validation. It cannot promote an
+            // edition, grant rights to Control or expose the construction.
+            self.check_output_retention(&result["dependencies"],"export",&cancel)?;
+            self.check_output_retention(&result["dependencies"],"share",&cancel)?;
+            let limit=self.available_memory()?.min(b.limits.memory_bytes);
+            let resident=crate::native_program::value_bytes(&result,limit,0)?;
+            let scratch=limit.checked_sub(resident).filter(|n|*n>=65536)
+                .ok_or("E_RESOURCE_EXHAUSTED: direct Geometry interchange")?;
+            b.charge(resident.div_ceil(64),0)?;
+            let artifact=&array(&result["result"]["artifacts"],1)?[0];
+            let report=b.with_memory_cap(scratch,|b|geometry_exchange::observe(artifact,b,&cancel))?;
+            b.output(&report)?;
+            Some(report)
+        }else{None};
         let digest=operative::digest_metered("production-probe",&result["result"],&mut |n|b.charge(n,0))?;
         let mut output=self.accept_production_metered(&result,b,&cancel)?;
         output["operationDigest"]=json!(digest);
         output["sourceRevision"]=json!(self.source.revision());
+        // Do not trust identically named fields returned by executable code.
+        if let Some(row)=output.as_object_mut(){row.remove("geometryExchange");}
+        if let Some(report)=exchange{
+            let a=&array(&output["artifacts"],1)?[0];
+            let id=operative::field(a,"resource")?;
+            if a["namespace"]!=self.source.namespace()||a["revision"]!=self.source.revision()||
+                a["outputView"]!=false||a["sha256"]!=report["sha256"]||a["size"]!=report["bytes"]||
+                !self.artifacts.contains_key(id){return Err("E_INTEGRITY: retained E03 interchange binding".into())}
+            let prior=&self.generated.get(id).ok_or("E_REFERENT: retained E03 model")?["payload"];
+            // A duplicate byte result may have an older, narrower grant.
+            for mode in ["local","export","share"]{
+                self.retained_output_right(id,prior,mode)?;
+                self.check_output_retention(&prior["consumption"],mode,&cancel)?;
+                self.check_output_retention(&result["dependencies"],mode,&cancel)?;
+            }
+            output["geometryExchange"]=report;
+            b.check()?;
+        }
         Ok(output)
     }
     pub(crate) fn phone_document_structure(&self,b:&mut Budget<'_>)->Result<String>{
