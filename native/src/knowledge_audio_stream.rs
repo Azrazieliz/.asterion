@@ -14,12 +14,22 @@ pub(crate) struct Roster{
     directory:PathBuf,tracks:Vec<(String,u64)>,pub workspace:u64,contour_bytes:u64,
 }
 pub(crate) struct Measurement{
-    pub bands:Bands,pub spread:Option<f64>,pub attack:Option<f64>,pub projection:Vec<f64>,
+    pub bands:Bands,pub spread:Option<f64>,pub attack:Option<f64>,pub release:Option<f64>,pub projection:Vec<f64>,
     pub observation:Value,pub descriptors:Vec<Value>,
     levels:Vec<f64>,spec:Spec,
 }
 #[derive(Copy,Clone,PartialEq,Eq)]
 struct Spec{rate:u32,frames:usize,channels:usize}
+// Keep the measured control and one quantile scratch vector alive. Limit
+// simultaneous interventions, never the extent of a song or the number
+// of candidates. Re-reading a batch costs another metered, authenticated
+// pass and cannot silently switch the original.
+fn simultaneous(windows:usize,count:usize,grant:u64)->Result<usize>{
+    let bytes=(windows as u64).checked_mul(8).filter(|n|*n!=0).ok_or("E_LIMIT: Artist contour extent")?;
+    let fit=(grant/bytes).saturating_sub(2).min(count as u64);
+    if fit==0{return Err("E_RESOURCE_EXHAUSTED: complete Artist comparison contours".into())}
+    Ok(usize::try_from(fit)?)
+}
 impl Roster{
     pub(crate) fn open(grant:&Value,q:&Value,b:&mut Budget<'_>)->Result<Self>{
         if grant["schema"]!="asterion.artist-originals/1"||grant["expected"]!=q["expected"]||
@@ -146,65 +156,74 @@ impl Roster{
             Ok((spec,bands,spread,levels,projection))
         })?;
         let attack=attack_spread(&levels);
-        let observation=json!({"attackRiseP90":attack,"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
+        let release=release_spread(&levels,spec.rate,b)?;
+        let observation=json!({"releaseDepthP75":release,"attackRiseP90":attack,"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
             "sampleRate":spec.rate,"measurement":"complete mono fold-down","learnedProjectionFrames":width,
             "levelWindows":levels.len(),"control":index%2==0,"selection":index>=self.tracks.len()-2});
-        Ok(Measurement{spec,bands,spread,attack,projection,observation,descriptors,levels})
+        Ok(Measurement{spec,bands,spread,attack,release,projection,observation,descriptors,levels})
     }
     pub(crate) fn select(&self,control:&Measurement,pairs:&[Bands],levels:&[[Option<f64>;2]],
-        attacks:&[[Option<f64>;2]],target:Bands,prior:&Value,b:&mut Budget<'_>)->Result<(Value,Value,Vec<u8>)>{
+        attacks:&[[Option<f64>;2]],releases:&[[Option<f64>;2]],target:Bands,prior:&Value,b:&mut Budget<'_>)->Result<(Value,Value,Vec<u8>)>{
         let index=self.tracks.len()-2;
         let reference=levels.last().ok_or("E_EVIDENCE: missing Artist comparison")?[1];
-        let (models,report)=proposals(pairs,levels,Some(attacks),prior)?;
+        let (models,report)=proposals(pairs,levels,Some(attacks),Some(releases),prior)?;
         let goal=attacks.last().ok_or("E_EVIDENCE: missing Artist attack comparison")?[1];
-        if (control.levels.len() as u64).checked_mul(8*(models.len()as u64+2)).is_none_or(|n|n>self.contour_bytes){
-            return Err("E_RESOURCE_EXHAUSTED: complete Artist comparison contours".into())
-        }
+        let tail_goal=releases.last().ok_or("E_EVIDENCE: missing Artist release comparison")?[1];
+        let batch=simultaneous(control.levels.len(),models.len(),self.contour_bytes)?;
         // A short, explicitly labelled audition around the loudest window
         // is taken *after* rendering. Its source and all measured controls
         // remain complete in the Knowledge revision.
         let count=DEMO.min(control.spec.frames);
         let peak=control.levels.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|t|t.0).unwrap_or(0);
         let start=(peak*(control.spec.rate as usize/100)).saturating_sub(count/2).min(control.spec.frames-count);
-        let ((errors,mut previews),_)=self.visit(index,false,b,|spec,pcm,b|{
-            if spec!=control.spec{return Err("E_INTEGRITY: changed Artist control shape".into())}
-            b.charge((spec.frames as u64).checked_mul(48+200*models.len()as u64).ok_or("E_LIMIT: Artist rendering")?,0)?;
-            let mut variants=Vec::new();
-            for (_,model) in &models{
-                let offset=model["offset"].as_array().filter(|a|a.len()==4&&model["kind"]=="ArtistContrast")
-                    .ok_or("E_TYPE: acoustic operator")?;
-                let mut gains=[0.;4];
-                for i in 0..4{
-                    let v=offset[i].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: acoustic coefficient")?;
-                    gains[i]=libm::exp(v.clamp(-0.69,0.69));
+        let mut errors=Vec::new();let mut previews=Vec::new();
+        errors.try_reserve_exact(models.len())?;previews.try_reserve_exact(models.len())?;
+        for group in models.chunks(batch){
+            b.check()?;
+            let ((observed,auditions),_)=self.visit(index,false,b,|spec,pcm,b|{
+                if spec!=control.spec{return Err("E_INTEGRITY: changed Artist control shape".into())}
+                b.charge((spec.frames as u64).checked_mul(80+208*group.len()as u64).ok_or("E_LIMIT: Artist rendering")?,0)?;
+                let mut variants=Vec::new();
+                for (_,model) in group{
+                    let offset=model["offset"].as_array().filter(|a|a.len()==4&&model["kind"]=="ArtistContrast")
+                        .ok_or("E_TYPE: acoustic operator")?;
+                    let mut gains=[0.;4];
+                    for i in 0..4{
+                        let v=offset[i].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: acoustic coefficient")?;
+                        gains[i]=libm::exp(v.clamp(-0.69,0.69));
+                    }
+                    let exponent=match model.get("levelExponent"){
+                        None=>0.,Some(v)=>v.as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_TYPE: dynamic coefficient")?,
+                    };
+                    variants.push((gains,exponent,attack_exponent(model)?,release_exponent(model)?,Survey::new(spec)?,Vec::<i16>::with_capacity(count)));
                 }
-                let exponent=match model.get("levelExponent"){
-                    None=>0.,Some(v)=>v.as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_TYPE: dynamic coefficient")?,
-                };
-                variants.push((gains,exponent,attack_exponent(model)?,Survey::new(spec)?,Vec::<i16>::with_capacity(count)));
-            }
-            let mut split=split(spec.rate);
-            for (i,x) in pcm.enumerate(){
-                if i%2048==0{b.check()?}
-                let bands=split(x?);
-                for (gains,exponent,attack,summary,demo) in &mut variants{
-                    let scale=transfer_scale(i,spec.rate,&control.levels,*exponent,*attack);
-                    let y=scale*bands.iter().zip(*gains).map(|(a,g)|a*g).sum::<f64>();
-                    let value=(y as f32 as f64).clamp(-1.,1.);
-                    summary.push(value);
-                    if (start..start+count).contains(&i){demo.push((value*32767.).round()as i16);}
+                let mut split=split(spec.rate);
+                let mut clock=tail_clock(&control.levels,spec.rate);
+                for (i,x) in pcm.enumerate(){
+                    if i%2048==0{b.check()?}
+                    let bands=split(x?);
+                    let tail=clock(i);
+                    for (gains,exponent,attack,release,summary,demo) in &mut variants{
+                        let scale=transfer_scale(i,spec.rate,&control.levels,*exponent,*attack,*release*tail);
+                        let y=scale*bands.iter().zip(*gains).map(|(a,g)|a*g).sum::<f64>();
+                        let value=(y as f32 as f64).clamp(-1.,1.);
+                        summary.push(value);
+                        if (start..start+count).contains(&i){demo.push((value*32767.).round()as i16);}
+                    }
                 }
-            }
-            let mut errors=Vec::new();let mut previews=Vec::new();
-            for (_,_,_,summary,demo) in variants{
-                let (bands,spread,windows)=summary.finish()?;
-                let attack_error=goal.zip(attack_spread(&windows)).map(|(x,y)|(x-y).abs());
-                let error=(0..4).map(|k|(target[k]-bands[k]).abs()).sum::<f64>()/4.;
-                errors.push((error,reference.zip(spread).map(|(x,y)|(x-y).abs()),attack_error));
-                previews.push(demo);
-            }
-            Ok((errors,previews))
-        })?;
+                let mut errors=Vec::new();let mut previews=Vec::new();
+                for (_,_,_,_,summary,demo) in variants{
+                    let (bands,spread,windows)=summary.finish()?;
+                    let attack_error=goal.zip(attack_spread(&windows)).map(|(x,y)|(x-y).abs());
+                    let release_error=tail_goal.zip(release_spread(&windows,spec.rate,b)?).map(|(x,y)|(x-y).abs());
+                    let error=(0..4).map(|k|(target[k]-bands[k]).abs()).sum::<f64>()/4.;
+                    errors.push((error,reference.zip(spread).map(|(x,y)|(x-y).abs()),attack_error,release_error));
+                    previews.push(demo);
+                }
+                Ok((errors,previews))
+            })?;
+            errors.extend(observed);previews.extend(auditions);
+        }
         let (model,mut report)=choose(models,errors,report,levels,prior.is_object(),true)?;
         let chosen=usize::try_from(report["selected"].as_u64().ok_or("E_INTEGRITY: Artist selection")?)?;
         let selected=previews.get_mut(chosen).filter(|p|p.len()==count).ok_or("E_INTEGRITY: incomplete Artist audition")?;
@@ -213,6 +232,8 @@ impl Roster{
             bits_per_sample:16,sample_format:hound::SampleFormat::Int})?;
         for sample in selected.drain(..){writer.write_sample(sample)?;}
         writer.finalize()?;
+        report["releaseRanges"]=json!(releases);
+        report["releaseMeasure"]=json!("75th percentile log RMS depth of separated audible tails, 180 ms relaxing peak; at least four sustained tails");
         report["attackRanges"]=json!(attacks);
         report["attackMeasure"]=json!("90th percentile positive 10 ms log RMS rise on audible windows");
         report["audition"]=json!({"firstFrame":start,"frames":count,"controlFrames":control.spec.frames,
@@ -311,6 +332,16 @@ mod tests{
         }
         wave.finalize().unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn control_and_quantiles_remain_reserved_for_each_render_batch(){
+        let n=120_000usize;let span=n as u64*8;
+        assert!(simultaneous(n,25,3*span-1).is_err());
+        assert_eq!(simultaneous(n,25,3*span).unwrap(),1);
+        assert_eq!(simultaneous(n,25,10*span).unwrap(),8);
+        assert_eq!(simultaneous(n,25,1000*span).unwrap(),25);
+        assert!(simultaneous(0,25,1000*span).is_err());
     }
 
     #[test]

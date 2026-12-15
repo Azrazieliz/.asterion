@@ -446,7 +446,7 @@ impl NativeSession{
         }
         let mut rows=Vec::new();let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();
         let mut levels=Vec::new();let mut bands=Vec::new();let mut affinity=Vec::new();
-        let mut control_track=None;let mut attacks=Vec::new();let mut tracks=Vec::new();let mut measurements=Vec::new();let mut audition=None;
+        let mut control_track=None;let mut attacks=Vec::new();let mut releases=Vec::new();let mut tracks=Vec::new();let mut measurements=Vec::new();let mut audition=None;
         for (index,row) in input.iter().enumerate(){
             if artist{
                 if index%2==0{
@@ -458,7 +458,7 @@ impl NativeSession{
                 let channels=size[0].as_u64().filter(|n|(1..=2).contains(n)).ok_or("E_SHAPE: audio observation channels")? as usize;
                 let projection=if let Some(sources)=&recordings{
                     let mut measured=sources.measure(index,width,channels,b)?;
-                    bands.push(measured.bands);levels.push(measured.spread);attacks.push(measured.attack);
+                    bands.push(measured.bands);levels.push(measured.spread);attacks.push(measured.attack);releases.push(measured.release);
                     measurements.push(measured.observation.take());
                     tracks.push(std::mem::take(&mut measured.descriptors));
                     let projection=std::mem::take(&mut measured.projection);
@@ -517,7 +517,8 @@ impl NativeSession{
             let (model,assessment)=if let Some(sources)=&recordings{
                 let control=control_track.take().ok_or("E_EVIDENCE: Artist control missing")?;
                 let rises=attacks.chunks_exact(2).map(|p|[p[0],p[1]]).collect::<Vec<_>>();
-                let (model,mut report,demo)=sources.select(&control,&pairs,&contrasts,&rises,bands[bands.len()-1],&q["predecessor"]["model"],b)?;
+                let tails=releases.chunks_exact(2).map(|p|[p[0],p[1]]).collect::<Vec<_>>();
+                let (model,mut report,demo)=sources.select(&control,&pairs,&contrasts,&rises,&tails,bands[bands.len()-1],&q["predecessor"]["model"],b)?;
                 report["recordings"]=Value::Array(measurements);
                 audition=Some(demo);
                 (model,report)

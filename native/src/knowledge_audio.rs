@@ -109,18 +109,19 @@ pub(crate) fn select(pairs:&[Bands],levels:&[[Option<f64>;2]],control:&Recording
             .map(|x|x.as_f64().unwrap_or(f64::NAN).clamp(-1.,1.)).collect::<Vec<_>>();
         let current=measure(&samples,control.rate,b)?;
         let error=(0..4).map(|c|(goal[c]-current[c]).abs()).sum::<f64>()/4.;
-        Ok((error,reference.zip(dynamics(&samples,control.rate)).map(|(r,v)|(r-v).abs()),None))
+        Ok((error,reference.zip(dynamics(&samples,control.rate)).map(|(r,v)|(r-v).abs()),None,None))
     };
-    let (models,report)=proposals(pairs,levels,None,prior)?;
+    let (models,report)=proposals(pairs,levels,None,None,prior)?;
     let errors=models.iter().map(|model|evaluate(&model.1,b)).collect::<Result<Vec<_>>>()?;
     choose(models,errors,report,levels,prior.is_object(),false)
 }
 
 // Shared prospective model set and loss policy for the historical inline
 // and the streamed, full-recording route. The final pair is never a fit pair.
-type Errors=(f64,Option<f64>,Option<f64>);
+type Errors=(f64,Option<f64>,Option<f64>,Option<f64>);
 type Proposal=(f64,Value);
-fn proposals(pairs:&[Bands],levels:&[[Option<f64>;2]],attacks:Option<&[[Option<f64>;2]]>,prior:&Value)->Result<(Vec<Proposal>,Value)>{
+fn proposals(pairs:&[Bands],levels:&[[Option<f64>;2]],attacks:Option<&[[Option<f64>;2]]>,
+    releases:Option<&[[Option<f64>;2]]>,prior:&Value)->Result<(Vec<Proposal>,Value)>{
     if pairs.len()<3||levels.len()!=pairs.len(){return Err("E_INCOMPLETE: matched training and selection pairs".into())}
     let (offset,report)=fit(pairs)?;
     let exponent=dynamics_gain(levels);
@@ -129,16 +130,17 @@ fn proposals(pairs:&[Bands],levels:&[[Option<f64>;2]],attacks:Option<&[[Option<f
         if exponent==0.&&models.len()>=3{break}
         models.push((weight,json!({"kind":"ArtistContrast","offset":offset.map(|v|v*weight),"levelExponent":level})));
     }
-    if let Some(rows)=attacks{
-        if rows.len()!=levels.len(){return Err("E_INTEGRITY: Artist transient comparisons".into())}
-        // Add the attack-only intervention and the corresponding joint
-        // interventions only for repeatable training shifts. The selector
-        // can veto a shift but never contributes to the fitted coefficient.
-        let attack=dynamics_gain(rows);
-        if attack!=0.{
+    // Evaluate both isolated temporal responses and the corresponding
+    // joint interventions. The last pair can veto a shift, but never
+    // participates in fitting the coefficient.
+    for (field,data) in [("attackExponent",attacks),("releaseExponent",releases)]{
+        let Some(rows)=data else{continue};
+        if rows.len()!=levels.len(){return Err("E_INTEGRITY: Artist temporal comparisons".into())}
+        let gain=dynamics_gain(rows);
+        if gain!=0.{
             for i in 0..models.len(){
                 let mut candidate=models[i].clone();
-                candidate.1["attackExponent"]=json!(attack);
+                candidate.1[field]=json!(gain);
                 models.push(candidate);
             }
         }
@@ -147,42 +149,67 @@ fn proposals(pairs:&[Bands],levels:&[[Option<f64>;2]],attacks:Option<&[[Option<f
     Ok((models,report))
 }
 
+fn comparison(new:Errors,old:Errors)->(bool,bool){
+    let pairs=[(new.1,old.1),(new.2,old.2),(new.3,old.3)];
+    let better=new.0+1e-6<old.0||pairs.iter().any(|&(a,z)|matches!((a,z),(Some(x),Some(y)) if x+1e-6<y));
+    let safe=new.0<=old.0+1e-6&&pairs.iter().all(|&(a,z)|match(a,z){
+        (Some(x),Some(y))=>x<=y+1e-6,(None,Some(_))=>false,(_,None)=>true,
+    });
+    (safe,safe&&better)
+}
+fn rank(errors:Errors)->(f64,f64,f64,f64){
+    // Missing observations are never numerically better than measured ones.
+    (errors.0,errors.1.unwrap_or(f64::INFINITY),errors.2.unwrap_or(f64::INFINITY),errors.3.unwrap_or(f64::INFINITY))
+}
 fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
-    levels:&[[Option<f64>;2]],prior:bool,measured_attacks:bool)->Result<(Value,Value)>{
+    levels:&[[Option<f64>;2]],prior:bool,measured_temporal:bool)->Result<(Value,Value)>{
     if models.len()!=evaluated.len(){return Err("E_INTEGRITY: incomplete audio comparison".into())}
-    if prior{
+    let previous=if prior{
         models.pop();
-        let (error,spread,attack)=evaluated.pop().ok_or("E_INCOMPLETE: previous artist comparison")?;
-        report["previous"]=json!({"bandMAE":error,"levelSpreadError":spread});
-        if measured_attacks{report["previous"]["attackError"]=json!(attack);}
-    }
+        let errors=evaluated.pop().ok_or("E_INCOMPLETE: previous artist comparison")?;
+        report["previous"]=json!({"bandMAE":errors.0,"levelSpreadError":errors.1});
+        if measured_temporal{
+            report["previous"]["attackError"]=json!(errors.2);
+            report["previous"]["releaseError"]=json!(errors.3);
+        }
+        Some(errors)
+    }else{None};
     let mut alternatives=Vec::new();
     let mut best=None;let mut baseline=None;
     for ((weight,model),errors) in models.into_iter().zip(evaluated){
         let level=&model["levelExponent"];
         let base=*baseline.get_or_insert(errors);
-        let comparisons=[(errors.1,base.1),(errors.2,base.2)];
-        let improvement=errors.0+1e-6<base.0||comparisons.iter().any(|&(new,old)|
-            matches!((new,old),(Some(a),Some(z)) if a+1e-6<z));
-        let preserves=errors.0<=base.0+1e-6&&comparisons.iter().all(|&(new,old)|match (new,old){
-            (Some(a),Some(z))=>a<=z+1e-6,(None,Some(_))=>false,(_,None)=>true,
-        });
+        let (_,benefit)=comparison(errors,base);
+        let vs_previous=previous.map(|old|comparison(errors,old));
+        // An evidence revision may preserve a prior response. Losing any
+        // measured dimension against that exact predecessor is not a new
+        // selectable law, even if it beats an unconditioned control.
+        let admissible=benefit&&vs_previous.is_none_or(|(safe,_)|safe);
         let index=alternatives.len();
         let mut entry=json!({"spectralStrength":weight,"levelExponent":level,"bandMAE":errors.0,
-            "levelSpreadError":errors.1,"admissible":preserves&&improvement});
-        if measured_attacks{
+            "levelSpreadError":errors.1,"admissible":admissible});
+        if let Some((safe,improved))=vs_previous{
+            entry["preservesPrevious"]=json!(safe);
+            entry["improvesPrevious"]=json!(improved);
+        }
+        if measured_temporal{
             entry["attackError"]=json!(errors.2);
-            if let Some(attack)=model.get("attackExponent"){entry["attackExponent"]=attack.clone();}
+            entry["releaseError"]=json!(errors.3);
+            for field in ["attackExponent","releaseExponent"]{
+                if let Some(gain)=model.get(field){entry[field]=gain.clone();}
+            }
         }
         alternatives.push(entry);
-        if preserves&&improvement&&best.as_ref().is_none_or(|(e,_,_):&(Errors,usize,Value)|errors<*e){
+        if admissible&&best.as_ref().is_none_or(|(e,_,_):&(Errors,usize,Value)|rank(errors)<rank(*e)){
             best=Some((errors,index,model));
         }
     }
-    let (_,choice,model)=best.ok_or("E_INCONCLUSIVE: no rendered correction improved the paired control without regression")?;
+    let (_,choice,model)=best.ok_or("E_INCONCLUSIVE: no rendered correction improved the paired control while preserving all measured comparisons")?;
     report["offset"]=model["offset"].clone();
     report["levelExponent"]=model["levelExponent"].clone();
-    if let Some(attack)=model.get("attackExponent"){report["attackExponent"]=attack.clone();}
+    for field in ["attackExponent","releaseExponent"]{
+        if let Some(gain)=model.get(field){report[field]=gain.clone();}
+    }
     report["levelRanges"]=json!(levels);
     report["alternatives"]=Value::Array(alternatives);
     report["selected"]=json!(choice);
@@ -254,14 +281,71 @@ fn attack_exponent(model:&Value)->Result<f64>{
             .ok_or_else(||"E_RANGE: Artist transient gain".into())
     }
 }
-fn transfer_scale(i:usize,rate:u32,levels:&[f64],exponent:f64,attack:f64)->f64{
-    if exponent==0.&&attack==0.||levels.len()<2{return 1.}
+// After a peak, compare the new signal with a relaxing envelope of
+// *its own* log level. This is independent of both absolute loudness
+// and the previous onset detector. Silence flushes the detector so a
+// fresh phrase never inherits the old tail or lifts the noise floor.
+fn releases(levels:&[f64],rate:u32)->impl Iterator<Item=f64>+'_{
+    let retain=libm::exp(-((rate/100) as f64)/(0.18*rate as f64));
+    let mut peak=levels.first().copied().unwrap_or(-4.);
+    levels.iter().map(move|&level|{
+        if level<= -4.{peak=level;return 0.}
+        peak=level+(peak-level).max(0.)*retain;
+        (peak-level).clamp(0.,1.5)
+    })
+}
+fn release_spread(levels:&[f64],rate:u32,b:&mut Budget<'_>)->Result<Option<f64>>{
+    // One observation per separated, sustained tail, not one per
+    // adjacent frame. Discard one- and two-hop fluctuations.
+    b.charge((levels.len()as u64).checked_mul(64).ok_or("E_LIMIT: Artist release work")?,0)?;
+    let mut peaks=Vec::new();
+    peaks.try_reserve_exact(levels.len()/3)?;
+    let mut age=0usize;let mut drop=0f64;
+    for (i,x) in releases(levels,rate).chain(std::iter::once(0.)).enumerate(){
+        if i%4096==0{b.check()?}
+        if x>0.02{drop=drop.max(x);age+=1;}
+        else{
+            if age>=3{peaks.push(drop);}
+            drop=0.;age=0;
+        }
+    }
+    if peaks.len()<4{return Ok(None)}
+    let i=(peaks.len()-1)*3/4;
+    Ok(Some(*peaks.select_nth_unstable_by(i,f64::total_cmp).1))
+}
+fn release_exponent(model:&Value)->Result<f64>{
+    match model.get("releaseExponent"){
+        None=>Ok(0.),
+        Some(value)=>value.as_f64().filter(|v|(-0.5..=0.5).contains(v))
+            .ok_or_else(||"E_RANGE: Artist release contrast".into())
+    }
+}
+// A two-hop streaming cursor. Consumers visit sample offsets in order.
+// Same interpolation for full-control comparisons and production PCM;
+// no additional whole-song contour allocation per intervention.
+fn tail_clock(levels:&[f64],rate:u32)->impl FnMut(usize)->f64+'_{
+    let mut tails=releases(levels,rate);
+    let mut a=tails.next().unwrap_or(0.);
+    let mut z=tails.next().unwrap_or(0.);
+    let mut at=0usize;
+    move|i|{
+        if levels.len()<2{return 0.}
+        let p=((i as f64+0.5)/(rate/100)as f64-0.5).clamp(0.,(levels.len()-1)as f64);
+        let j=(p as usize).min(levels.len()-2);
+        while at<j{a=z;z=tails.next().unwrap_or(0.);at+=1;}
+        let f=p-j as f64;
+        (1.-f)*a+f*z
+    }
+}
+fn transfer_scale(i:usize,rate:u32,levels:&[f64],exponent:f64,attack:f64,tail:f64)->f64{
+    if exponent==0.&&attack==0.&&tail==0.||levels.len()<2{return 1.}
     let step=(rate/100) as f64;
     let p=((i as f64+0.5)/step-0.5).clamp(0.,(levels.len()-1)as f64);
     let j=(p as usize).min(levels.len()-2);let f=p-j as f64;
     let local=(1.-f)*levels[j]+f*levels[j+1];
     let rise=if attack==0.{0.}else{(1.-f)*onset(levels,j)+f*onset(levels,j+1)};
-    libm::exp((exponent*local+attack*rise).clamp(-0.69,0.69))
+    // A larger observed release contrast means deeper attenuation.
+    libm::exp((exponent*local+attack*rise-tail).clamp(-0.69,0.69))
 }
 
 pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Budget<'_>)->Result<Value>{
@@ -293,8 +377,10 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         model["levelExponent"].as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_RANGE: acoustic dynamics")?*gain
     }else{0.};
     let attack=if vocal{0.}else{attack_exponent(model)?*gain};
-    let levels=if exponent!=0.||attack!=0.{
+    let release=if vocal{0.}else{release_exponent(model)?*gain};
+    let levels=if exponent!=0.||attack!=0.||release!=0.{
         b.charge(n as u64*120,0)?;
+        if release!=0.{b.charge(values.len()as u64*32,0)?;}
         if attack!=0.{b.charge(values.len()as u64*16,0)?;}
         let v=contour(&mono,rate);
         if v.len()<2{return Err("E_CAPACITY: auditory dynamics need two 10 ms windows".into())}
@@ -305,10 +391,11 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
     let step=(rate/100) as f64;
     for channel in values.chunks_exact_mut(n){
         let mut filter=split(rate);
+        let mut clock=tail_clock(&levels,rate);
         for (i,x) in channel.iter_mut().enumerate(){
             if i%4096==0{b.check()?}
             let y=filter(x.as_f64().ok_or("E_TYPE: audio")?);
-            let scale=transfer_scale(i,rate,&levels,exponent,attack);
+            let scale=transfer_scale(i,rate,&levels,exponent,attack,if release==0.{0.}else{release*clock(i)});
             let wet=scale*y.iter().zip(gains).map(|(a,g)|a*g).sum::<f64>();
             let result=if vocal{
                 let t=((i as f64+0.5)/step-0.5).clamp(0.,(periodic.len()-1)as f64);
@@ -334,6 +421,55 @@ mod transient_tests{
     use super::*;
 
     #[test]
+    fn release_detector_observes_new_tails_and_resets_on_silence(){
+        use std::sync::atomic::AtomicBool;
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let shape=[0.,-0.25,-0.5,-0.75,-1.,-5.,-2.].repeat(4);
+        assert!(release_spread(&shape,16_000,&mut b).unwrap().unwrap()>0.5);
+        assert_eq!(release_spread(&shape[..14],16_000,&mut b).unwrap(),None);
+        assert_eq!(release_spread(&[0.,-0.5,0.].repeat(12),16_000,&mut b).unwrap(),None);
+        let mut cursor=tail_clock(&shape,16_000);
+        for (k,drop) in releases(&shape,16_000).enumerate(){
+            // The two adjacent samples straddle the centre of hop k.
+            let expected=cursor(k*160+79)*0.5+cursor(k*160+80)*0.5;
+            assert!((drop-expected).abs()<0.01);
+            if matches!(k%7,0|5|6){assert_eq!(drop,0.);}
+        }
+        assert_eq!(release_exponent(&json!({})).unwrap(),0.);
+        assert!(release_exponent(&json!({"releaseExponent":-0.51})).is_err());
+        assert!(transfer_scale(640,16_000,&shape,0.,0.,0.2)<1.);
+    }
+    #[test]
+    fn a_release_gain_requires_common_pair_direction_and_preserved_observations(){
+        let mut evidence=[[Some(0.25),Some(0.3125)];3];
+        let candidates=|tails:&[[Option<f64>;2]]|
+            proposals(&[[0.;4];3],&[[None;2];3],None,Some(tails),&Value::Null).unwrap().0;
+        evidence[2][1]=Some(0.375);
+        assert_eq!(candidates(&evidence)[3].1["releaseExponent"],json!(0.25));
+        evidence[1][1]=Some(0.125);
+        assert_eq!(candidates(&evidence).len(),3);
+        assert!(!comparison((0.01,None,None,None),(0.02,None,None,Some(0.2))).0);
+        assert!(!comparison((0.01,None,None,Some(0.3)),(0.02,None,None,Some(0.2))).0);
+    }
+
+    #[test]
+    fn previously_measured_response_is_a_gate_not_a_caption(){
+        let make=||(0..4).map(|_|(0.,json!({"offset":[0,0,0,0],"levelExponent":0}))).collect();
+        let old=(0.08,Some(0.12),Some(0.15),None);
+        let base=(0.15,Some(0.18),Some(0.25),None);
+        let partial=(0.03,Some(0.13),Some(0.14),None);
+        let lost=(0.01,Some(0.10),None,None);
+        assert!(choose(make(),vec![base,partial,lost,old],json!({}),&[],true,true).is_err());
+        let (_,report)=choose(make(),vec![base,partial,old,old],json!({}),&[],true,true).unwrap();
+        assert_eq!(report["selected"],2);
+        assert_eq!(report["alternatives"][1]["preservesPrevious"],false);
+        assert_eq!(report["alternatives"][2]["preservesPrevious"],true);
+        assert_eq!(report["alternatives"][2]["improvesPrevious"],false);
+        assert!(rank((1.,Some(0.5),None,None))<rank((1.,None,None,None)));
+    }
+
+    #[test]
     fn onset_is_a_transfer_law_not_a_fixed_timeline(){
         let levels=[-2.,0.,0.,0.];
         assert_eq!(onset(&levels,0),0.);
@@ -342,10 +478,10 @@ mod transient_tests{
         assert_eq!(onset(&[-6.,-5.],1),0.);
         assert_eq!(attack_spread(&[0.;32]),None);
         assert_eq!(attack_spread(&[-0.25,0.].repeat(8)),Some(0.25));
-        assert_eq!(transfer_scale(240,16000,&levels,0.,0.),1.);
-        assert!(transfer_scale(240,16000,&levels,0.,0.3)>1.);
-        assert_eq!(transfer_scale(561,16000,&levels,0.,0.3),1.);
-        assert!(transfer_scale(561,16000,&[0.,0.,-2.,0.],0.,0.3)>1.);
+        assert_eq!(transfer_scale(240,16000,&levels,0.,0.,0.),1.);
+        assert!(transfer_scale(240,16000,&levels,0.,0.3,0.)>1.);
+        assert_eq!(transfer_scale(561,16000,&levels,0.,0.3,0.),1.);
+        assert!(transfer_scale(561,16000,&[0.,0.,-2.,0.],0.,0.3,0.)>1.);
         assert_eq!(attack_exponent(&json!({})).unwrap(),0.);
         assert!(attack_exponent(&json!({"attackExponent":0.51})).is_err());
     }
@@ -354,7 +490,7 @@ mod transient_tests{
     fn attack_is_fit_from_teaching_pairs_only_and_requires_agreement(){
         let mut attacks=[[Some(0.25),Some(0.3125)];3];
         let propose=|rows:&[[Option<f64>;2]]|{
-            proposals(&[[0.;4];3],&[[None;2];3],Some(rows),&Value::Null).unwrap().0
+            proposals(&[[0.;4];3],&[[None;2];3],Some(rows),None,&Value::Null).unwrap().0
         };
         attacks[2][1]=Some(0.375);
         let variants=propose(&attacks);
@@ -369,8 +505,8 @@ mod transient_tests{
     #[test]
     fn spectral_wins_cannot_hide_measured_onset_regressions_or_loss_of_evidence(){
         let proposals=(0..4).map(|_|(0.,json!({"offset":[0,0,0,0],"levelExponent":0}))).collect();
-        let errors=vec![(0.1,Some(0.25),Some(0.2)),(0.01,Some(0.24),Some(0.3)),
-            (0.02,Some(0.2),None),(0.1,Some(0.25),Some(0.15))];
+        let errors=vec![(0.1,Some(0.25),Some(0.2),None),(0.01,Some(0.24),Some(0.3),None),
+            (0.02,Some(0.2),None,None),(0.1,Some(0.25),Some(0.15),None)];
         let (_,report)=choose(proposals,errors,json!({}),&[],false,true).unwrap();
         assert_eq!(report["selected"],3);
         assert_eq!(report["alternatives"][1]["admissible"],false);

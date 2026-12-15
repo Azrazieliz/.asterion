@@ -3,6 +3,7 @@
 //! support test, clipping, depth and perspective-correct texture sampling.
 use super::*;
 #[path="native_animation_clip.rs"]pub(crate) mod clip;
+#[path="native_animation_shape.rs"]mod shape;
 
 type Vec3=[f64;3];
 const ZERO:Vec3=[0.;3];
@@ -20,7 +21,10 @@ pub(super) fn layout(placement:&Value)->Result<(usize,usize)>{
     let Some(row)=placement.get("skin")else{return Ok((FACE,0))};
     let n=count(row)?;
     let k=row["keys"].as_array().ok_or("E_TYPE: E04 joint keys")?.len();
-    let room=k.checked_mul(1024).and_then(|v|v.checked_add(n*2048))
+    let m=match row.get("morph"){
+        Some(v)=>v["keys"].as_array().ok_or("E_TYPE: E04 blend keys")?.len(),None=>0,
+    };
+    let room=k.checked_add(m).and_then(|v|v.checked_mul(1024)).and_then(|v|v.checked_add(n*2048))
         .ok_or("E_LIMIT: E04 pose page")?;
     Ok((3*(20+n*4),room))
 }
@@ -63,8 +67,8 @@ impl Matrix{
         Self{axes,origin:self.point(local)}
     }
 }
-pub(super) struct Rig{bones:Vec<Joint>,smooth:bool,tint:[f64;4],alpha:bool,channels:[[u8;256];3]}
-pub(super) struct Pose{matrix:Vec<Matrix>,tint:[f64;4],alpha:bool,channels:[[u8;256];3]}
+pub(super) struct Rig{bones:Vec<Joint>,smooth:bool,tint:[f64;4],alpha:bool,channels:[[u8;256];3],morph:Option<shape::Shape>}
+pub(super) struct Pose{matrix:Vec<Matrix>,tint:[f64;4],alpha:bool,channels:[[u8;256];3],morph:Option<shape::Blend>}
 
 impl Rig{
     pub(super) fn read(row:&Value,total:usize,b:&mut Budget<'_>)->Result<Self>{
@@ -73,7 +77,9 @@ impl Rig{
         let smooth=row["smooth"].as_bool().ok_or("E_TYPE: joint interpolation")?;
         let alpha=row["blend"].as_bool().ok_or("E_TYPE: direct material coverage")?;
         let tint=vecn::<4>(&row["baseColor"])?;
-        need(row["schema"]=="e04.pivot-poses/1"&&row["paletteSha256"]==row["sha256"]&&
+        let morph=row.get("morph").map(|v|shape::Shape::read(v,total,b)).transpose()?;
+        let schema=if morph.is_some(){"e04.pivot-poses/2"}else{"e04.pivot-poses/1"};
+        need(row["schema"]==schema&&row["paletteSha256"]==row["sha256"]&&
             tint.iter().all(|v|(0.0..=1.0).contains(v))&&(alpha||tint[3]==1.))?;
         let mut rest:Vec<Vec3>=Vec::with_capacity(n);
         let mut bones=Vec::with_capacity(n);
@@ -111,7 +117,7 @@ impl Rig{
             let out=if q<=0.0031308{12.92*q}else{1.055*libm::pow(q,1./2.4)-0.055};
             (out*255.).round()as u8
         }));
-        Ok(Self{bones,smooth,tint,alpha,channels})
+        Ok(Self{bones,smooth,tint,alpha,channels,morph})
     }
     pub(super) fn at(&self,frame:usize,b:&mut Budget<'_>)->Result<Pose>{
         let root=Matrix{axes:ID,origin:ZERO};
@@ -126,7 +132,8 @@ impl Rig{
             m.origin=m.point(joint.inverse);
             need(m.origin.iter().chain(m.axes.iter().flatten()).all(|x|x.is_finite()))?;
         }
-        Ok(Pose{matrix,tint:self.tint,alpha:self.alpha,channels:self.channels})
+        let morph=self.morph.as_ref().map(|shape|shape::Blend{brush:shape.brush,weight:shape.sample(frame,self.smooth)});
+        Ok(Pose{matrix,tint:self.tint,alpha:self.alpha,channels:self.channels,morph})
     }
 }
 
@@ -134,6 +141,7 @@ impl Pose{
     pub(super) fn stride(&self)->usize{20+self.matrix.len()*4}
     pub(super) fn witness(&self,frame:usize,h:&mut Sha256,b:&mut Budget<'_>)->Result<()>{
         h.update((frame as u64).to_le_bytes());
+        if let Some(morph)=self.morph{b.charge(1024,0)?;morph.witness(h);}
         for (i,m) in self.matrix.iter().enumerate(){
             if i%64==0{b.check()?;}
             b.charge(512,0)?;
@@ -143,6 +151,7 @@ impl Pose{
     }
     pub(super) fn deform(&self,vertex:Vec3,weights:&[u8],b:&mut Budget<'_>)->Result<Vec3>{
         need(weights.len()==4*self.matrix.len())?;
+        let vertex=if let Some(shape)=self.morph{b.charge(512,0)?;shape.apply(vertex)?}else{vertex};
         let mut position=ZERO;
         let mut total=0.;
         for (i,(matrix,raw)) in self.matrix.iter().zip(weights.chunks_exact(4)).enumerate(){
@@ -184,7 +193,7 @@ mod tests{
         let fixed=[4.,0.,0.];
         let cancel=std::sync::atomic::AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
-        let pose=Pose{matrix:vec![id,skin],tint:[1.;4],alpha:false,channels:[[0;256];3]};
+        let pose=Pose{matrix:vec![id,skin],tint:[1.;4],alpha:false,channels:[[0;256];3],morph:None};
         let weights=[0.25_f32,0.75].into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>();
         let blended=pose.deform(fixed,&weights,&mut b).unwrap();
         assert!((moving[0]-2.).abs()<1e-10&&(moving[1]-2.).abs()<1e-10);

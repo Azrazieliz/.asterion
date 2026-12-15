@@ -115,6 +115,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_geometry.rs").as_slice(),include_bytes!("scene_asset.rs").as_slice(),
         include_bytes!("native_phone_contrast.rs").as_slice(),include_bytes!("native_voice_phrase.rs").as_slice(),include_bytes!("native_phone_edition.rs").as_slice(),include_bytes!("operative/conversation.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
         include_bytes!("native_phone_sound.rs").as_slice(),include_bytes!("native_sound_sequence.rs").as_slice(),include_bytes!("native_sound_controls.rs").as_slice(),
+        include_bytes!("knowledge_audio.rs").as_slice(),include_bytes!("knowledge_audio_stream.rs").as_slice(),
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
         include_bytes!("native_phone_writing.rs").as_slice(),include_bytes!("native_writing_sequence.rs").as_slice(),

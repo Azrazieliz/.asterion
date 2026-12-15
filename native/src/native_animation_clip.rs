@@ -42,6 +42,7 @@ pub(crate) fn emit(q:&Value,mut result:Value,memory:u64,b:&mut Budget<'_>,cancel
     let (_,extra)=layout(q)?;
     let scratch=memory.checked_sub(extra as u64+65536).ok_or("E_RESOURCE_EXHAUSTED: E04 local rig workspace")?;
     let rig=Rig::read(&q["skin"],frames,b)?;
+    if rig.morph.is_some(){return Err("E_UNAVAILABLE: this GLB route cannot discard E04 shape keys".into())}
     let targets=rig.bones.iter().enumerate().filter_map(|(i,j)|(!j.keys.is_empty()).then_some(i)).collect::<Vec<_>>();
     if !rig.bones.iter().any(|joint|{
         let base=joint.sample(0,rig.smooth);
