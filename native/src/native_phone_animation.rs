@@ -2,11 +2,15 @@
 //! Decode every delivered APNG picture or observe each final straight RGBA
 //! picture that Studio submits to its lossless APNG writer. The privately
 //! reopened reference and its trajectory never enter a production request.
+//! Only a prospective, separately disclosed pair can supply the first and
+//! last drawings. Interior frames always remain private to the evaluator.
 use super::*;
 use crate::owned_video::{ImageByteSource,SliceSource,visit_ordered_apng};
 use motion_evidence::{Tracker,Transition};
 use sha2::{Digest as _,Sha256};
 use std::io::{Read,Seek,SeekFrom};
+
+#[path="native_phone_drawings.rs"]mod drawings;
 
 struct Sealed{file:std::fs::File,length:usize,reads:u64,limit:u64}
 impl ImageByteSource for Sealed{
@@ -29,6 +33,10 @@ impl<'a> Clock<'a>{
         if window<4||width<8||height<8{return Err("E_SHAPE: observable Animation window required".into())}
         let fps=u16::try_from(count(case,"argument")?)?;
         let shots=direction["shots"].as_array().ok_or("E_TYPE: camera shots")?.as_slice();
+        let bracket=direction.get("boundaryInputs").is_some();
+        if bracket&&(direction["boundaryInputs"]!="opening-and-closing-drawings/1"||shots.len()!=1){
+            return Err("E_PERMISSION: explicitly disclosed drawing pair and one shot required".into())
+        }
         let mut cuts=Vec::new();
         let mut total=0usize;
         if !shots.is_empty(){
@@ -49,11 +57,16 @@ impl<'a> Clock<'a>{
                     for (k,x) in v.iter().enumerate(){poses[j][k]=number(x)?;}
                     if poses[j][2]<=0.||poses[j][6]<=0.||poses[j][6]>=180.{return Err("E_RANGE: lens or distance".into())}
                 }
-                if poses[0]==poses[1]{return Err("E_INCOMPLETE: actual moving camera controls required".into())}
+                if bracket{
+                    if poses!=[[0.,0.,1.,0.,0.,0.,90.];2]||shot["ease"]!=true||
+                        shot.as_object().is_none_or(|fields|fields.len()!=6){
+                        return Err("E_SCOPE: drawing controls require neutral projection without staging".into())
+                    }
+                }else if poses[0]==poses[1]{return Err("E_INCOMPLETE: actual moving camera controls required".into())}
             }
             if briefs.next().is_some(){return Err("E_TYPE: extra shot instruction".into())}
         }else{cuts.push(0);total=window;}
-        let kind=match shots.len(){0=>"window",1=>"camera",_=>"cuts"};
+        let kind=match shots.len(){0=>"window",1 if bracket=>"drawn-interval",1=>"camera",_=>"cuts"};
         Ok(Self{width,height,window,total,fps,shots,cuts,kind})
     }
     fn grid(&self)->[usize;3]{[self.width,self.height,self.total]}
@@ -63,18 +76,23 @@ impl<'a> Clock<'a>{
     fn scratch(&self)->Result<u64>{
         let spans=self.total.checked_mul(std::mem::size_of::<Frame>()).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: trajectory storage")?;
         let buffers=self.stride()?.checked_mul(self.window).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: plate storage")?;
+        // Both disclosed drawings and their command encodings coexist
+        // with one delivered window, never a movie-sized decoded buffer.
+        let extra=if self.kind=="drawn-interval"{self.stride()?.checked_mul(16).ok_or("E_LIMIT: drawing buffers")?}else{0};
+        let buffers=buffers.checked_add(extra).ok_or("E_LIMIT: drawing workspace")?;
         Ok(u64::try_from(spans.checked_add(buffers).ok_or("E_LIMIT: motion observation storage")?)?)
     }
 }
 
 struct Frame{blocks:[[f64;4];16],edge:[f64;2],step:Transition}
 #[derive(Default)]
-struct Series{tracker:Tracker,rows:Vec<Frame>,digest:Sha256}
+struct Series{tracker:Tracker,rows:Vec<Frame>,digest:Sha256,boundary:drawings::Boundary}
 impl Series{
     fn new(total:usize)->Result<Self>{
         let mut out=Self::default();out.rows.try_reserve_exact(total)?;Ok(out)
     }
     fn push(&mut self,clock:&Clock<'_>,bytes:&[u8],b:&mut Budget<'_>)->Result<()>{
+        if clock.kind=="drawn-interval"{self.boundary.record(clock,self.rows.len(),bytes,b)?;}
         let cut=clock.cuts.binary_search(&self.rows.len()).is_ok();
         let step=self.tracker.delivered(bytes,clock.width,clock.height,cut,b)?;
         let mut blocks=[[0.;4];16];let mut edge=[0.;2];let mut counts=[0usize;16];
@@ -126,6 +144,11 @@ fn reference(file:std::fs::File,target:&Value,clock:&Clock<'_>,b:&mut Budget<'_>
     let result=decode(&mut source,clock,b);
     b.record_observed(0,source.reads,false)?;
     let series=result?;
+    verify_handle(&mut source,target,b)?;
+    Ok(series)
+}
+fn verify_handle(source:&mut Sealed,target:&Value,b:&mut Budget<'_>)->Result<()>{
+    let length=source.length;
     // Check the same handle after the range decoder's last read.
     source.file.rewind()?;
     let mut buffer=[0;65536];let mut digest=Sha256::new();let mut left=length;
@@ -136,10 +159,10 @@ fn reference(file:std::fs::File,target:&Value,clock:&Clock<'_>,b:&mut Budget<'_>
     if source.file.metadata()?.len()!=length as u64||target["apng"]!=format!("{:x}",digest.finalize()){
         return Err("E_INTEGRITY: altered animation witness".into())
     }
-    Ok(series)
+    Ok(())
 }
 impl NativeSession{
-    pub(crate) fn phone_animation_admit(row:&Value,target:&Value,file:std::fs::File,b:&mut Budget<'_>)->Result<String>{
+    pub(crate) fn phone_animation_admit(row:&Value,target:&Value,file:std::fs::File,b:&mut Budget<'_>)->Result<Vec<String>>{
         let clock=Clock::parse(&row["case"],&row["direction"])?;
         if row["target"]!=clock.kind{return Err("E_INTEGRITY: Animation condition".into())}
         let cap=b.limits.memory_bytes.checked_sub(clock.scratch()?).ok_or("E_RESOURCE_EXHAUSTED: Animation reference")?;
@@ -151,7 +174,12 @@ impl NativeSession{
                 return Err("E_AMBIGUOUS: moving reference with tracked regions required in each shot".into())
             }
         }
-        Ok(format!("{:x}",series.digest.finalize()))
+        let mut fingerprints=vec![format!("{:x}",series.digest.finalize())];
+        if clock.kind=="drawn-interval"{
+            series.boundary.validate(clock.stride()?)?;
+            fingerprints.extend(series.boundary.fingerprints());
+        }
+        Ok(fingerprints)
     }
 }
 
@@ -204,7 +232,13 @@ fn ordered(result:&Value,bytes:usize,b:&mut Budget<'_>)->Result<Vec<u8>>{
     if result["sha256"]!=format!("{:x}",Sha256::digest(&pixels)){return Err("E_INTEGRITY: Animation plate bytes".into())}
     Ok(pixels)
 }
-fn directed(session:&NativeSession,q:&Value,clock:&Clock<'_>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Series>{
+// Both comparison modes use exactly the same production clocks. The public
+// projection of a bracketed request has only two drawings, not its witness.
+#[derive(Default)]
+struct Windows{anchor:Option<String>,previous:Option<String>}
+impl Windows{
+fn next(&mut self,session:&NativeSession,q:&Value,clock:&Clock<'_>,shot:&Value,offset:usize,
+        drawings:Option<drawings::Public<'_>>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Vec<u8>>{
     let invoke=|mut request:Value,b:&mut Budget<'_>|->Result<Value>{
         request["expected"]=q["expected"].clone();
         let reply=session.animation_sequence(&request,b,cancel.clone())?;
@@ -215,40 +249,53 @@ fn directed(session:&NativeSession,q:&Value,clock:&Clock<'_>,b:&mut Budget<'_>,c
         Ok(reply)
     };
     let stride=clock.stride()?;
+    let duration=count(shot,"frames")?;
+    if offset==0{self.previous=None;}
+    if drawings.is_some()!=(clock.kind=="drawn-interval")||self.previous.is_some()!=(offset!=0)||offset>=duration{
+        return Err("E_INTEGRITY: invalid directed continuation".into())
+    }
+    b.check()?;
+    // Match Studio's seed/shot-id/offset address and use only the
+    // previously emitted *unframed* E04 plates as continuation.
+    let seed=format!("{:x}",Sha256::digest(format!("0/{}/{offset}",operative::field(shot,"id")?).as_bytes()));
+    let mut request=json!({"mode":"generate","instruction":shot["instruction"],"seed":seed});
+    request["knowledge"]=q.get("visualKnowledge").cloned().unwrap_or_else(||json!([]));
+    if let Some(pair)=drawings{request["keys"]=pair.keys(offset,duration,b)?;}
+    if let Some(first)=&self.anchor{request["anchor"]=json!(first);}
+    if let Some(prior)=self.previous.take(){request["previous"]=json!(prior);request["recall"]=json!(0.25);}
+    let result=invoke(request,b)?;
+    let splice=usize::try_from(result["splice"].as_u64().ok_or("E_CLOCK: missing splice")?)?;
+    if result["sourceConditioned"]!=(self.anchor.is_some()||drawings.is_some())||
+        drawings.is_some()&&result["keyframeSpace"]!="unprojected-scene-plate/1"||
+        (if offset==0{splice!=0}else{!(2..=clock.window/2).contains(&splice)}){
+        return Err("E_INTEGRITY: missing Animation recall or splice".into())
+    }
+    let count=(clock.window-splice).min(duration-offset);
+    let frames=ordered(&result,(clock.window-splice)*stride,b)?;
+    let raw=operative::field(&result,"orderedRgba")?;
+    if self.anchor.is_none(){self.anchor=Some(raw[..2*stride].to_owned());}
+    self.previous=Some(raw[raw.len()-4*stride..].to_owned());
+    let project=json!({"mode":"project","count":count,"duration":duration,"offset":offset,"plates":&raw[..2*count*stride],
+        "from":shot["from"],"to":shot["to"],"interpolation":if shot["ease"]==true{"ease"}else{"linear"}});
+    drop(frames);drop(result);
+    let shown=invoke(project,b)?;
+    if shown["projection"]!="perspective-z0-plane/1"||shown["unobservedPixels"].as_array().is_none_or(|holes|
+        holes.len()!=count||holes.iter().any(|v|v.as_u64()!=Some(0))){
+        return Err("E_INCOMPLETE: unsupported view outside the observed plate".into())
+    }
+    ordered(&shown,count*stride,b)
+}
+}
+fn directed(session:&NativeSession,q:&Value,clock:&Clock<'_>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Series>{
+    let stride=clock.stride()?;
     let mut output=Series::new(clock.total)?;
-    let mut anchor=None::<String>;
+    let mut windows=Windows::default();
     for shot in clock.shots{
-        let mut previous=None::<String>;
         let duration=count(shot,"frames")?;
         let mut offset=0usize;
         while offset<duration{
-            b.check()?;
-            // Match Studio's seed/shot-id/offset address and use only the
-            // previously emitted *unframed* E04 plates as continuation.
-            let seed=format!("{:x}",Sha256::digest(format!("0/{}/{offset}",operative::field(shot,"id")?).as_bytes()));
-            let mut request=json!({"mode":"generate","instruction":shot["instruction"],"seed":seed});
-            request["knowledge"]=q.get("visualKnowledge").cloned().unwrap_or_else(||json!([]));
-            if let Some(first)=&anchor{request["anchor"]=json!(first);}
-            if let Some(prior)=previous.take(){request["previous"]=json!(prior);request["recall"]=json!(0.25);}
-            let result=invoke(request,b)?;
-            let splice=usize::try_from(result["splice"].as_u64().ok_or("E_CLOCK: missing splice")?)?;
-            if result["sourceConditioned"]!=anchor.is_some()||(if offset==0{splice!=0}else{!(2..=clock.window/2).contains(&splice)}){
-                return Err("E_INTEGRITY: missing Animation recall or splice".into())
-            }
-            let count=(clock.window-splice).min(duration-offset);
-            let frames=ordered(&result,(clock.window-splice)*stride,b)?;
-            let raw=operative::field(&result,"orderedRgba")?;
-            if anchor.is_none(){anchor=Some(raw[..2*stride].to_owned());}
-            previous=Some(raw[raw.len()-4*stride..].to_owned());
-            let project=json!({"mode":"project","count":count,"duration":duration,"offset":offset,"plates":&raw[..2*count*stride],
-                "from":shot["from"],"to":shot["to"],"interpolation":if shot["ease"]==true{"ease"}else{"linear"}});
-            drop(frames);drop(result);
-            let shown=invoke(project,b)?;
-            if shown["projection"]!="perspective-z0-plane/1"||shown["unobservedPixels"].as_array().is_none_or(|holes|
-                holes.len()!=count||holes.iter().any(|v|v.as_u64()!=Some(0))){
-                return Err("E_INCOMPLETE: unsupported view outside the observed plate".into())
-            }
-            let rgba=ordered(&shown,count*stride,b)?;
+            let rgba=windows.next(session,q,clock,shot,offset,None,b,cancel)?;
+            let count=rgba.len()/stride;
             for frame in rgba.chunks_exact(stride){output.push(clock,frame,b)?;}
             offset+=count;
         }
@@ -266,6 +313,10 @@ pub(super) fn observe(session:&NativeSession,q:&Value,reference_file:std::fs::Fi
         .ok_or("E_LIMIT: Animation window envelope")?;
     let cap=b.limits.memory_bytes.checked_sub(scratch).ok_or("E_RESOURCE_EXHAUSTED: directed Animation and reference")?;
     b.with_memory_cap(cap,|b|{
+        let (actual,errors)=if clock.kind=="drawn-interval"{
+            let expected=reference(reference_file.try_clone()?,&q["target"],&clock,b)?;
+            drawings::observe(session,q,&clock,reference_file,expected,b,cancel)?
+        }else{
         let actual=if let Some(result)=direct{
             let artifact=&array(&result["artifacts"],1)?[0];
             if artifact["mime"]!="image/apng"{return Err("E_TYPE: delivered APNG required".into())}
@@ -279,6 +330,8 @@ pub(super) fn observe(session:&NativeSession,q:&Value,reference_file:std::fs::Fi
         }else{directed(session,q,&clock,b,cancel)?};
         let expected=reference(reference_file,&q["target"],&clock,b)?;
         let errors=compare(&actual,&expected,&clock,b)?;
+        (actual,errors)
+        };
         let pixels=format!("{:x}",actual.digest.finalize());
         let digest=operative::digest("phone-delivered-e04/1",&json!([clock.grid(),clock.fps,pixels]))?;
         let mut result=json!({"revision":q["expected"],"outputDigest":digest,"errors":errors,
@@ -303,6 +356,13 @@ mod tests{
         direction["shots"][0]["frames"]=json!(5);
         assert_eq!(Clock::parse(&case,&direction).unwrap().kind,"camera");
         direction["shots"][0]["to"]=json!([0,0,1,0,0,0,90]);
+        assert!(Clock::parse(&case,&direction).is_err());
+        direction["boundaryInputs"]=json!("opening-and-closing-drawings/1");
+        assert_eq!(Clock::parse(&case,&direction).unwrap().kind,"drawn-interval");
+        direction["shots"][0]["to"][6]=json!(80);
+        assert!(Clock::parse(&case,&direction).is_err());
+        direction["shots"][0]["to"][6]=json!(90);
+        direction["shots"][0]["layers"]=json!([]);
         assert!(Clock::parse(&case,&direction).is_err());
     }
 }

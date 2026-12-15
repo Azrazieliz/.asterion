@@ -115,6 +115,7 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
     if optics.custom(){result["cameraMotion"]=json!("keyed-staged/1");}
     if q["mode"]=="surface"{return surface::page(q,w,h,total,offset,count,&optics,result,b)}
     let depth=surface::depth(q,product(&[stride,count,2])?,b)?;
+    let track=surface::watch::Recorded::open(q,count,b)?;
     let mut coverage=[0;2];
     let planes=super::super::canvas::bytes(operative::field(q,"plates")?,product(&[stride,count])?)?;
     let mut stage=staging::Stage::read(q,stride,total,optics.nearest,b)?;
@@ -122,7 +123,8 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
     let mut holes=Vec::new();holes.try_reserve_exact(count)?;
     for (i,frame) in planes.chunks_exact(stride).enumerate(){
         if optics.custom(){b.charge(2048,0)?;}
-        let camera=optics.at(offset+i,b)?;
+        let mut camera=optics.at(offset+i,b)?;
+        if let Some(target)=&track{camera=target.adjust(i,camera,b)?;}
         stage.frame(offset+i,aspect,b)?;
         let mesh=depth.as_ref().map(|v|&v[i*stride*2..(i+1)*stride*2]);
         let (rgba,unseen)=project(frame,w,h,camera,&mut stage,mesh,&mut coverage,b)?;
@@ -143,6 +145,10 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
             result["projection"]=json!("perspective-pivot-skin/1");
             result["surfaceEvidence"]["skinPose"]=pose.clone();
             if let Some(digest)=q["surface"].get("weightDigest"){result["surfaceEvidence"]["weightDigest"]=digest.clone();}
+            if track.is_some(){
+                result["surfaceEvidence"]["watch"]=q["watch"].clone();
+                result["surfaceEvidence"]["trackSha256"]=q["surface"]["tracking"]["sha256"].clone();
+            }
         }
         if q["surface"].get("anchorWorld").is_some(){
             // depth() already checked the final page was complete and its

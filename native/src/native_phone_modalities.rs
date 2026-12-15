@@ -49,7 +49,11 @@ pub(super) fn instrument(profile:&str,whole:bool)->Result<Scope>{
 impl Scope{
     pub fn conditions(&self,rows:&[Value])->Result<BTreeSet<String>>{
         if self.whole&&matches!(self.profile,"E01"|"E02"){return Ok(BTreeSet::from(["progressive-creation".into(),"protected-edit".into()]))}
-        if self.whole&&self.profile=="E04"{return Ok(BTreeSet::from(["window".into(),"camera".into(),"cuts".into()]))}
+        if self.whole&&self.profile=="E04"{
+            let mut inventory=BTreeSet::from(["window".into(),"camera".into(),"cuts".into()]);
+            if rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some()){inventory.insert("drawn-interval".into());}
+            return Ok(inventory)
+        }
         if self.whole&&self.profile=="E05"{return Ok(BTreeSet::from(["window".into(),"development".into(),"reprise".into()]))}
         if self.whole&&self.profile=="E09"{return Ok(BTreeSet::from(["retained-composition".into(),"unfamiliar-composition".into()]))}
         if self.whole&&self.profile=="E08"{return Ok(BTreeSet::from(["known-appearance".into(),"unknown-appearance".into(),"multiple-instances".into()]))}
@@ -92,6 +96,7 @@ impl Scope{
         }else if self.whole&&self.profile=="E04"{
             match row["target"].as_str(){
                 Some("window")=>"window",Some("camera")=>"camera",Some("cuts")=>"cuts",
+                Some("drawn-interval") if row["direction"]["boundaryInputs"]=="opening-and-closing-drawings/1"=>"drawn-interval",
                 _=>return Err("E_TYPE: unsupported Animation condition".into())
             }
         }else if self.whole&&self.profile=="E05"{
@@ -118,6 +123,7 @@ pub(super) fn revision()->String{
         include_bytes!("knowledge_audio.rs").as_slice(),include_bytes!("knowledge_audio_stream.rs").as_slice(),
         include_bytes!("knowledge_media.rs").as_slice(),include_bytes!("knowledge_motion_window.rs").as_slice(),
         include_bytes!("knowledge_motion_warp.rs").as_slice(),include_bytes!("knowledge_motion_events.rs").as_slice(),
+        include_bytes!("native_phone_drawings.rs").as_slice(),
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
         include_bytes!("native_phone_writing.rs").as_slice(),include_bytes!("native_writing_sequence.rs").as_slice(),
@@ -196,7 +202,8 @@ pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
         return Ok((operative::digest("phone-independent-source",&json!([input,row["target"]]))?,input))
     }
     // A reference WAV, expected tree or image must not change the input,
-    // pairing, or seed. Only the E08 image is a producer input.
+    // pairing, or seed. Disclosed E04 inputs are committed by the exact
+    // source and direction; neither the APNG nor its hash enters Studio.
     if s.whole&&row["case"].get("utterance").is_some(){
         let request=normalized(operative::field(&row["case"],"utterance")?);
         let input=if s.profile=="E08"{
@@ -245,7 +252,11 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
         }
         let file=animation(a,witness,b)?;
         let pixels=crate::native_session::NativeSession::phone_animation_admit(row,witness,file,b)?;
-        for digest in [operative::field(row,"source")?,operative::field(row,"media")?,pixels.as_str()]{
+        // The displayed sequence, either disclosed endpoint and the held
+        // interior are separate custody markers. Re-encoding only the keys
+        // cannot turn the same middle into a new independent family.
+        for digest in [operative::field(row,"source")?,operative::field(row,"media")?].into_iter()
+            .chain(pixels.iter().map(String::as_str)){
             physical(digest)?;
             if excluded.contains(digest){return Err("E_EVIDENCE: exposed Animation or displayed frames".into())}
             keys.insert(format!("source:{digest}"));
@@ -509,8 +520,13 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
         "E03" if s.whole=>(x("width")?+x("height")?+x("depth")?+x("exportCentroid")?+bounded(x("exportArea")?))/5.,
         "E04" if s.whole=>{
             if x("displayFrames")?<4.{return Err("E_INCOMPLETE: complete Animation required".into())}
-            (bounded(x("trajectoryError")?)+bounded(x("stepError")?)+bounded(x("regionalMotion")?)+bounded(x("accelerationError")?)+
-                x("appearance")?+x("flicker")?+x("anchorDrift")?+x("edgeLoss")?)/8.
+            let path=bounded(x("trajectoryError")?)+bounded(x("stepError")?)+bounded(x("regionalMotion")?)+bounded(x("accelerationError")?)+
+                x("appearance")?+x("flicker")?+x("anchorDrift")?+x("edgeLoss")?;
+            if row["target"]=="drawn-interval"{
+                physical(operative::field(e,"drawingInputs")?)?;
+                if x("interiorFrames")?+2.0!=x("displayFrames")?{return Err("E_INCOMPLETE: held interval coverage".into())}
+                (path+x("interiorPixels")?+x("worstInterior")?)/10.
+            }else{path/8.}
         },
         "E05" if s.whole=>{
             if x("durationSamples")?!=0.||x("exportedSamples")?<128.{
@@ -604,6 +620,11 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
             }
         }
         if s.profile=="E04"{
+            if (left.get("interiorFrames").is_some()||right.get("interiorFrames").is_some())&&
+                (operative::field(left,"drawingInputs")?!=operative::field(right,"drawingInputs")?||
+                    read(left,"interiorFrames")?!=read(right,"interiorFrames")?||
+                    read(right,"interiorFrames")?+2.0!=read(right,"displayFrames")?||
+                    !clean(&["drawingControlMiss"])?||!guard(&["interiorPixels","worstInterior"])?){return Ok(false)}
             return Ok(read(left,"displayFrames")?==read(right,"displayFrames")?&&clean(&["untrackedRegions"])?&&
                 guard(&["trajectoryError","worstFrame","stepError","accelerationError","regionalMotion","motionResidual",
                     "unresolvedFraction","appearance","worstPicture","edgeLoss","alphaError","flicker","anchorDrift"])?)

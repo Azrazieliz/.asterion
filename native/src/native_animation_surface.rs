@@ -5,12 +5,16 @@ use super::*;
 use sha2::Digest as _;
 
 #[path="native_animation_pivots.rs"]pub(crate) mod pivots;
+#[path="native_animation_watch.rs"]pub(super) mod watch;
 const FACE:usize=3*5*4;
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn clock(q:&Value)->Result<String>{
     let legacy=digest(&serde_json::to_vec(&json!([
         q["from"],q["to"],q["interpolation"],q["duration"],q["offset"],q["count"]
     ]))?);
+    if let Some(point)=q.get("watch"){
+        return Ok(digest(&serde_json::to_vec(&json!(["keyed-surface/1",legacy,q["cameraKeys"],q["focus"],point]))?))
+    }
     if q.get("cameraKeys").is_none()&&q.get("focus").is_none(){return Ok(legacy)}
     Ok(digest(&serde_json::to_vec(&json!(["keyed-staged/1",legacy,q["cameraKeys"],q["focus"]]))?))
 }
@@ -19,7 +23,9 @@ pub(in super::super) fn reserve(q:&Value)->Result<u64>{
     let (face,extra)=pivots::layout(&q["placement"])?;
     if n==0||n%(face*2)!=0{return Err("E_SHAPE: E03 triangle page".into())}
     let cue=q["shapeWindow"]["power"].as_array().map_or(0,Vec::len).checked_mul(192).ok_or("E_LIMIT: shape clock")?;
+    let watch=if q.get("watch").is_some(){product(&[positive(&q["count"])?,192])?}else{0};
     Ok(u64::try_from(n.checked_add(65536).and_then(|v|v.checked_add(extra)).and_then(|v|v.checked_add(cue))
+        .and_then(|v|v.checked_add(watch))
         .ok_or("E_LIMIT: surface page")?)?)
 }
 
@@ -365,9 +371,11 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         }}
         if !observed&&stop==total_faces{return Err("E_INTEGRITY: no projected triangle uses the exact planted point".into());}
     }
+    let mut follow=watch::Follow::open(q,&bytes,stride,count,first,b)?;
     for (frame,sample) in buffer.chunks_exact_mut(width*2).enumerate(){
         if optics.custom(){b.charge(2048,0)?;}
-        let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,optics.at(offset+frame,b)?)?;
+        let optical=optics.at(offset+frame,b)?;
+        let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,optical)?;
         if let Some(rig)=&rig{
             let pose=rig.at(offset+frame,drive.as_ref(),b)?;
             if let Some(chain)=&mut chain{chain.append(offset+frame,&pose,b)?;}
@@ -379,6 +387,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
             shot.pin(point,world)?;
             if check_support{shot.support_plane=Some(world[1]);}
         }
+        if let Some(observer)=&mut follow{observer.position(&mut shot,optical,b)?;}
         for (k,face) in bytes.chunks_exact(face).enumerate(){
             if k%64==0{b.check()?;}
             shot.render(face,sample,&tex,w,h,b)?;
@@ -394,6 +403,9 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
             return Err("E_INTEGRITY: E04 skin pose changed between pages".into())
         }
         result["surface"]["skinPose"]=json!(witness);
+    }
+    if let Some(track)=follow{
+        result["surface"]["tracking"]=track.finish(q,first,stop==total_faces,b)?;
     }
     if let Some(chain)=chain{
         let end=chain.finish();

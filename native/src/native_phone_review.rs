@@ -168,6 +168,10 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         }
     }
     let mut checks=one(sensor.check);
+    if rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some()){
+        if !sensor.whole||sensor.profile!="E04"{return Err("E_SCOPE: drawing disclosure requires a production Animation case".into())}
+        checks.insert("protect-exact-drawings-and-interior-motion".into());
+    }
     if sensor.profile=="E07"&&sensor.whole&&rows.iter().any(|r|r["writing"].get("carryDigests").is_some()){
         checks.insert(consequences::CHECK.into());
     }
@@ -502,6 +506,10 @@ fn signed_batch(q:&Value,a:&Authority,allocation:&Allocation,rows:&[Value],b:&mu
         // waveform/timeline protections. Historical allocations retain
         // exactly the original signed check and never gain a new claim.
         for check in &allocation.policy.exact_checks{
+            if check=="protect-exact-drawings-and-interior-motion"&&protected&&left.stratum=="drawn-interval"&&
+                (next.get("interiorFrames").is_none()||prior.get("interiorFrames").is_none()){
+                return Err("E_INTEGRITY: missing independent interior comparison".into())
+            }
             if check=="independent-multiview-and-articulation"&&protected&&
                 (next.get("rigUnresolved").is_none()||prior.get("rigUnresolved").is_none()){
                 return Err("E_INTEGRITY: missing independent rig comparison".into())
@@ -693,8 +701,14 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         (!allocation.policy.exact_checks.contains(consequences::CHECK)||!sensor.whole||sensor.profile!="E07"){
         return Err("E_PERMISSION: consequence propagation is outside this sealed review".into())
     }
+    let disclosures=rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some());
+    if disclosures!=allocation.policy.exact_checks.contains("protect-exact-drawings-and-interior-motion")||
+        disclosures&&(!sensor.whole||sensor.profile!="E04"){
+        return Err("E_PERMISSION: drawing inputs are outside this sealed review".into())
+    }
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            !(allocation.policy.evaluator_revision=="3dfa69f0158e5fcf4996bdae2c1a15aea320439f9a77f42f33a956685d42271e"&&!disclosures)&&
             !(allocation.policy.evaluator_revision=="69df2df00339aff1efef54d6cf32aca13b7116e8265fb7aeae0772c3039c511a"&&
                 sensor.profile=="E07"&&!rows.iter().any(|r|r["writing"].get("carryDigests").is_some()))&&
             !(allocation.policy.evaluator_revision=="ac69e0f28406f5a0cc0f43ad7ff3c87fc9c8a63ad6062802850104aad4ea50b6"&&
