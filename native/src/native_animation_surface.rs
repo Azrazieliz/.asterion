@@ -1,9 +1,10 @@
-//! Existing E04 camera, with one retained E03 rectified mesh and editable
-//! rigid motion. Triangle input is paged in original order. The host holds
+//! Existing E04 camera, with one retained E03 rectified mesh or a direct
+//! skinned rig. Triangle input is paged in original order. The host holds
 //! only the current ordered depth window, never the whole decoded mesh.
 use super::*;
 use sha2::Digest as _;
 
+#[path="native_animation_pivots.rs"]mod pivots;
 const FACE:usize=3*5*4;
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn clock(q:&Value)->Result<String>{
@@ -15,8 +16,9 @@ fn clock(q:&Value)->Result<String>{
 }
 pub(in super::super) fn reserve(q:&Value)->Result<u64>{
     let n=operative::field(q,"triangles")?.len();
-    if n==0||n%(FACE*2)!=0{return Err("E_SHAPE: E03 triangle page".into())}
-    Ok(u64::try_from(n.checked_add(65536).ok_or("E_LIMIT: surface page")?)?)
+    let (face,extra)=pivots::layout(&q["placement"])?;
+    if n==0||n%(face*2)!=0{return Err("E_SHAPE: E03 triangle page".into())}
+    Ok(u64::try_from(n.checked_add(65536).and_then(|v|v.checked_add(extra)).ok_or("E_LIMIT: surface page")?)?)
 }
 
 fn unpack(row:&Value,n:usize,b:&mut Budget<'_>)->Result<Vec<u8>>{
@@ -41,6 +43,12 @@ pub(super) fn depth(q:&Value,n:usize,b:&mut Budget<'_>)->Result<Option<Vec<u8>>>
             return Err("E_INTEGRITY: incomplete E04 planted-point witness".into())
         }
     }
+    if let Some(v)=stage.get("skinPose"){
+        let pose=v.as_str().ok_or("E_INTEGRITY: E04 posed surface")?;
+        if pose.len()!=64||!pose.bytes().all(|v|v.is_ascii_hexdigit()){
+            return Err("E_INTEGRITY: E04 posed surface witness".into())
+        }
+    }
     let data=unpack(stage,n,b)?;
     for pixel in data.chunks_exact(8){
         let depth=f32::from_le_bytes(pixel[..4].try_into()?);
@@ -63,6 +71,7 @@ fn dot(a:[f64;3],b:[f64;3])->f64{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
 fn turn(degrees:f64)->[f64;2]{let t=degrees.to_radians();[libm::cos(t),libm::sin(t)]}
 
 struct Shot {
+    pose:Option<pivots::Pose>,
     center:[f64;3],scale:f64,origin:[f64;3],pitch:[f64;2],yaw:[f64;2],roll:[f64;2],
     eye:[f64;3],right:[f64;3],down:[f64;3],forward:[f64;3],lens:f64,bank:[f64;2],support_plane:Option<f64>,
 }
@@ -76,7 +85,7 @@ impl Shot{
         let forward=unit([ax-x,ay-y,d])?;
         let right=unit(cross([0.,1.,0.],forward))?;
         let down=cross(forward,right);
-        Ok(Self{center,scale:span/diagonal,origin:[ox,oy,oz],
+        Ok(Self{center,scale:span/diagonal,origin:[ox,oy,oz],pose:None,
             pitch:turn(pitch),yaw:turn(yaw),roll:turn(roll),eye:[x,y,-d],
             right,down,forward,lens:libm::tan(field.to_radians()*0.5),bank:turn(bank),support_plane:None})
     }
@@ -107,7 +116,12 @@ impl Shot{
         Ok(())
     }
     // [camera right, camera down, forward, world depth, U, V]
-    fn vertex(&self,row:&[u8])->Result<[f64;6]>{
+    #[cfg(test)]
+    fn vertex(&self,row:&[u8])->Result<[f64;6]>{self.posed_vertex(row,None)}
+    fn posed_vertex(&self,row:&[u8],b:Option<&mut Budget<'_>>)->Result<[f64;6]>{
+        if row.len()!=self.pose.as_ref().map_or(20,pivots::Pose::stride){
+            return Err("E_SHAPE: E04 vertex stride".into())
+        }
         let mut v=[0.;5];
         for (dst,word) in v.iter_mut().zip(row.chunks_exact(4)){
             *dst=f32::from_le_bytes(word.try_into()?)as f64;
@@ -116,7 +130,11 @@ impl Shot{
         if !(0.0..=1.0).contains(&v[3])||!(0.0..=1.0).contains(&v[4]){
             return Err("E_GEOMETRY: E03 UV".into())
         }
-        let point=self.point([v[0],v[1],v[2]]);
+        let rest=[v[0],v[1],v[2]];
+        let local=if let Some(pose)=&self.pose{
+            pose.deform(rest,&row[20..],b.ok_or("E_LIMIT: E04 posed vertex work")?)?
+        }else{rest};
+        let point=self.point(local);
         // Y grows downward in shot space. For a piecewise planar triangle,
         // testing all three posed vertices tests the full observed triangle,
         // even if the camera won't see it. No contact is guessed on the
@@ -136,7 +154,10 @@ impl Shot{
 
     fn render(&self,face:&[u8],out:&mut [u8],tex:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<()>{
         b.charge(2048,0)?;
-        let abc=[self.vertex(&face[..20])?,self.vertex(&face[20..40])?,self.vertex(&face[40..])?];
+        let stride=self.pose.as_ref().map_or(20,pivots::Pose::stride);
+        if face.len()!=3*stride{return Err("E_SHAPE: E04 posed triangle".into())}
+        let abc=[self.posed_vertex(&face[..stride],Some(&mut *b))?,
+            self.posed_vertex(&face[stride..2*stride],Some(&mut *b))?,self.posed_vertex(&face[2*stride..],Some(&mut *b))?];
         // Clip in camera space before dividing. Unsupported back views are
         // transparent, never hole-filled with a reflected texture.
         let mut polygon=[[0.;6];4];let mut n=0;
@@ -159,8 +180,9 @@ impl Shot{
             let (a,m,r)=(polygon[0],polygon[index-1],polygon[index]);
             let (u,v)=(m[0]-a[0],m[1]-a[1]);let (s,t)=(r[0]-a[0],r[1]-a[1]);
             let area=u*t-v*s;
-            // Same front-facing convention as owned_stereo_window.
-            if area>=-1e-10||!area.is_finite(){continue}
+            // Stereo observations are open, one-sided patches; direct
+            // skins were specifically observed as doubleSided materials.
+            if !area.is_finite()||area.abs()<=1e-10||self.pose.is_none()&&area>0.{continue}
             let lo=a[0].min(m[0]).min(r[0]).ceil()as usize;
             let hi=(a[0].max(m[0]).max(r[0]).floor()as usize).min(w-1);
             if lo>hi{continue}
@@ -183,7 +205,11 @@ impl Shot{
                     if slot[7]!=0&&f32::from_le_bytes(slot[..4].try_into()?)<=z{continue}
                     let sx=(component(4)*w as f64-0.5).clamp(0.,(w-1)as f64);
                     let sy=(component(5)*h as f64-0.5).clamp(0.,(h-1)as f64);
-                    let color=pixel(tex,w,h,sx,sy);
+                    let mut color=pixel(tex,w,h,sx,sy);
+                    if let Some(pose)=&self.pose{
+                        let Some(shaded)=pose.color(color,x,y)else{continue};
+                        color=shaded;
+                    }
                     slot[..4].copy_from_slice(&z.to_le_bytes());slot[4..7].copy_from_slice(&color[..3]);slot[7]=255;
                 }
             }
@@ -249,7 +275,10 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let total_faces=positive(&q["totalTriangles"])?;
     let page=operative::field(q,"triangles")?;
     let n=page.len()/2;
-    let stop=first.checked_add(n/FACE).filter(|&n|n<=total_faces).ok_or("E_RANGE: E03 triangle cursor")?;
+    let (face,_)=pivots::layout(&q["placement"])?;
+    if page.is_empty()||page.len()%(face*2)!=0{return Err("E_SHAPE: E04 surface stride".into())}
+    let stride=face/3;
+    let stop=first.checked_add(n/face).filter(|&n|n<=total_faces).ok_or("E_RANGE: E03 triangle cursor")?;
     b.charge(n as u64*20,0)?;b.check()?;
     let bytes=super::super::super::canvas::bytes(page,n)?;
     let page_digest=digest(&bytes);
@@ -259,8 +288,10 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let center=vecn::<3>(&q["placement"]["center"])?;
     let diagonal=finite(&q["placement"]["diagonal"])?;
     let track=SurfaceTrack::new(&q["placement"],total,b)?;
+    let rig=q["placement"].get("skin").map(|row|pivots::Rig::read(row,total,b)).transpose()?;
+    let mut anchor_weights=Vec::new();
     let anchor=q["placement"].get("anchor").map(|row|->Result<([f64;3],[f64;3])>{
-        if row.as_object().is_none_or(|v|v.len()!=2)||row["vertex"].as_u64().is_none(){
+        if row.as_object().is_none_or(|v|v.len()!=2+usize::from(rig.is_some()))||row["vertex"].as_u64().is_none(){
             return Err("E_TYPE: exact E03 planted point".into())
         }
         let local=vecn::<3>(&row["local"])?;
@@ -268,7 +299,10 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
             if (v as f32)as f64!=v{return Err("E_INTEGRITY: planted point is not an exact GLB vertex scalar".into());}
         }
         let opening=Shot::new(center,diagonal,track.at(0)?,optics.at(0,b)?)?;
-        let world=opening.point(local);
+        let world=if let Some(rig)=&rig{
+            anchor_weights=super::super::super::canvas::bytes(operative::field(row,"weights")?,stride-20)?;
+            opening.point(rig.at(0,b)?.deform(local,&anchor_weights,b)?)
+        }else{opening.point(local)};
         if !world.iter().all(|v|v.is_finite())||world[2]<=opening.eye[2]||world[2]>0.{
             return Err("E_GEOMETRY: planted point falls outside the shot depth".into())
         }
@@ -282,6 +316,12 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let mesh=operative::field(q,"meshSha256")?;
     if mesh.len()!=64||!mesh.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_TYPE: E03 identity".into())}
     let geometry=digest(&serde_json::to_vec(&json!([mesh,q["placement"],q["texture"]["sha256"]]))?);
+    let mut evidence=Sha256::new();
+    if rig.is_some(){
+        evidence.update(b"e04.pivot-pose-observation/1");
+        evidence.update(geometry.as_bytes());
+        evidence.update(camera.as_bytes());
+    }
     let extent=product(&[width,count,2])?;
     let mut observed=false;
     let mut buffer=if first==0{
@@ -302,13 +342,13 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         unpack(before,extent,b)?
     };
     if let Some((local,_world))=anchor{
-        if !observed{for (index,vertex) in bytes.chunks_exact(20).enumerate(){
+        if !observed{for (index,vertex) in bytes.chunks_exact(stride).enumerate(){
             if index%256==0{b.check()?;}
             b.charge(4,0)?;
             let coordinate=|axis:usize|->Result<f64>{
                 Ok(f32::from_le_bytes(vertex[axis*4..axis*4+4].try_into()?)as f64)
             };
-            if coordinate(0)?==local[0]&&coordinate(1)?==local[1]&&coordinate(2)?==local[2]{
+            if coordinate(0)?==local[0]&&coordinate(1)?==local[1]&&coordinate(2)?==local[2]&&vertex[20..]==anchor_weights[..]{
                 observed=true;break
             }
         }}
@@ -317,11 +357,17 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     for (frame,sample) in buffer.chunks_exact_mut(width*2).enumerate(){
         if optics.custom(){b.charge(2048,0)?;}
         let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,optics.at(offset+frame,b)?)?;
+        if let Some(rig)=&rig{
+            let pose=rig.at(offset+frame,b)?;
+            pose.witness(offset+frame,&mut evidence,b)?;
+            shot.pose=Some(pose);
+        }
         if let Some((local,world))=anchor{
-            shot.pin(local,world)?;
+            let point=if let Some(pose)=&shot.pose{pose.deform(local,&anchor_weights,b)?}else{local};
+            shot.pin(point,world)?;
             if check_support{shot.support_plane=Some(world[1]);}
         }
-        for (k,face) in bytes.chunks_exact(FACE).enumerate(){
+        for (k,face) in bytes.chunks_exact(face).enumerate(){
             if k%64==0{b.check()?;}
             shot.render(face,sample,&tex,w,h,b)?;
         }
@@ -330,6 +376,13 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     result["meshSha256"]=json!(mesh);result["pageSha256"]=json!(page_digest);
     result["surface"]=json!({"camera":camera,"geometry":geometry,"consumed":stop,"total":total_faces,
         "sha256":digest(&buffer),"data":encode(&buffer)});
+    if rig.is_some(){
+        let witness=format!("{:x}",evidence.finalize());
+        if first!=0&&q["previousSurface"]["skinPose"]!=witness{
+            return Err("E_INTEGRITY: E04 skin pose changed between pages".into())
+        }
+        result["surface"]["skinPose"]=json!(witness);
+    }
     if let Some((_local,world))=anchor{
         result["surface"]["anchorObserved"]=json!(observed);
         result["surface"]["anchorWorld"]=json!(world);

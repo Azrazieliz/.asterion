@@ -139,6 +139,10 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
         result["projection"]=json!("perspective-rigid-surface/1");
         result["surfaceEvidence"]=json!({"sha256":q["surface"]["sha256"],
             "sampled":coverage[0],"unblocked":coverage[1]});
+        if let Some(pose)=q["surface"].get("skinPose"){
+            result["projection"]=json!("perspective-pivot-skin/1");
+            result["surfaceEvidence"]["skinPose"]=pose.clone();
+        }
         if q["surface"].get("anchorWorld").is_some(){
             // depth() already checked the final page was complete and its
             // anchor is witnessed by the real projected position stream.

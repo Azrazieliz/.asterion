@@ -17,6 +17,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_segments.rs"]mod segments;
 #[path="native_mechanism_interactions.rs"]mod interactions;
 #[path="native_mechanism_radial.rs"]mod radial;
+#[path="native_mechanism_harmonic.rs"]mod harmonic;
 
 const MAX_SAMPLES:usize=256;
 const MAX_FIELDS:usize=48;
@@ -524,6 +525,9 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     let radial=if beam.iter().all(|c|c.fit>out.tolerance){
         radial::extend(&mut beam,&measured,out.unit,&target,samples,out.tolerance,budget)?
     }else{Value::Null};
+    let harmonic=if beam.iter().all(|c|c.fit>out.tolerance){
+        harmonic::extend(&mut beam,&measured,out.unit,&target,samples,out.tolerance,budget)?
+    }else{Value::Null};
     // Freeze the fit-only ranked frontier before reading selection labels.
     // Selection may falsify or distinguish hypotheses, never refit them.
     let mut candidates=Vec::new();
@@ -553,7 +557,7 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     let residuals=samples.iter().zip(best.values.iter().zip(&target)).map(|(s,(v,t))|
         json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},"residual":v-t})).collect::<Vec<_>>();
     Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"dimensionalPairAttempts":dimensional_attempted,"jointAffineAlternatives":joint_count,"nonlinearSearchAttempts":nonlinear_attempted,"switchSearchAttempts":switch_attempted,"higherOrderSearchAttempts":higher_attempted,
-        "residualRegimes":regime_report,"segmentedResponse":segmented,"interactionSearch":interactions,"radialSearch":radial,"discriminatingInput":experiment,"aggregateBasis":aggregate_report,"higherOrderBasis":higher_report,"fitMaximumError":best.fit,
+        "residualRegimes":regime_report,"segmentedResponse":segmented,"interactionSearch":interactions,"radialSearch":radial,"harmonicSearch":harmonic,"discriminatingInput":experiment,"aggregateBasis":aggregate_report,"higherOrderBasis":higher_report,"fitMaximumError":best.fit,
         "selectionMaximumError":selection,"tolerance":out.tolerance,"alternatives":alternatives,"rejected":rejected,"residuals":residuals,
         "uncertainty":if !variable{"unidentified-variable-response"}else{"bounded-observational-law-not-causal-proof"}}),variable))
 }

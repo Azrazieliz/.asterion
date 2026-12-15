@@ -119,6 +119,10 @@ fn inspect(raw:&[u8],b:&mut Workspace,c:&AtomicBool)->Result<Value>{
     let mut parents:Vec<Option<usize>>=vec![None;m];
     let mut pivots=vec![[0_f64;3];m];
     let mut skeleton=Sha256::new();
+    // Exact E03-to-E04 rest binding. In palette order: parent+1 u16
+    // (0 denotes the root), local translation f64x3 and the translation
+    // column of the GLB inverse bind f32x3. Rotations/scales must be identity.
+    let mut palette=Vec::with_capacity(m*38);
     for k in 0..m{
         b.charge(1536,c)?;
         let row=&j["nodes"][k+1];
@@ -138,15 +142,22 @@ fn inspect(raw:&[u8],b:&mut Workspace,c:&AtomicBool)->Result<Value>{
         }
         keep((k==0)==parents[k].is_none())?;
         let parent=parents[k].map(|n|pivots[n]).unwrap_or([0.;3]);
-        skeleton.update((parents[k].map_or(0,|v|v+1) as u32).to_le_bytes());
+        let parent_id=parents[k].map_or(0,|v|v+1);
+        skeleton.update((parent_id as u32).to_le_bytes());
+        palette.extend_from_slice(&u16::try_from(parent_id)?.to_le_bytes());
         for axis in 0..3{
             let x=number(&row["translation"][axis])?;
             pivots[k][axis]=parent[axis]+x;
             skeleton.update(x.to_le_bytes());
+            palette.extend_from_slice(&x.to_le_bytes());
         }
         for i in 0..16{
             let expected=if i%5==0{1.}else if (12..15).contains(&i){-pivots[k][i-12]}else{0.};
-            keep((f32_at(ranges[inverse],16*k+i)?-expected).abs()<=2e-4)?;
+            let actual=f32_at(ranges[inverse],16*k+i)?;
+            if (12..15).contains(&i){
+                keep((actual-expected).abs()<=2e-4)?;
+                palette.extend_from_slice(&(actual as f32).to_le_bytes());
+            }else{keep(actual==expected)?}
         }
     }
 
@@ -228,7 +239,14 @@ fn inspect(raw:&[u8],b:&mut Workspace,c:&AtomicBool)->Result<Value>{
         "influenceSha256":hash(&bin[index(&views[3]["byteOffset"])?..index(&views[faces]["byteOffset"])?],b,c)?,
         "pngSha256":hash(bytes,b,c)?,"material":j["materials"][0],"sampler":j["samplers"][0]});
     detail["import"]=json!("Keep all four-lane influence sets, pivot order and inverse binds. Open strip, uncalibrated generated proportions. No retargeting, animation, morph, collision or engine acceptance.");
-    Ok(json!({"schema":"asterion.geometry-transfer/1","sha256":digest,"bytes":raw.len(),"technical":shape,
+    detail["paletteSha256"]=json!(hash(&palette,b,c)?);
+    let mut packed=String::with_capacity(palette.len()*2);
+    let digits=b"0123456789abcdef";
+    for page in palette.chunks(65536){
+        b.charge(page.len()as u64*8,c)?;
+        for &v in page{packed.push(digits[(v>>4)as usize]as char);packed.push(digits[(v&15)as usize]as char);}
+    }
+    Ok(json!({"schema":"asterion.geometry-transfer/1","sha256":digest,"bytes":raw.len(),"technical":shape,"palette":packed,
         "surface":detail,"retention":["local","export","share"],"granted":false,"qualityAccepted":false}))
 }
 
