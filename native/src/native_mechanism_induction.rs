@@ -19,7 +19,9 @@ use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_radial.rs"]mod radial;
 #[path="native_mechanism_harmonic.rs"]mod harmonic;
 
-const MAX_SAMPLES:usize=256;
+#[path="native_mechanism_observations.rs"]mod observations;
+
+const MAX_SOURCE_ALIASES:usize=256;
 const MAX_FIELDS:usize=48;
 const MAX_CANDIDATES:usize=768;
 const NONLINEAR_CANDIDATES:usize=768;
@@ -547,13 +549,7 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     let experiment=if let Some(contract)=contract{
         interactions::experiment(out,ins,samples,contract,&alternatives,budget)?
     }else{Value::Null};
-    let rejected=candidates.iter().filter(|(c,e)|c.fit>out.tolerance||*e>out.tolerance).map(|(c,e)|{
-        let counterexamples=samples.iter().zip(c.values.iter().zip(&target)).filter(|(_, (v,t))|!(*v-*t).is_finite()||(*v-*t).abs()>out.tolerance)
-            .map(|(s,(v,t))|json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},
-                "residual":if (v-t).is_finite(){json!(v-t)}else{Value::Null}})).collect::<Vec<_>>();
-        json!({"body":c.expr,"fitMaximumError":if c.fit.is_finite(){json!(c.fit)}else{Value::Null},
-            "selectionMaximumError":if e.is_finite(){json!(e)}else{Value::Null},"counterexamples":counterexamples})
-    }).collect::<Vec<_>>();
+    let rejected=observations::rejected(&candidates,&target,samples,out.tolerance,budget)?;
     let residuals=samples.iter().zip(best.values.iter().zip(&target)).map(|(s,(v,t))|
         json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},"residual":v-t})).collect::<Vec<_>>();
     Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"dimensionalPairAttempts":dimensional_attempted,"jointAffineAlternatives":joint_count,"nonlinearSearchAttempts":nonlinear_attempted,"switchSearchAttempts":switch_attempted,"higherOrderSearchAttempts":higher_attempted,
@@ -1146,7 +1142,7 @@ fn controlled_input_paths(baseline:&Value,intervention:&Value,paths:&[Value],ins
     if &patched!=intervention{return Err("E_EVIDENCE: uncontrolled input difference outside declared intervention".into());}
     Ok(changed.into_iter().collect())
 }
-fn controlled_contrasts(declarations:&[(&str,&Value)],sample_works:&BTreeMap<&str,&str>,samples:&[Sample<'_>],
+fn controlled_contrasts(declarations:&[(&str,&Value)],sample_works:&BTreeMap<&str,(&str,usize)>,samples:&[Sample<'_>],
     ins:&[Field<'_>],outs:&[Field<'_>],program:&Value,replay_limit:u64,budget:&mut Budget<'_>)->Result<Vec<Value>>{
     let mut witnesses=Vec::new();let mut seen=BTreeSet::new();
     for (root,d) in declarations{
@@ -1156,9 +1152,11 @@ fn controlled_contrasts(declarations:&[(&str,&Value)],sample_works:&BTreeMap<&st
         if id.is_empty()||work.is_empty()||measurement_receipt.is_empty()||baseline==intervention||!seen.insert((*root,id)){
             return Err("E_EVIDENCE: unique source-scoped measured intervention".into());
         }
-        let a=samples.iter().find(|s|s.id==baseline&&s.root==*root).ok_or("E_EVIDENCE: exact intervention baseline observation")?;
-        let z=samples.iter().find(|s|s.id==intervention&&s.root==*root).ok_or("E_EVIDENCE: exact intervention outcome observation")?;
-        if a.selection!=z.selection||sample_works.get(a.id).copied()!=Some(work)||sample_works.get(z.id).copied()!=Some(work){
+        let resolve=|name:&str|sample_works.get(name).and_then(|&(w,i)|samples.get(i)
+            .filter(|s|w==work&&s.id==name&&s.root==*root));
+        let a=resolve(baseline).ok_or("E_EVIDENCE: exact intervention baseline observation")?;
+        let z=resolve(intervention).ok_or("E_EVIDENCE: exact intervention outcome observation")?;
+        if a.selection!=z.selection{
             return Err("E_EVIDENCE: controlled pair crosses a work or fit/selection partition".into());
         }
         let paths=d["changedInputs"].as_array().ok_or("E_EVIDENCE: measured controlled input roles")?;
@@ -1219,7 +1217,7 @@ pub(crate) fn declaration(source:&Value)->Result<Option<&Value>>{
 }
 pub(crate) fn measurement_roots(package:&Value)->Result<BTreeSet<String>>{
     if package["schema"]!="asterion.mechanism-measurement-plan/1"{return Ok(BTreeSet::new());}
-    let rows=package["sourceRoots"].as_array().filter(|v|!v.is_empty()&&v.len()<=MAX_SAMPLES)
+    let rows=package["sourceRoots"].as_array().filter(|v|!v.is_empty()&&v.len()<=MAX_SOURCE_ALIASES)
         .ok_or("E_EVIDENCE: exact declared original measurement roots")?;
     let mut roots=BTreeSet::new();
     for row in rows{
@@ -1229,7 +1227,7 @@ pub(crate) fn measurement_roots(package:&Value)->Result<BTreeSet<String>>{
     Ok(roots)
 }
 fn source_groups(source:&Value)->Result<BTreeSet<String>>{
-    let rows=source["groups"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=MAX_SAMPLES)
+    let rows=source["groups"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=MAX_SOURCE_ALIASES)
         .ok_or("E_EVIDENCE: bounded original measurement work groups")?;
     let mut groups=BTreeSet::new();
     for row in rows{
@@ -1421,7 +1419,7 @@ fn measured_packages<'a>(evidence:&'a [Value],id:&str,derivative:&str,contract:&
         let Some(declared)=declaration(source)?else{continue;};
         if declared["mechanism"]!=id||declared["derivative"]!=derivative{continue;}
         let root=operative::field(source,"root")?;
-        if &declared["contract"]!=contract||operative::digest("native-creator-evidence-record",&source["native"])?!=root||
+        if &declared["contract"]!=contract||operative::digest_metered("native-creator-evidence-record",&source["native"],&mut |n|b.charge(n.div_ceil(32),0))?!=root||
             source["rightsReceipt"].as_str().is_none_or(str::is_empty){
             return Err("E_EVIDENCE: exact pinned mechanism observation and contract required".into());
         }
@@ -1433,7 +1431,7 @@ fn measured_packages<'a>(evidence:&'a [Value],id:&str,derivative:&str,contract:&
             continue;
         }
         if references.contains(root){return Err("E_EVIDENCE: circular measured source declaration".into());}
-        let rows=declared["observations"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=MAX_SAMPLES)
+        let rows=declared["observations"].as_array().filter(|rows|!rows.is_empty())
             .ok_or("E_EVIDENCE: bounded measured role assignments")?;
         let mut observations=Vec::new();let mut bindings=Vec::new();let mut used=BTreeSet::new();
         let mut observation_groups=BTreeMap::new();
@@ -1513,21 +1511,6 @@ fn check_discovered_term(value:&Value,budget:&mut Budget<'_>,depth:u32)->Result<
     }
     Ok(())
 }
-fn merge_lineage(components:&mut Vec<(bool,BTreeSet<String>)>,selection:bool,groups:&BTreeSet<String>,b:&mut Budget<'_>)->Result<()>{
-    if groups.is_empty(){return Err("E_EVIDENCE: no independently identified source group".into());}
-    let mut merged=groups.clone();let mut index=0;
-    while index<components.len(){
-        b.charge((merged.len()+components[index].1.len())as u64+1,0)?;
-        if !components[index].1.is_disjoint(&merged){
-            let (prior,aliases)=components.remove(index);
-            if prior!=selection{return Err("E_EVIDENCE: transitive original-source leakage across induction partitions".into());}
-            merged.extend(aliases);
-            index=0;
-        }else{index+=1;}
-    }
-    components.push((selection,merged));
-    Ok(())
-}
 fn observed_variation(out:&Field<'_>,samples:&[Sample<'_>])->Result<bool>{
     let mut fit=samples.iter().filter(|s|!s.selection);
     let first=typed(fit.next().ok_or("E_EVIDENCE: fit partition")?.output,out)?;
@@ -1588,11 +1571,11 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
         return Err("E_PERMISSION: mechanism induction requires a pure self-owned native contract".into());
     }
     let typed_contract:Contract=serde_json::from_value(contract.clone())?;
-    let sources=evidence.as_array().filter(|s|s.len()<=MAX_SAMPLES).ok_or("E_LIMIT: induction evidence frontier")?;
+    let sources=evidence.as_array().filter(|s|s.len()<=MAX_SOURCE_ALIASES).ok_or("E_LIMIT: induction evidence frontier")?;
     let mut samples=Vec::new();let mut declaration:Option<(&Value,&Value)>=None;
     let mut sample_works=BTreeMap::new();let mut controlled_declarations=Vec::new();
-    let mut ids=BTreeSet::new();let mut inputs_seen=BTreeMap::new();let mut group_split=BTreeMap::new();let mut roots=BTreeSet::new();
-    let mut lineage_components:Vec<(bool,BTreeSet<String>)>=Vec::new();
+    let mut inputs_seen=BTreeMap::new();let mut group_split=BTreeMap::new();let mut roots=BTreeSet::new();
+    let mut lineage=observations::Families::default();
     // Bound the simultaneously live source copies, expression beam, prediction
     // vectors and retained witnesses before allocating. The enclosing Machine
     // lends only its free shared memory; work and cancellation remain shared.
@@ -1602,7 +1585,9 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
         .and_then(|v|v.checked_add(checkpoint_extent.checked_mul(3)?)).ok_or("E_LIMIT: induction workspace")?;
     if base_ceiling>budget.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: bounded mechanism discovery workspace".into());}
     let (packages,extracted_extent)=measured_packages(sources,id,derivative,contract,budget)?;
-    let ceiling=base_ceiling.checked_add(extracted_extent.checked_mul(2).ok_or("E_LIMIT: extracted measurement workspace")?).ok_or("E_LIMIT: induction workspace")?;
+    let frontier=observations::workspace(&packages,budget)?;
+    let ceiling=base_ceiling.checked_add(extracted_extent.checked_mul(2).ok_or("E_LIMIT: extracted measurement workspace")?)
+        .and_then(|v|v.checked_add(frontier.saturating_sub(32<<20))).ok_or("E_LIMIT: induction workspace")?;
     if ceiling>budget.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: bounded mechanism discovery workspace".into());}
     budget.charge(extent.div_ceil(8)+1,0)?;
     let mut measurement_sources=BTreeSet::new();let mut measurement_bindings=Vec::new();
@@ -1619,7 +1604,6 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
         let rows=package["observations"].as_array().ok_or("E_EVIDENCE: actual mechanism observations")?;
         for row in rows{
             budget.branch()?;
-            if samples.len()>=MAX_SAMPLES{return Err("E_RESOURCE_EXHAUSTED: mechanism observation count".into());}
             let selection=match operative::field(row,"partition")?{"fit"=>false,"selection"=>true,_=>return Err("E_EVIDENCE: mechanism partition".into())};
             let work=operative::field(row,"sourceWork")?;
             let name=operative::field(row,"id")?;
@@ -1632,23 +1616,22 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
             }
             // Count connected lineage components, not the number of aliases.
             // Merge transitive overlaps before enforcing independent works.
-            merge_lineage(&mut lineage_components,selection,groups,budget)?;
-            if !ids.insert(name)||name.is_empty(){return Err("E_EVIDENCE: duplicate observation identity".into());}
+            lineage.insert(selection,groups,budget)?;
+            if name.is_empty()||sample_works.insert(name,(work,samples.len())).is_some(){
+                return Err("E_EVIDENCE: duplicate observation identity".into());
+            }
             let input=row.get("input").filter(|v|v.is_object()).ok_or("E_TYPE: observed mechanism input")?;
             let output=row.get("output").filter(|v|v.is_object()).ok_or("E_TYPE: observed mechanism output")?;
-            let key=operative::digest("mechanism-observed-input",input)?;
+            let key=operative::digest_metered("mechanism-observed-input",input,&mut |n|budget.charge(n.div_ceil(32),0))?;
             if inputs_seen.insert(key,selection).is_some(){return Err("E_EVIDENCE: duplicated mechanism input is not independent evidence".into());}
-            sample_works.insert(name,work);
             samples.push(Sample{input,output,selection,id:name,root});
         }
         if let Some(declared)=package.get("controlledInterventions"){
             let declarations=declared.as_array().ok_or("E_EVIDENCE: declared controlled measurements")?;
-            if controlled_declarations.len().saturating_add(declarations.len())>MAX_SAMPLES{
-                return Err("E_RESOURCE_EXHAUSTED: controlled intervention frontier".into());
-            }
             controlled_declarations.extend(declarations.iter().map(|d|(root,d)));
         }
     }
+    let lineage_components=lineage.finish(budget)?;
     if samples.iter().filter(|s|!s.selection).count()<3||samples.iter().filter(|s|s.selection).count()<2||
         lineage_components.iter().filter(|(s,_)|!*s).count()<2||lineage_components.iter().filter(|(s,_)|*s).count()<2{
         return Err("E_EVIDENCE: insufficient distinct fitting and selection works".into());
@@ -1705,7 +1688,8 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     // Historical searches with no reusable primitives keep their exact
     // scope digest. A changed cumulative basis requires an explicit rebase.
     if !reusable_basis.is_empty(){scope_value["cumulativeBasis"]=cumulative_basis.clone();}
-    let scope=operative::digest("native-mechanism-search-scope/1",&scope_value)?;
+    let scope=operative::digest_metered("native-mechanism-search-scope/1",&scope_value,&mut |n|budget.charge(n.div_ceil(32),0))?;
+    drop(scope_value);
     let mut checkpoint=if prior.is_null(){
         json!({"schema":"asterion.mechanism-search/1","scope":scope,"mechanism":id,"derivative":derivative,
             "sourceRoots":roots,"measurementSourceRoots":measurement_sources,
@@ -1901,20 +1885,6 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
 mod discovery_fixtures{
     use super::*;
     use std::sync::atomic::AtomicBool;
-    #[test]
-    fn original_lineage_components_not_aliases_determine_independence()->Result<()>{
-        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
-        let group=|names:&[&str]|names.iter().map(|s|s.to_string()).collect::<BTreeSet<_>>();
-        let mut rows=Vec::new();
-        merge_lineage(&mut rows,false,&group(&["work-a","alias-a"]),&mut b)?;
-        merge_lineage(&mut rows,false,&group(&["work-b","alias-b"]),&mut b)?;
-        assert_eq!(rows.len(),2);
-        merge_lineage(&mut rows,false,&group(&["alias-a","alias-b"]),&mut b)?;
-        assert_eq!(rows.len(),1);
-        assert!(merge_lineage(&mut rows,true,&group(&["work-b","unseen"]),&mut b).is_err());
-        Ok(())
-    }
-
     #[test]
     fn native_join_generalizes_to_unseen_graph_sizes_and_retains_ports()->Result<()>{
         let input_declaration=json!([
