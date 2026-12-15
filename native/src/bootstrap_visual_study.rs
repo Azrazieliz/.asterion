@@ -504,6 +504,11 @@ impl NativeSession{
             let _:Digest=nonempty(&q["predecessor"],"revision")?.parse()?;
             let images=rows.iter().map(|r|r.pixels.clone()).collect::<Vec<_>>();
             let (model,mut report)=crate::knowledge_appearance::construct(identity,&images,b)?;
+            if let Some(source)=input[0].get("canonicalSource"){
+                let size=crate::native_program::value_bytes(source,8192,0)?;
+                b.charge(size,0)?;
+                report["canonicalSource"]=source.clone();
+            }
             report["briefAffinity"]=json!(rows.iter().map(|r|r.alignment).collect::<Vec<_>>());
             (json!({"op":"record","fields":{"model":{"op":"const","value":model},"strength":{"op":"input","path":"/strength"}}}),report)
         }else if artist{

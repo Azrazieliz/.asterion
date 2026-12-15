@@ -253,7 +253,7 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
         return Err("E_AUTHORITY: construction signing key is not trusted".into());
     }
     let expected=q["expectedRevision"].as_str().map(Digest::from_str).transpose()?;
-    let existing=expected.map(|revision|crate::native_open::reader(path,limits,Some(revision),Some(&trust),budget)).transpose()?;
+    let existing=expected.map(|revision|crate::native_open::reader(path,limits,Some(revision),Some(&trust),budget)).transpose()?.map(std::sync::Arc::new);
     if existing.as_ref().is_some_and(|r|r.manifest().manifest.namespace!=namespace||r.manifest().manifest.profile!=Some(profile)){
         return Err("E_AUTHORITY: update changes independent file identity/profile".into());
     }
@@ -280,7 +280,7 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
             incomplete_parent=true;
         }
     }else if let Some(parent)=&existing{deny_clinical_publication(&parent.manifest().manifest)?;}
-    let resident=existing.as_ref().map(Reader::resident_bytes).transpose()?.unwrap_or(0);
+    let resident=existing.as_deref().map(Reader::resident_bytes).transpose()?.unwrap_or(0);
     budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(resident).filter(|n|*n>=1<<20)
         .ok_or("E_RESOURCE_EXHAUSTED: construction retained parent")?;
     let memory=budget.limits.memory_bytes;let limits=crate::native_storage::limits(memory)?;
@@ -333,7 +333,8 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
         // A region study is a sparse extension. It may add its own three
         // programs, but cannot replace a profile, existing asset or voice.
         if q["characterObservation"]==true{
-            let prior=&existing.as_ref().ok_or("E_INCOMPLETE: signed Character required")?.manifest().manifest;
+            let reader=existing.as_ref().ok_or("E_INCOMPLETE: signed Character required")?;
+            let prior=&reader.manifest().manifest;
             let names=["character.appearance","character.compare","character.observations"];
             if profile!=Profile::Knowledge(1)||!prior.dependencies.is_empty()||
                 q["exports"].as_object().is_none_or(|v|v.len()!=names.len())||
@@ -350,8 +351,9 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
             let canonical=content["character.canonical"][0].as_str().ok_or("E_INCOMPLETE: canonical view")?;
             let (_,illustration,_)=stored_record(&writer,prior,canonical,memory)?;
             let resource=operative::field(&illustration["payload"],"resource")?;
-            let (_,descriptor,_)=stored_record(&writer,prior,resource,memory)?;
-            let digest=operative::field(&descriptor["payload"],"sha256")?;
+            let (table,mut descriptor,_)=stored_record(&writer,prior,resource,memory)?;
+            if table!="objects"{return Err("E_TYPE: signed Character resource object".into())}
+            let digest=operative::field(&descriptor["payload"],"sha256")?.to_owned();
             let identity=operative::field(&root["payload"]["data"]["character"]["identity"],"canonicalForm")?;
             let mut keys=BTreeSet::new();
             let mut appearance=None;
@@ -370,9 +372,19 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                         .ok_or("E_INCOMPLETE: Character evidence")?;
                     if body["observations"]["op"]!="const"||data["schema"]!="asterion.character-regions/1"||
                         data["previousRevision"]!=q["expectedRevision"]||input[0]["resource"]!=resource||
-                        input[0]["canonicalResourceSha256"]!=digest||input[0]["sha256"]!=digest||data["accepted"]!=false{
+                        input[0]["canonicalResourceSha256"]!=digest||input[0]["sha256"]!=digest||data["accepted"]!=false||
+                        data["evaluation"].get("canonicalSource")!=input[0].get("canonicalSource"){
                         return Err("E_IDENTITY: Character evidence must retain the signed canonical source".into())
                     }
+                    // A matching label is not evidence that the claimed
+                    // pixels came from that resource. Replay the exact
+                    // parent under the construction meter before signing.
+                    let held=crate::native_program::value_bytes(&root,memory,0)?
+                        .checked_add(crate::native_program::value_bytes(&illustration,memory,0)?)
+                        .and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: retained Character records")?;
+                    let free=memory.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: canonical replay workspace")?;
+                    writer.budget.get_mut().with_memory_cap(free,|b|
+                        crate::native_session::verify_character_anchor(reader,descriptor.take(),&input[0],b))?;
                     if prior.exports.contains_key(name){
                         let (_,old,_)=stored_record(&writer,prior,program,memory)?;
                         let previous=&old["payload"]["body"]["fields"]["observations"]["value"];

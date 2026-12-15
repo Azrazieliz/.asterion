@@ -554,6 +554,41 @@ pub(crate) fn read_resource(source:&PackageSnapshot,resource:&Value,start:u64,en
     if logical!=size||result.len()as u64!=length{return Err("E_INTEGRITY: resource slice coverage".into());}Ok(result)
 }
 
+// Caller has already checked the exact resource selector in its query
+// lease, or resolved the immutable K01 parent slot during construction.
+// No arbitrary locator, path, package or grant can enter this helper.
+fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:Option<&NativeBuffer>,
+                    q:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let size=record["payload"]["size"].as_u64().ok_or("E_TYPE: resource size")?;
+    let plan=if transient_bytes.is_none(){ResourceReadPlan::for_projection(snapshot,&mut record,b)?}else{None};
+    let extra=plan.as_ref().map(ResourceReadPlan::memory).transpose()?.unwrap_or(0);
+    let held=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
+    let available=b.limits.memory_bytes.checked_sub(held).and_then(|n|n.checked_sub(extra)).filter(|n|*n>=65536)
+        .ok_or("E_RESOURCE_EXHAUSTED: original resource descriptor and conditioning memory")?;
+    let info=&record["payload"];
+    b.with_memory_cap(available,|b|{
+        // Single-decoder queries reserve a disjoint fixed
+        // reader partition for their entire lifetime.
+        // Multi-phase region measurements share the span
+        // plan only, never a decoded record across phases.
+        let mut memo=(q["operation"]!="measureImageRegions").then(MediaRecord::default);
+        let read=|start,end,b:&mut Budget<'_>|{
+            if let Some(bytes)=transient_bytes{
+                if bytes.len()!=size{return Err("E_INTEGRITY: retained native resource extent".into());}
+                bytes.read(start,end,b)
+            }else if let Some(plan)=&plan{plan.project(start,end,b,memo.as_mut())}
+            else{read_resource(snapshot,info,start,end,b)}
+        };
+        if q["operation"]=="conditionAudio"{audio_resource::condition(q,info,b,read)}
+        else if q["operation"]=="conditionVideo"{video_resource::condition(q,info,b,read)}
+        else if q["operation"]=="measureImageRegions"{image_resource::measure_regions(q,info,b,read)}
+        else{image_resource::condition(q,info,b,read)}
+    })
+}
+
+#[path="native_character_anchor.rs"]mod character_anchor;
+pub(crate) use character_anchor::verify as verify_character_anchor;
+
 #[cfg(test)]
 mod resource_read_observation{
     use super::*;
@@ -3082,7 +3117,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let id=operative::field(&q,"id")?;lease.select(id,"")?;
                     let transient=self.transients.get(&(namespace.clone(),revision.clone()));
                     let runtime=RuntimeSnapshot{source:&snapshot,transient};
-                    let mut record=runtime.record("objects",id,&mut b)?.ok_or("E_UNAVAILABLE: clipped native resource")?;
+                    let record=runtime.record("objects",id,&mut b)?.ok_or("E_UNAVAILABLE: clipped native resource")?;
                     let info=record.get("payload").ok_or("E_TYPE: native resource payload")?;
                     if transient.is_some_and(|objects|objects.buffers.contains_key(id)){
                         self.retain_original_resource_consumption(info,available,&mut b)?;
@@ -3095,30 +3130,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         // reader as readResource. No host paths or receiver
                         // model mutation enter this generic media projection.
                         let transient_bytes=transient.and_then(|objects|objects.buffers.get(id));
-                        let plan=if transient_bytes.is_none(){ResourceReadPlan::for_projection(&snapshot,&mut record,&mut b)?}else{None};
-                        let extra=plan.as_ref().map(ResourceReadPlan::memory).transpose()?.unwrap_or(0);
-                        let held=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
-                        let available=b.limits.memory_bytes.checked_sub(held).and_then(|n|n.checked_sub(extra)).filter(|n|*n>=65536)
-                            .ok_or("E_RESOURCE_EXHAUSTED: original resource descriptor and conditioning memory")?;
-                        let info=&record["payload"];
-                        b.with_memory_cap(available,|b|{
-                            // Single-decoder queries reserve a disjoint fixed
-                            // reader partition for their entire lifetime.
-                            // Multi-phase region measurements share the span
-                            // plan only, never a decoded record across phases.
-                            let mut memo=(q["operation"]!="measureImageRegions").then(MediaRecord::default);
-                            let read=|start,end,b:&mut Budget<'_>|{
-                                if let Some(bytes)=transient_bytes{
-                                    if bytes.len()!=size{return Err("E_INTEGRITY: retained native resource extent".into());}
-                                    bytes.read(start,end,b)
-                                }else if let Some(plan)=&plan{plan.project(start,end,b,memo.as_mut())}
-                                else{read_resource(&snapshot,info,start,end,b)}
-                            };
-                            if q["operation"]=="conditionAudio"{audio_resource::condition(&q,info,b,read)}
-                            else if q["operation"]=="conditionVideo"{video_resource::condition(&q,info,b,read)}
-                            else if q["operation"]=="measureImageRegions"{image_resource::measure_regions(&q,info,b,read)}
-                            else{image_resource::condition(&q,info,b,read)}
-                        })?
+                        project_original(&snapshot,record,transient_bytes,&q,&mut b)?
                     }else{
                         let start=q["start"].as_u64().ok_or("E_TYPE: range start")?;let end=q["end"].as_u64().ok_or("E_TYPE: range end")?;
                         if start>end||end>size||end-start>1<<20{return Err("E_RANGE: native resource slice".into());}
