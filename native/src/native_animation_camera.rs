@@ -142,6 +142,7 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
         if let Some(pose)=q["surface"].get("skinPose"){
             result["projection"]=json!("perspective-pivot-skin/1");
             result["surfaceEvidence"]["skinPose"]=pose.clone();
+            if let Some(digest)=q["surface"].get("weightDigest"){result["surfaceEvidence"]["weightDigest"]=digest.clone();}
         }
         if q["surface"].get("anchorWorld").is_some(){
             // depth() already checked the final page was complete and its

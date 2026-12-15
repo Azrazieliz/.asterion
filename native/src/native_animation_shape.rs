@@ -3,6 +3,7 @@
 //! planted support use the very same displaced surface as the camera.
 //! Neither the original E03 geometry nor its palette is modified here.
 use super::*;
+use sha2::Digest as _;
 
 fn valid(ok:bool)->Result<()>{
     if ok{Ok(())}else{Err("E_SHAPE: verify rest vertex, support and ordered blend keys".into())}

@@ -13,13 +13,13 @@ pub(super) fn count(row:&Value)->Result<usize>{
     }else{Ok(0)}
 }
 
-fn integer(row:&Value,key:&str,min:u64,max:u64)->Result<u64>{
+pub(super) fn integer(row:&Value,key:&str,min:u64,max:u64)->Result<u64>{
     row[key].as_u64().filter(|x|*x>=min&&*x<=max).ok_or_else(||"E_RANGE: E04 cue clock".into())
 }
 
 // For a displayed frame f consume exactly [ceil(f R/F),ceil((f+1)R/F)).
 // Samples outside this cue are silent. Global origin never restarts at cuts.
-fn level(first:u64,rate:u64,fps:u64,power:u64,reference:u64)->Result<f64>{
+pub(super) fn level(first:u64,rate:u64,fps:u64,power:u64,reference:u64)->Result<f64>{
     let begin=(first*rate).div_ceil(fps);
     let end=((first+1)*rate).div_ceil(fps);
     let full=(end-begin)*2*PEAK_SQUARE;

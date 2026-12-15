@@ -2,8 +2,10 @@
 //! existing ordered projection: a triangle is skinned before the object pose,
 //! support test, clipping, depth and perspective-correct texture sampling.
 use super::*;
+use sha2::Digest as _;
 #[path="native_animation_clip.rs"]pub(crate) mod clip;
 #[path="native_animation_shape.rs"]mod shape;
+#[path="native_animation_shape_clock.rs"]pub(super) mod shape_clock;
 
 type Vec3=[f64;3];
 const ZERO:Vec3=[0.;3];
@@ -78,7 +80,8 @@ impl Rig{
         let alpha=row["blend"].as_bool().ok_or("E_TYPE: direct material coverage")?;
         let tint=vecn::<4>(&row["baseColor"])?;
         let morph=row.get("morph").map(|v|shape::Shape::read(v,total,b)).transpose()?;
-        let schema=if morph.is_some(){"e04.pivot-poses/2"}else{"e04.pivot-poses/1"};
+        let schema=if row["morph"].get("response").is_some(){"e04.pivot-poses/3"}
+            else if morph.is_some(){"e04.pivot-poses/2"}else{"e04.pivot-poses/1"};
         need(row["schema"]==schema&&row["paletteSha256"]==row["sha256"]&&
             tint.iter().all(|v|(0.0..=1.0).contains(v))&&(alpha||tint[3]==1.))?;
         let mut rest:Vec<Vec3>=Vec::with_capacity(n);
@@ -119,7 +122,7 @@ impl Rig{
         }));
         Ok(Self{bones,smooth,tint,alpha,channels,morph})
     }
-    pub(super) fn at(&self,frame:usize,b:&mut Budget<'_>)->Result<Pose>{
+    pub(super) fn at(&self,frame:usize,clock:Option<&shape_clock::Window>,b:&mut Budget<'_>)->Result<Pose>{
         let root=Matrix{axes:ID,origin:ZERO};
         let mut matrix:Vec<Matrix>=Vec::with_capacity(self.bones.len());
         for (i,bone) in self.bones.iter().enumerate(){
@@ -132,7 +135,10 @@ impl Rig{
             m.origin=m.point(joint.inverse);
             need(m.origin.iter().chain(m.axes.iter().flatten()).all(|x|x.is_finite()))?;
         }
-        let morph=self.morph.as_ref().map(|shape|shape::Blend{brush:shape.brush,weight:shape.sample(frame,self.smooth)});
+        let mut morph=self.morph.as_ref().map(|shape|shape::Blend{brush:shape.brush,weight:shape.sample(frame,self.smooth)});
+        if let (Some(value),Some(clock))=(&mut morph,clock){
+            value.weight=clock.apply(frame,value.weight)?;
+        }
         Ok(Pose{matrix,tint:self.tint,alpha:self.alpha,channels:self.channels,morph})
     }
 }

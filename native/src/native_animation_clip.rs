@@ -55,7 +55,8 @@ pub(crate) fn emit(q:&Value,mut result:Value,memory:u64,b:&mut Budget<'_>,cancel
     let morph=rig.morph.as_ref();
     let geometry=morph.map(|s|(s.brush.vertices,s.brush.push));
     let targets=rig.bones.iter().enumerate().filter_map(|(i,j)|(!j.keys.is_empty()).then_some(i)).collect::<Vec<_>>();
-    if !morph.is_some_and(|s|s.changes(rig.smooth))&&!rig.bones.iter().any(|joint|{
+    let driven=q["skin"]["morph"].get("response").is_some();
+    if !driven&&!morph.is_some_and(|s|s.changes(rig.smooth))&&!rig.bones.iter().any(|joint|{
         let base=joint.sample(0,rig.smooth);
         joint.keys.iter().any(|key|key.angles!=base)
     }){return Err("E_UNAVAILABLE: add a changing pivot pose or shape before exporting a rig clip".into())}
@@ -109,6 +110,10 @@ pub(crate) fn emit(q:&Value,mut result:Value,memory:u64,b:&mut Budget<'_>,cancel
         let extent=product(&[count,width])?;
         let reserved=if extra>=2{32}else{12};
         if extent as u64>scratch/reserved{return Err("E_RESOURCE_EXHAUSTED: rig clip page".into())}
+        let drive=if extra==1{
+            let begin=start.min(frames-1);
+            shape_clock::Window::read(q,&q["skin"],begin,(start+count).min(frames)-begin,frames,b)?
+        }else{need(q.get("shapeWindow").is_none())?;None};
         let positions=if extra>=2{unpack(&q["positions"],extent,b)?}else{Vec::new()};
         let normals=if extra==3{unpack(&q["normals"],extent,b)?}else{Vec::new()};
         let mut block=Vec::new();block.try_reserve_exact(extent)?;
@@ -119,7 +124,9 @@ pub(crate) fn emit(q:&Value,mut result:Value,memory:u64,b:&mut Budget<'_>,cancel
             else if extra!=0{
                 let shape=morph.ok_or("E_BINDING: missing E04 pose target")?;
                 if extra==1{
-                    let weight=shape.sample(i.min(frames-1),rig.smooth);
+                    let frame=i.min(frames-1);
+                    let mut weight=shape.sample(frame,rig.smooth);
+                    if let Some(window)=&drive{weight=window.apply(frame,weight)?;}
                     need((0.0..=1.0).contains(&weight))?;
                     block.extend_from_slice(&weight.to_le_bytes());
                 }else{

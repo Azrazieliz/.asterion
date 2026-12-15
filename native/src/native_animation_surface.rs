@@ -18,7 +18,9 @@ pub(in super::super) fn reserve(q:&Value)->Result<u64>{
     let n=operative::field(q,"triangles")?.len();
     let (face,extra)=pivots::layout(&q["placement"])?;
     if n==0||n%(face*2)!=0{return Err("E_SHAPE: E03 triangle page".into())}
-    Ok(u64::try_from(n.checked_add(65536).and_then(|v|v.checked_add(extra)).ok_or("E_LIMIT: surface page")?)?)
+    let cue=q["shapeWindow"]["power"].as_array().map_or(0,Vec::len).checked_mul(192).ok_or("E_LIMIT: shape clock")?;
+    Ok(u64::try_from(n.checked_add(65536).and_then(|v|v.checked_add(extra)).and_then(|v|v.checked_add(cue))
+        .ok_or("E_LIMIT: surface page")?)?)
 }
 
 fn unpack(row:&Value,n:usize,b:&mut Budget<'_>)->Result<Vec<u8>>{
@@ -47,6 +49,12 @@ pub(super) fn depth(q:&Value,n:usize,b:&mut Budget<'_>)->Result<Option<Vec<u8>>>
         let pose=v.as_str().ok_or("E_INTEGRITY: E04 posed surface")?;
         if pose.len()!=64||!pose.bytes().all(|v|v.is_ascii_hexdigit()){
             return Err("E_INTEGRITY: E04 posed surface witness".into())
+        }
+    }
+    if let Some(v)=stage.get("weightDigest"){
+        let hash=v.as_str().ok_or("E_INTEGRITY: E04 shape weight")?;
+        if stage.get("skinPose").is_none()||hash.len()!=64||!hash.bytes().all(|ch|ch.is_ascii_hexdigit()&&!ch.is_ascii_uppercase()){
+            return Err("E_INTEGRITY: E04 shape samples require a tied pose".into())
         }
     }
     let data=unpack(stage,n,b)?;
@@ -289,6 +297,8 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let diagonal=finite(&q["placement"]["diagonal"])?;
     let track=SurfaceTrack::new(&q["placement"],total,b)?;
     let rig=q["placement"].get("skin").map(|row|pivots::Rig::read(row,total,b)).transpose()?;
+    let drive=pivots::shape_clock::Window::read(q,&q["placement"]["skin"],offset,count,total,b)?;
+    let mut chain=if drive.is_some(){Some(pivots::shape_clock::Chain::new(&q["shapeWindow"])?)}else{None};
     let mut anchor_weights=Vec::new();
     let anchor=q["placement"].get("anchor").map(|row|->Result<([f64;3],[f64;3])>{
         if row.as_object().is_none_or(|v|v.len()!=2+usize::from(rig.is_some()))||row["vertex"].as_u64().is_none(){
@@ -301,7 +311,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         let opening=Shot::new(center,diagonal,track.at(0)?,optics.at(0,b)?)?;
         let world=if let Some(rig)=&rig{
             anchor_weights=super::super::super::canvas::bytes(operative::field(row,"weights")?,stride-20)?;
-            opening.point(rig.at(0,b)?.deform(local,&anchor_weights,b)?)
+            opening.point(rig.at(0,drive.as_ref(),b)?.deform(local,&anchor_weights,b)?)
         }else{opening.point(local)};
         if !world.iter().all(|v|v.is_finite())||world[2]<=opening.eye[2]||world[2]>0.{
             return Err("E_GEOMETRY: planted point falls outside the shot depth".into())
@@ -315,7 +325,8 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let camera=clock(q)?;
     let mesh=operative::field(q,"meshSha256")?;
     if mesh.len()!=64||!mesh.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_TYPE: E03 identity".into())}
-    let geometry=digest(&serde_json::to_vec(&json!([mesh,q["placement"],q["texture"]["sha256"]]))?);
+    let mut geometry=digest(&serde_json::to_vec(&json!([mesh,q["placement"],q["texture"]["sha256"]]))?);
+    if drive.is_some(){geometry=digest(&serde_json::to_vec(&json!([geometry,q["shapeWindow"]]))?);}
     let mut evidence=Sha256::new();
     if rig.is_some(){
         evidence.update(b"e04.pivot-pose-observation/1");
@@ -358,7 +369,8 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         if optics.custom(){b.charge(2048,0)?;}
         let mut shot=Shot::new(center,diagonal,track.at(offset+frame)?,optics.at(offset+frame,b)?)?;
         if let Some(rig)=&rig{
-            let pose=rig.at(offset+frame,b)?;
+            let pose=rig.at(offset+frame,drive.as_ref(),b)?;
+            if let Some(chain)=&mut chain{chain.append(offset+frame,&pose,b)?;}
             pose.witness(offset+frame,&mut evidence,b)?;
             shot.pose=Some(pose);
         }
@@ -382,6 +394,13 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
             return Err("E_INTEGRITY: E04 skin pose changed between pages".into())
         }
         result["surface"]["skinPose"]=json!(witness);
+    }
+    if let Some(chain)=chain{
+        let end=chain.finish();
+        if first!=0&&q["previousSurface"]["weightDigest"]!=end{
+            return Err("E_INTEGRITY: cue-driven weights changed between triangle pages".into())
+        }
+        result["surface"]["weightDigest"]=json!(end);
     }
     if let Some((_local,world))=anchor{
         result["surface"]["anchorObserved"]=json!(observed);
