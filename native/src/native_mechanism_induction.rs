@@ -1215,13 +1215,16 @@ pub(crate) fn declaration(source:&Value)->Result<Option<&Value>>{
         _=>Err("E_EVIDENCE: unsupported signed mechanism observation declaration".into())
     }
 }
-pub(crate) fn measurement_roots(package:&Value)->Result<BTreeSet<String>>{
+pub(crate) fn measurement_roots(package:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
     if package["schema"]!="asterion.mechanism-measurement-plan/1"{return Ok(BTreeSet::new());}
-    let rows=package["sourceRoots"].as_array().filter(|v|!v.is_empty()&&v.len()<=MAX_SOURCE_ALIASES)
+    let rows=package["sourceRoots"].as_array().filter(|v|!v.is_empty())
         .ok_or("E_EVIDENCE: exact declared original measurement roots")?;
-    let mut roots=BTreeSet::new();
+    let mut roots=BTreeSet::new();let mut extent=0u64;
     for row in rows{
         let root=row.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: original measurement root")?;
+        b.charge(1+(root.len()as u64).div_ceil(16),0)?;
+        extent=extent.checked_add(256+root.len()as u64).filter(|n|*n<=b.limits.memory_bytes/32)
+            .ok_or("E_RESOURCE_EXHAUSTED: declared original measurement root index")?;
         if !roots.insert(root.to_owned()){return Err("E_EVIDENCE: duplicate declared measurement source".into());}
     }
     Ok(roots)
@@ -1425,7 +1428,7 @@ fn measured_packages<'a>(evidence:&'a [Value],id:&str,derivative:&str,contract:&
         }
         let mut groups=source_groups(source)?;
         let declared_groups=groups.clone();
-        let references=measurement_roots(declared)?;
+        let references=measurement_roots(declared,b)?;
         if declared["schema"]=="asterion.mechanism-observation/1"{
             packages.push(MeasuredPackage{root,groups,package:Cow::Borrowed(declared),references,bindings:Vec::new(),observation_groups:BTreeMap::new()});
             continue;
@@ -1571,7 +1574,11 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
         return Err("E_PERMISSION: mechanism induction requires a pure self-owned native contract".into());
     }
     let typed_contract:Contract=serde_json::from_value(contract.clone())?;
-    let sources=evidence.as_array().filter(|s|s.len()<=MAX_SOURCE_ALIASES).ok_or("E_LIMIT: induction evidence frontier")?;
+    let sources=evidence.as_array().ok_or("E_TYPE: signed induction evidence roster")?;
+    if (sources.len()as u64).saturating_mul(1024)>budget.limits.memory_bytes/32||
+        sources.len()as u64>budget.limits.work.saturating_sub(budget.work){
+        return Err("E_RESOURCE_EXHAUSTED: signed induction source index".into())
+    }
     let mut samples=Vec::new();let mut declaration:Option<(&Value,&Value)>=None;
     let mut sample_works=BTreeMap::new();let mut controlled_declarations=Vec::new();
     let mut inputs_seen=BTreeMap::new();let mut group_split=BTreeMap::new();let mut roots=BTreeSet::new();

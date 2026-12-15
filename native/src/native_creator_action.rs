@@ -284,7 +284,7 @@ impl NativeSession{
                 if selected.is_empty(){continue;}
                 let schema=json!({"type":"object","properties":{"target":{"enum":selected},"identity":{"type":"string","minLength":1,"maxLength":1024},
                     "mode":{"enum":["original","reconstruction"]},"instruction":{"const":utterance},
-                    "evidence":if evidence.is_empty(){json!({"const":[]})}else{json!({"type":"array","items":{"enum":evidence},"minItems":0,"maxItems":evidence.len().min(256)})}},
+                    "evidence":if evidence.is_empty(){json!({"const":[]})}else{json!({"type":"array","items":{"enum":evidence},"minItems":0,"maxItems":evidence.len().min(roster::capacity(b))})}},
                     "required":["target","identity","mode","instruction","evidence"],"additionalProperties":false});
                 let key=operative::digest("native-creator-conversation-action",&json!({"object":id,"action":name}))?;
                 let descriptor=json!({"object":id,"action":name,"title":object["payload"]["title"],"derivative":derivative,"operation":operation,

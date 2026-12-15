@@ -4,7 +4,7 @@
 use super::*;
 use sha2::Digest as _;
 
-#[path="native_animation_pivots.rs"]mod pivots;
+#[path="native_animation_pivots.rs"]pub(crate) mod pivots;
 const FACE:usize=3*5*4;
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn clock(q:&Value)->Result<String>{

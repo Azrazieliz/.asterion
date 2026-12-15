@@ -235,13 +235,10 @@ pub(super) fn construction_lineage(state:&Value,b:&mut Budget<'_>)->Result<(BTre
 }
 fn require_protected_lineage(lineage:&OriginalLineage,protected:&[Value],b:&mut Budget<'_>)->Result<()>{
     if lineage.groups.is_empty(){return Err("E_EVIDENCE: exact held-out work provenance is required".into());}
+    let protected=roster::protected(protected,b)?;
     for group in &lineage.groups{
-        let mut matched=false;
-        for frozen in protected{
-            b.charge(1,0)?;
-            if frozen.as_str()==Some(group.as_str()){matched=true;break;}
-        }
-        if !matched{
+        b.charge(1+(group.len()as u64).div_ceil(16),0)?;
+        if !protected.contains(group.as_str()){
             return Err("E_EVALUATION: actual successor original lineage is outside the independently frozen held-out work groups".into());
         }
     }
@@ -249,12 +246,15 @@ fn require_protected_lineage(lineage:&OriginalLineage,protected:&[Value],b:&mut 
 }
 fn trial_lineage(request:&Value,grant:&Value,parent:&OriginalLineage,protected:&[Value],now:u64,b:&mut Budget<'_>)->Result<(OriginalLineage,Vec<Value>)>{
     let mut trial=OriginalLineage::default();let mut sources=Vec::new();
-    let evidence=request["evidence"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=256)
+    let evidence=request["evidence"].as_array().filter(|rows|!rows.is_empty())
         .ok_or("E_EVIDENCE: bounded exact frozen successor evidence")?;
+    let requested=roster::granted(evidence,b)?;
+    let mut exact_roots=BTreeSet::new();
     for id in evidence{
         b.branch()?;
         let source=super::evidence::actual_source(&grant["hostOptions"]["taskRuntime"]["creator"],id.as_str().ok_or("E_EVIDENCE: exact successor source")?,now)?;
         let root=Digest::from_str(super::evidence::creator_granted_evidence_root(source)?)?.to_string();
+        if !exact_roots.insert(root.clone()){return Err("E_EVIDENCE: identical original in multiple frozen successor slots".into())}
         trial.root(&json!(root),b)?;
         trial.absorb_source(source,b)?;
         // Native Creator reads an original's companion clock from a separate
@@ -263,8 +263,8 @@ fn trial_lineage(request:&Value,grant:&Value,parent:&OriginalLineage,protected:&
         // every work group regardless of request ordering.
         if let Some(clock)=source.get("clockEvidence"){
             let companion=operative::field(clock,"source")?;
-            b.charge(u64::try_from(evidence.len())?,0)?;
-            if !evidence.iter().any(|id|id.as_str()==Some(companion)){
+            b.charge(1,0)?;
+            if !requested.contains(companion){
                 return Err("E_EVIDENCE: held-out original clock escaped the frozen successor evidence roster".into());
             }
         }

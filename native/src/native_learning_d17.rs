@@ -200,7 +200,7 @@ pub(super) fn retained_sources(session:&NativeSession,plan:&Value,b:&mut Budget<
                 return Err("E_EVIDENCE: D17 requires a signed extraction plan for the exact mechanism, not authored equations or raw asserted targets".into());
             }
             declarations+=1;
-            measurement_roots.extend(crate::native_program::mechanism_induction::measurement_roots(declaration)?);
+            measurement_roots.extend(crate::native_program::mechanism_induction::measurement_roots(declaration,b)?);
         }
     }
     if declarations==0||measurement_roots.is_empty()||!measurement_roots.is_subset(&expected){

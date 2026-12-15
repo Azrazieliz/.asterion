@@ -206,6 +206,13 @@ impl NativeSession{
             self.animation_head(&op("context"),b)?["encoder"]["inputs"]["tokens"]["shape"]!=json!([1,capacity]){
             return Err("E_SHAPE: acquired Animation heads do not match the signed workspace".into())
         }
+        if matches!(q["mode"].as_str(),Some("pivot-header"|"pivot-page")){
+            let memory=self.available_memory()?.min(b.limits.memory_bytes)/3;
+            let _export=self.reserve_external(memory)?;
+            let result=json!({"schema":"asterion.e04-pivot-clip/1","revision":self.source.revision(),
+                "namespace":self.source.namespace(),"qualityAccepted":false});
+            return camera::surface::pivots::clip::emit(q,result,memory,b,&cancel)
+        }
         let stride=product(&[w,h,4])?;
         let samples=product(&[stride,frames])?;
         let slots_bytes=product(&[slots,width,192])?;

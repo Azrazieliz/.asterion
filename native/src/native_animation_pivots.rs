@@ -2,6 +2,7 @@
 //! existing ordered projection: a triangle is skinned before the object pose,
 //! support test, clipping, depth and perspective-correct texture sampling.
 use super::*;
+#[path="native_animation_clip.rs"]pub(crate) mod clip;
 
 type Vec3=[f64;3];
 const ZERO:Vec3=[0.;3];

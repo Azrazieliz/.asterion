@@ -58,6 +58,10 @@ fn creator_retain_evidence_root<'a>(source:&'a Value,roots:&mut BTreeSet<&'a str
 // Direct construction has the same evidence boundary as corpus acquisition:
 // compare independently withheld work provenance, not only caller-facing groups.
 fn creator_construction_groups(source:&Value,protected:&[Value],b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let index=roster::protected(protected,b)?;
+    creator_indexed_groups(source,&index,b)
+}
+fn creator_indexed_groups(source:&Value,protected:&BTreeSet<&str>,b:&mut Budget<'_>)->Result<Vec<Value>>{
     let declared=source["groups"].as_array().filter(|groups|!groups.is_empty())
         .ok_or("E_EVIDENCE: exact original construction groups")?;
     let provenance=&source["provenance"];
@@ -69,9 +73,8 @@ fn creator_construction_groups(source:&Value,protected:&[Value],b:&mut Budget<'_
         let cohort=value.as_str().filter(|value|!value.is_empty()).ok_or("E_EVIDENCE: exact nonempty construction cohort")?;
         let size=u64::try_from(cohort.len())?;
         b.charge(size.div_ceil(16)+1,0)?;
-        for withheld in protected {
-            b.charge(1,0)?;
-            if withheld==value{return Err("E_EVIDENCE: native construction cannot consume an independently protected original or source work".into());}
+        if protected.contains(cohort){
+            return Err("E_EVIDENCE: native construction cannot consume an independently protected original or source work".into());
         }
         if !unique.contains(cohort){
             residency=size.checked_mul(3).and_then(|n|n.checked_add(160)).and_then(|n|residency.checked_add(n))
@@ -98,9 +101,9 @@ fn creator_observation_source(actual:&Value,source:&Value,info:&Value,modality:&
     }
     Ok(())
 }
-fn creator_auto_groups_allowed(source:&Value,protected:&[Value],b:&mut Budget<'_>)->Result<bool>{
+fn creator_auto_groups_allowed(source:&Value,protected:&BTreeSet<&str>,b:&mut Budget<'_>)->Result<bool>{
     for group in creator_construction_groups(source,&[],b)?{
-        for blocked in protected{b.branch()?;if &group==blocked{return Ok(false);}}
+        if protected.contains(group.as_str().ok_or("E_EVIDENCE: actual construction source group")?){return Ok(false)}
     }
     Ok(true)
 }
@@ -114,10 +117,13 @@ fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivat
         recipe["derivative"]!=derivative{
         return Err("E_PERMISSION: automatic Creator evidence must be scoped to the exact target and derivative".into());
     }
-    let roles=recipe["roles"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=16)
+    let capacity=roster::capacity(b);
+    let roles=recipe["roles"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=capacity)
         .ok_or("E_RESOURCE: bounded automatic Creator evidence roles")?;
     let sources=configuration["evidence"].as_object().ok_or("E_PERMISSION: automatic Creator requires actual original grants")?;
     let protected=configuration["protectedGroups"].as_array().ok_or("E_PERMISSION: independent evidence groups must be explicit")?;
+    let protected=roster::protected(protected,b)?;
+    let mut membership=roles.len();
     let mut families=BTreeSet::new();
     let mut slots:Vec<usize>=Vec::new();
     let mut pools=Vec::new();
@@ -138,11 +144,13 @@ fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivat
             (modality.is_none()&&!rule["modality"].is_null()){
             return Err("E_SCHEMA: distinct automatic Creator evidence role and actual source type required".into());
         }
-        let count=rule["count"].as_u64().filter(|n|*n>0&&*n<=64).ok_or("E_RESOURCE: finite automatic evidence role count")? as usize;
-        if slots.len()+count>64{return Err("E_RESOURCE: finite automatic evidence selection extent".into());}
+        let count=rule["count"].as_u64().filter(|n|*n>0&&*n<=capacity as u64).ok_or("E_RESOURCE: live automatic evidence role grant")? as usize;
+        if slots.len().saturating_add(count)>capacity{return Err("E_RESOURCE: finite automatic evidence selection extent".into());}
         let mut pool=BTreeMap::<&str,&str>::new();
-        let candidates=rule["candidates"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=256)
+        let candidates=rule["candidates"].as_array().filter(|rows|!rows.is_empty())
             .ok_or("E_RESOURCE: bounded existing grants per automatic evidence role")?;
+        membership=membership.checked_add(candidates.len()).filter(|n|(*n as u64).saturating_mul(2048)<=b.limits.memory_bytes/16)
+            .ok_or("E_RESOURCE_EXHAUSTED: complete automatic role-to-source index")?;
         for entry in candidates{
             b.branch()?;
             let candidate=entry.as_str().ok_or("E_SCHEMA: actual automatic evidence grant key")?;
@@ -150,7 +158,7 @@ fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivat
             if declared["kind"]!=kind||modality.is_some_and(|value|declared["modality"]!=value){continue;}
             if !creator_auto_rights(declared,now){continue;}
             let granted=actual_source(configuration,candidate,now)?;
-            if !creator_auto_groups_allowed(granted,protected,b)?{continue;}
+            if !creator_auto_groups_allowed(granted,&protected,b)?{continue;}
             // Source availability is an observation of this exact grant, not
             // of a role label or another occurrence of the same original.
             let visible=match observed_primaries.entry(candidate){
@@ -170,7 +178,7 @@ fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivat
                 if row["kind"]!="native-record"||row.get("clockEvidence").is_some()||!creator_auto_rights(row,now){continue;}
                 let companion=actual_source(configuration,exact,now)?;
                 let companion_root=creator_granted_evidence_root(companion)?;
-                if root==companion_root||!creator_auto_groups_allowed(companion,protected,b)?{continue;}
+                if root==companion_root||!creator_auto_groups_allowed(companion,&protected,b)?{continue;}
                 let visible=match observed_companions.entry((exact,pointer)){
                     std::collections::btree_map::Entry::Occupied(prior)=>*prior.get(),
                     std::collections::btree_map::Entry::Vacant(slot)=>*slot.insert(observable(companion,Some(pointer),b)?),
@@ -189,24 +197,7 @@ fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivat
     // Assign distinct actual roots globally. An augmenting path preserves a
     // narrower later role instead of exhausting its only source on an earlier
     // broad role. This is eligibility matching, not grade or identity proof.
-    fn assign<'a>(slot:usize, slots:&[usize], pools:&[BTreeMap<&'a str,&'a str>], seen:&mut BTreeSet<&'a str>,
-        used:&mut BTreeMap<&'a str,usize>, b:&mut Budget<'_>)->Result<bool>{
-        for root in pools[slots[slot]].keys().copied(){
-            b.branch()?;
-            if !seen.insert(root){continue;}
-            let prior=used.get(root).copied();
-            if match prior{None=>true,Some(other)=>assign(other,slots,pools,seen,used,b)?}{
-                used.insert(root,slot);return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-    let mut used=BTreeMap::new();
-    for slot in 0..slots.len(){
-        if !assign(slot,&slots,&pools,&mut BTreeSet::new(),&mut used,b)?{
-            return Err("E_EVIDENCE: automatic evidence roles cannot be filled with nonduplicated exact originals".into());
-        }
-    }
+    let used=roster::matching(&slots,&pools,b)?;
     let mut selected:BTreeMap<&str,&str>=BTreeMap::new();
     let mut ordered=vec!["";slots.len()];
     for (root,slot) in used{
@@ -223,7 +214,7 @@ fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivat
             _=>return Err("E_EVIDENCE: automatic clock binding conflicts with an original alias".into()),
         }
     }
-    if selected.len()>64{return Err("E_RESOURCE: complete automatic evidence selection including companion clocks".into());}
+    if selected.len()>capacity{return Err("E_RESOURCE: complete automatic evidence selection including companion clocks".into());}
     Ok(ordered)
 }
 fn creator_retained_methodology_allowed(configuration:&Value,request:&Value,source:&Value)->bool{
@@ -442,7 +433,7 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
         if &package["derivative"]!=derivative{continue;}
         let identity=operative::field(package,"mechanism")?;
         expected.entry(identity.into()).or_default().insert(operative::field(source,"root")?.into());
-        expected_references.entry(identity.into()).or_default().extend(measurement_roots(package)?);
+        expected_references.entry(identity.into()).or_default().extend(measurement_roots(package,b)?);
     }
     let declared=native["construction"]["inducedMechanisms"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if expected.is_empty()&&declared.is_empty(){return Ok(json!([]));}
@@ -572,7 +563,7 @@ impl NativeSession{
             if scopes.get(identity).is_some_and(|prior|prior!=&scope){return Err("E_EVIDENCE: conflicting mechanism observation declarations".into());}
             scopes.insert(identity.to_owned(),scope);
             declared_roots.entry(identity.to_owned()).or_default().insert(operative::field(row,"root")?.to_owned());
-            referenced_roots.entry(identity.to_owned()).or_default().extend(measurement_roots(package)?);
+            referenced_roots.entry(identity.to_owned()).or_default().extend(measurement_roots(package,b)?);
         }
         if !scopes.is_empty()&&state["plan"]["obligations"].as_array().is_none_or(|rows|!rows.iter().any(|r|r=="induced_mechanism_operativity")){
             return Err("E_PENDING: discovered operative Knowledge requires a frozen independent review obligation".into());
@@ -757,7 +748,7 @@ impl NativeSession{
         let handle=&source["resource"];let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("get");
         let actual=self.query_metered(&query,b,cancel.clone())?;
         let record=&actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual signed native evidence record")?[0];
-        let digest=operative::digest("native-creator-evidence-record",record)?;
+        let digest=operative::digest_metered("native-creator-evidence-record",record,&mut |n|b.charge(n.div_ceil(32),0))?;
         if source["digest"]!=digest||actual["revision"]!=handle["revision"]{return Err("E_STALE: actual canonical/evidence source record changed".into());}
         Ok(json!({"root":digest,"sha256":digest,"native":record,"source":handle,"provenance":source["provenance"],"rightsReceipt":source["rightsReceipt"],
             "groups":groups,"epistemic":"retained-signed-native-source","claimsCanonicalTruth":false}))
@@ -805,9 +796,11 @@ impl NativeSession{
     }
 
     pub(super) fn creator_evidence(&self,configuration:&Value,request:&Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
-        let names=request["evidence"].as_array().filter(|rows|rows.len()<=256).ok_or("E_RESOURCE: actual bounded construction evidence frontier")?;
+        let names=request["evidence"].as_array().ok_or("E_RESOURCE: actual bounded construction evidence frontier")?;
+        let requested=roster::granted(names,b)?;
         if request["mode"]=="reconstruction"&&names.is_empty(){return Err("E_EVIDENCE: reconstruction requires actual granted source evidence".into());}
         let protected=configuration["protectedGroups"].as_array().ok_or("E_PERMISSION: protected independent source groups must be explicit")?;
+        let protected=roster::protected(protected,b)?;
         // Fail before invoking any observer: host aliases, copies and
         // repeated selection cannot inflate the construction frontier.
         let mut roots=BTreeSet::new();
@@ -815,13 +808,14 @@ impl NativeSession{
         for id in names{
             b.branch()?;let source=actual_source(configuration,id.as_str().ok_or("E_TYPE: actual source evidence key")?,now()?)?;
             creator_retain_evidence_root(source,&mut roots)?;
-            creator_construction_groups(source,protected,b)?;
+            creator_indexed_groups(source,&protected,b)?;
         }
         let mut observed=Vec::new();let mut media=serde_json::Map::new();let mut reservations=Vec::new();let mut retained=0u64;
+        observed.try_reserve_exact(names.len())?;reservations.try_reserve_exact(names.len())?;
         for id in names{
             b.branch()?;let id=id.as_str().ok_or("E_TYPE: actual source evidence key")?;
             let source=actual_source(configuration,id,now()?)?;let handle=&source["resource"];
-            let groups=creator_construction_groups(source,protected,b)?;
+            let groups=creator_indexed_groups(source,&protected,b)?;
             let mut query=handle.clone();query["id"]=handle["object"].clone();
             let observation=if source["kind"]=="retained-methodology-candidate"{
                 self.creator_methodology_evidence(configuration,request,source,b,cancel)?.0
@@ -866,9 +860,9 @@ impl NativeSession{
                     let mut companion=Value::Null;
                     if let Some(clock)=source.get("clockEvidence"){
                         let clock_id=operative::field(clock,"source")?;
-                        if !names.iter().any(|value|value==clock_id){return Err("E_PERMISSION: actual Ugoira frame clock was not included in the requested evidence scope".into());}
+                        if !requested.contains(clock_id){return Err("E_PERMISSION: actual Ugoira frame clock was not included in the requested evidence scope".into());}
                         let clock_source=actual_source(configuration,clock_id,now()?)?;
-                        let clock_groups=creator_construction_groups(clock_source,protected,b)?;
+                        let clock_groups=creator_indexed_groups(clock_source,&protected,b)?;
                         for group in &clock_groups{
                             b.branch()?;
                             if !observation_groups.contains(group){observation_groups.push(group.clone());}
@@ -903,7 +897,14 @@ impl NativeSession{
                         "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
                 }
             }else{return Err("E_EVIDENCE: actual original bytes or native records required; descriptions are not source observations".into());};
-            let bytes=crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?;retained=retained.checked_add(bytes).ok_or("E_LIMIT: retained construction observations")?;
+            let mut bytes=crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?;
+            if source["kind"]=="original-media"{
+                let name=operative::field(&observation["native"]["nativeResource"],"name")?;
+                let entry=media.get(name).ok_or("E_INTEGRITY: missing observed original media descriptor")?;
+                bytes=bytes.checked_add(crate::native_program::value_bytes(entry,b.limits.memory_bytes,0)?)
+                    .and_then(|n|n.checked_add(1280+name.len()as u64)).ok_or("E_LIMIT: retained construction media")?;
+            }
+            retained=retained.checked_add(bytes).ok_or("E_LIMIT: retained construction observations")?;
             if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: actual complete evidence context".into());}
             reservations.push(self.reserve_external(bytes)?);observed.push(observation);
         }

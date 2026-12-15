@@ -397,17 +397,24 @@ fn parsed(bytes:&[u8])->Result<gltf::binary::Glb<'_>>{
     Ok(gltf::binary::Glb::from_slice(bytes)?)
 }
 pub(super) fn serialize(doc:&Value,bin:&[u8],tail:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
-    let mut json=serde_json::to_vec(doc)?;padded(&mut json,b' ');
     let data=bin.len().checked_add(tail.len()).ok_or("E_LIMIT: pointer GLB buffer extent")?;
+    let mut out=prefix(doc,data,true,b,c)?;
+    out.extend_from_slice(bin);out.extend_from_slice(tail);
+    Ok(out)
+}
+// Shared framing for in-memory exports and the E04 stream writer. The
+// latter owns the source BIN and appends admitted accessors page by page.
+pub(super) fn prefix(doc:&Value,data:usize,materialize:bool,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    let mut json=serde_json::to_vec(doc)?;padded(&mut json,b' ');
     let length=28usize.checked_add(json.len()).and_then(|v|v.checked_add(data)).ok_or("E_LIMIT: pointer GLB length")?;
-    b.reserve(u64::try_from(length)?)?;
-    b.charge(u64::try_from(length)?,c)?;
-    let mut out=Vec::new();out.try_reserve_exact(length)?;
+    let capacity=if materialize{length}else{length-data};
+    b.reserve(u64::try_from(capacity)?)?;
+    b.charge(u64::try_from(capacity)?,c)?;
+    let mut out=Vec::new();out.try_reserve_exact(capacity)?;
     out.extend_from_slice(b"glTF");
     for word in [2,u32::try_from(length)?,u32::try_from(json.len())?,0x4e4f534a]{out.extend_from_slice(&word.to_le_bytes());}
     out.extend_from_slice(&json);
     for word in [u32::try_from(data)?,0x004e4942]{out.extend_from_slice(&word.to_le_bytes());}
-    out.extend_from_slice(bin);out.extend_from_slice(tail);
     Ok(out)
 }
 fn samples<'a>(doc:&Value,bin:&'a[u8],access:&Value,expected:usize,kind:&str,width:usize,start:usize,b:&mut Budget,c:&AtomicBool)->Result<&'a[u8]>{
