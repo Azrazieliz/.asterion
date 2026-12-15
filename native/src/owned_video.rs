@@ -1706,7 +1706,7 @@ mod tests{
         assert_eq!(stream_metadata,metadata);assert_eq!(observed,vec![(0,red),(1,green)]);
         let mut observed_ranges=Vec::new();
         let (range_clock,range_metadata,range_total,range_extent)=animation_window::apng(
-            &mut SliceSource(&bytes),&policy,&mut Budget::new(1<<20,1<<24),&c,|frame,index,b,_|{
+            &mut SliceSource(&bytes),&policy,animation_window::ApngView::Full,&mut Budget::new(1<<20,1<<24),&c,|frame,index,b,_|{
                 observed_ranges.push((index,frame.get_pixel(0,0).0));b.release(4);Ok(())
             })?;
         assert_eq!(observed_ranges,observed);assert_eq!(range_extent,(1,1));
