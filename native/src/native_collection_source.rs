@@ -5,10 +5,18 @@
 use super::*;
 use std::io::Read;
 
-fn evidence_roots(configuration:&Value,entry:&Value)->Result<Vec<String>>{
-    let mut roots=BTreeSet::new();let mut insert=|value:&Value|->Result<()>{
+fn evidence_roots(configuration:&Value,entry:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
+    let memory=configuration["stageResources"]["memory_bytes"].as_u64().unwrap_or(b.limits.memory_bytes).min(b.limits.memory_bytes);
+    let mut extent=0u64;
+    let mut roots=BTreeSet::new();let mut insert=|value:&Value,b:&mut Budget<'_>|->Result<()>{
         let root=value.as_str().filter(|root|!root.is_empty()&&root.len()<=1024).ok_or("E_EVIDENCE: canonical evidence must preserve its actual root identity")?;
-        roots.insert(root.to_owned());if roots.len()>256{return Err("E_RESOURCE: this entry's evidence requires a bounded acquisition continuation before full-file construction".into());}Ok(())};
+        b.charge(1+root.len()as u64,0)?;
+        if !roots.contains(root){
+            extent=extent.checked_add(1024+root.len()as u64).filter(|n|*n<=memory/32)
+                .ok_or("E_RESOURCE_EXHAUSTED: complete original source index for one collection item")?;
+            roots.insert(root.to_owned());
+        }
+        Ok(())};
     let queue=&configuration["approvedResearch"]["body"];
     let per_identity=&queue["evidenceByIdentity"];
     let identity_roots=if per_identity.is_null(){
@@ -19,6 +27,7 @@ fn evidence_roots(configuration:&Value,entry:&Value)->Result<Vec<String>>{
             .ok_or("E_AUTHORITY: no exact owner-approved reconstruction evidence scope for this Character")?;
         if exact.is_empty(){return Err("E_UNAVAILABLE: no original in this identity's approved investigation; retain unresolved construction".into());}
         for root in exact{
+            b.charge(1,0)?;
             let root=root.as_str().ok_or("E_EVIDENCE: exact approved source root")?;
             if !queue["sourceBindings"].get(root).is_some_and(Value::is_object){
                 return Err("E_UNAVAILABLE: approved reconstruction original has no exact retained descriptor".into());
@@ -26,7 +35,7 @@ fn evidence_roots(configuration:&Value,entry:&Value)->Result<Vec<String>>{
         }
         Some(exact)
     };
-    for root in configuration["sharedEvidence"].as_array().into_iter().flatten().chain(identity_roots.into_iter().flatten()){insert(root)?;}
+    for root in configuration["sharedEvidence"].as_array().into_iter().flatten().chain(identity_roots.into_iter().flatten()){insert(root,b)?;}
     if roots.is_empty(){return Err("E_EVIDENCE: actual Character has no available canonical reconstruction evidence".into());}Ok(roots.into_iter().collect())
 }
 pub(super) fn stable_descriptor(value:&Value)->Value{
@@ -104,6 +113,43 @@ fn allocation(configuration:&Value,taxonomy:&str,identity:&str,b:&mut Budget<'_>
         "allocationLocator":internal,"canonicalIdentity":identity,"taxonomy":taxonomy,"independentAuthority":true,"newCanonicalIdentityAllocated":false}))
 }
 
+// This borrowed scope lives only for one call against an immutable opening
+// configuration. A renewal is a replacement roster, never a fallback list.
+// Checking the queue once does not waive any source, clip or expiry check.
+#[derive(Clone,Copy)]
+struct ApprovedSources<'a>{bindings:&'a Value,sources:&'a Value}
+impl<'a> ApprovedSources<'a>{
+    fn selected(self,root:&str)->Result<Option<&'a Value>>{
+        let Some(source)=self.sources.get(root)else{return Ok(None)};
+        let binding=self.bindings.get(root).ok_or("E_AUTHORITY: original source has no frozen selection binding")?;
+        if binding.is_null()||["sha256","bytes","mime","modality","groups","researchReceipt"].iter().any(|k|binding[*k]!=source[*k])||
+            ["namespace","revision","object"].iter().any(|k|binding[*k]!=source["resource"][*k]){
+            return Err("E_INTEGRITY: renewed source differs from exact reviewed original".into());
+        }
+        if source["kind"]!="original-media"||source["sha256"]!=root{
+            return Err("E_INTEGRITY: research source root does not match the retained original".into())
+        }
+        Ok(Some(source))
+    }
+}
+
+// A signed package pin may contain many independent source object chunks.
+// Share the locator, never the chunk's evidence or permission. In particular
+// a later object may not overwrite an earlier object's clip policy.
+type PackageSources<'a>=BTreeMap<(&'a str,&'a str),(&'a Value,&'a Value)>;
+fn package_source<'a>(packages:&mut PackageSources<'a>,dependency:&'a Value,policy:&'a Value)->Result<()>{
+    let key=(operative::field(dependency,"namespace")?,operative::field(dependency,"revision")?);
+    if let Some(&(old,clip))=packages.get(&key){
+        if clip!=policy||old.as_object().is_none_or(|m|dependency.as_object().is_none_or(|d|
+            m.len()!=d.len()||m.iter().any(|(k,v)|k!="root"&&d.get(k)!=Some(v)))){
+            return Err("E_CONFLICT: original source locator, manifest or clip changed within one frozen package".into())
+        }
+    }else{
+        packages.insert(key,(dependency,policy));
+    }
+    Ok(())
+}
+
 impl NativeSession{
     pub(in crate::native_session) fn live_linked_source_hint(&self,source:&Value,now:u64)->Result<bool>{
         if source["expires"].as_u64().is_none_or(|t|t<=now)||source["notBefore"].as_u64().is_none_or(|t|t>now){return Ok(false);}
@@ -150,47 +196,45 @@ impl NativeSession{
         effective["researchConstructionRenewal"]=renewal;
         Ok(Some((effective,hold)))
     }
-    fn approved_research_evidence(&self,configuration:&Value,root:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+    fn approved_research_sources<'a>(&self,configuration:&'a Value,b:&mut Budget<'_>)->Result<Option<ApprovedSources<'a>>>{
         let Some(queue)=configuration.get("approvedResearch").filter(|v|!v.is_null())else{return Ok(None);};
-        let body=verify(queue,self.source.namespace(),"native-research-construction-queue",&self.trust,b)?;
+        let body=verify_ref(queue,self.source.namespace(),"native-research-construction-queue",&self.trust,b)?;
         if body["protocol"]!="asterion.research-approved-construction/1"||body["producer"]!=self.source.namespace()||
             body["revision"]!=self.source.revision()||body["ownerAuthorized"]!=true||
-            !research_taxonomy_bound(configuration,&body){
+            !research_taxonomy_bound(configuration,body){
             return Err("E_PERMISSION: original source grant must bind the exact approved roster queue".into());
         }
-        let source=if let Some(renewal)=configuration.get("researchConstructionRenewal").filter(|v|!v.is_null()){
-            let renewed=verify(renewal,self.source.namespace(),"native-research-construction-renewal",&self.trust,b)?;
-            let digest=operative::digest("native-research-construction-queue",&body)?;
+        let sources=if let Some(renewal)=configuration.get("researchConstructionRenewal").filter(|v|!v.is_null()){
+            let renewed=verify_ref(renewal,self.source.namespace(),"native-research-construction-renewal",&self.trust,b)?;
+            let digest=operative::digest_metered("native-research-construction-queue",body,&mut |n|b.charge(n.div_ceil(16),0))?;
             if renewed["protocol"]!="asterion.research-construction-renewal/1"||renewed["queueDigest"]!=digest||
                 renewed["ownerAuthorized"]!=true||["submission","producer","revision","run","taxonomy","identities"].iter().any(|k|renewed[*k]!=body[*k]){
                 return Err("E_PERMISSION: renewed source grants must bind exactly the immutable owner-approved queue".into());
             }
-            renewed["originalSources"].get(root).cloned()
-        }else{body["originalSources"].get(root).cloned()};
-        if let Some(source)=source.as_ref(){
-            let binding=body["sourceBindings"].get(root).ok_or("E_AUTHORITY: original source has no frozen selection binding")?;
-            if binding.is_null()||["sha256","bytes","mime","modality","groups","researchReceipt"].iter().any(|k|binding[*k]!=source[*k])||
-                ["namespace","revision","object"].iter().any(|k|binding[*k]!=source["resource"][*k]){
-                return Err("E_INTEGRITY: renewed source differs from exact reviewed original".into());
-            }
-        }
-        if source.as_ref().is_some_and(|s|s["kind"]!="original-media"||s["sha256"]!=root){return Err("E_INTEGRITY: research source root does not match the retained original".into());}
-        Ok(source)
+            &renewed["originalSources"]
+        }else{&body["originalSources"]};
+        Ok(Some(ApprovedSources{bindings:&body["sourceBindings"],sources}))
     }
     pub(super) fn collection_handoff(&self,configuration:&Value,journal:&mut Journal,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if configuration["evidenceHandoffGrant"]!=true{return Err("E_PERMISSION: actual original-source handoff is not granted by the opening host".into());}
+        let approved=self.approved_research_sources(configuration,b)?;
+        self.collection_handoff_from(configuration,journal,q,approved,b,cancel)
+    }
+    fn collection_handoff_from(&self,configuration:&Value,journal:&mut Journal,q:&Value,approved:Option<ApprovedSources<'_>>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        if configuration["evidenceHandoffGrant"]!=true{return Err("E_PERMISSION: actual original-source handoff is not granted by the opening host".into());}
         let keys=q["keys"].as_array().filter(|keys|!keys.is_empty()&&keys.len()as u64<=integer(configuration,"pageSize").unwrap_or(0)).ok_or("E_RESOURCE: bounded source handoff page")?;
-        let mut retained_roots=Vec::new();let mut seen=BTreeSet::new();let now=live_time(self.now)?;
+        let mut retained_roots=Vec::new();let mut seen=BTreeSet::new();
         for key in keys{
+            let now=live_time(self.now)?;
             let root=key.as_str().ok_or("E_TYPE: actual evidence root")?;if !seen.insert(root){return Err("E_EVIDENCE: duplicate handoff root".into());}
-            let retained=self.approved_research_evidence(configuration,root,b)?;
+            let retained=approved.map(|scope|scope.selected(root)).transpose()?.flatten();
             let source=if let Some(source)=configuration["evidenceHandoff"].get(root){
-                if let Some(old)=retained.as_ref(){
+                if let Some(old)=retained{
                     let mut a=stable_descriptor(source);let mut z=stable_descriptor(old);
                     for value in [&mut a,&mut z]{value.as_object_mut().ok_or("E_TYPE: construction source descriptor")?.remove("researchReceipt");}
                     if a!=z{return Err("E_CONFLICT: renewed construction grant changed the reviewed original source".into());}
                 }source
-            }else{retained.as_ref().ok_or("E_PERMISSION: this source root is not in an actual approved handoff")?};
+            }else{retained.ok_or("E_PERMISSION: this source root is not in an actual approved handoff")?};
             approved_source_binding(configuration,root,source)?;
             if source["purposes"].as_array().is_none_or(|purposes|!purposes.iter().any(|purpose|purpose=="construct_owned_file"))||source["rightsReceipt"].as_str().is_none_or(str::is_empty)||
                 source["groups"].as_array().is_none_or(Vec::is_empty)||source["notBefore"].as_u64().is_none_or(|time|time>now)||source["expires"].as_u64().is_none_or(|time|time<=now){
@@ -268,27 +312,34 @@ impl NativeSession{
     pub(super) fn collection_prepare(&self,configuration:&Value,journal:&mut Journal,run:&Value,item:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<TaskSpec>{
         let entry=&item["source"];let identity=operative::field(entry,"identity")?;let target=self.collection_target(configuration,journal,entry,b)?;
         let association=target_association(configuration,entry);let now=live_time(self.now)?;
-        let roots=evidence_roots(configuration,entry)?;
+        let roots=evidence_roots(configuration,entry,b)?;
         let renewed=self.linked_research_renewal(configuration,&roots,now,b)?;
         // Both normal first preparation and an explicit predecessor renewal
         // use the ordinary queue/signature/source binding checks below.
         let configuration=renewed.as_ref().map(|(effective,_)|effective).unwrap_or(configuration);
+        let approved_scope=self.approved_research_sources(configuration,b)?;
+        let stage_memory=integer(&configuration["stageResources"],"memory_bytes")?.min(b.limits.memory_bytes);
+        let mut source_bytes=0u64;
         let mut evidence=serde_json::Map::new();let mut handoffs=Vec::new();let mut pins:Vec<tasks::Pin>=Vec::new();let mut evidence_scope=Vec::new();
         for root in &roots{
+            let now=live_time(self.now)?;
             let mut retained=journal.collection_evidence(self.source.namespace(),root,b)?;
-            let approved=self.approved_research_evidence(configuration,root,b)?;
-            if missing_approved_renewal(configuration,root,approved.as_ref()){
+            let approved=approved_scope.map(|scope|scope.selected(root)).transpose()?.flatten();
+            if missing_approved_renewal(configuration,root,approved){
                 // The exact signed current renewal supersedes the older
                 // queue. Journal retention is history, not fallback rights.
                 return Err("E_UNAVAILABLE: exact reviewed original still needs authorized construction renewal".into());
             }
-            if let Some(granted)=configuration["evidenceHandoff"].get(root).or(approved.as_ref()){
+            if let Some(granted)=configuration["evidenceHandoff"].get(root).or(approved){
                 if retained.as_ref().is_none_or(|old|old["body"]["source"]!=*granted){
-                    self.collection_handoff(configuration,journal,&json!({"keys":[root]}),b,cancel)?;
+                    self.collection_handoff_from(configuration,journal,&json!({"keys":[root]}),approved_scope,b,cancel)?;
                     retained=journal.collection_evidence(self.source.namespace(),root,b)?;
                 }
             }
             let envelope=retained.ok_or("E_UNAVAILABLE: canonical evidence has no actual authorized original-source handoff; collection access remains pending")?;
+            let held=crate::native_program::value_bytes(&envelope,stage_memory,0)?;
+            source_bytes=source_bytes.checked_add(held).filter(|n|*n<=stage_memory/16)
+                .ok_or("E_RESOURCE_EXHAUSTED: complete collection handoffs, source projections and signing scratch")?;
             let actual=verify(&envelope,self.source.namespace(),"native-collection-evidence",&self.trust,b)?;
             if actual["owner"]!=self.source.namespace()||actual["root"]!=*root||actual["claimsCanonicalTruth"]!=false{return Err("E_INTEGRITY: exact indexed original evidence source authority".into());}
             let source=&actual["source"];approved_source_binding(configuration,root,source)?;
@@ -348,12 +399,18 @@ impl NativeSession{
         let mechanism=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual Character constructor body")?;
         let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
         pins.push(tasks::Pin{namespace:self.source.namespace().into(),revision:self.source.revision().into(),manifest:self.source.reader.manifest().chunk_digest()?.to_string(),roots:BTreeSet::from([export.closure.to_string()])});
+        let mut pin_index=BTreeMap::from([((self.source.namespace(),self.source.revision()),0usize)]);
         for handoff in &handoffs{
+            b.charge(1,0)?;
             let source=&handoff["dependency"];let namespace=operative::field(source,"namespace")?;let revision=operative::field(source,"revision")?;
             let manifest=operative::field(source,"manifest")?;let root=operative::field(source,"root")?;Digest::from_str(root)?;
-            if let Some(pin)=pins.iter_mut().find(|pin|pin.namespace==namespace&&pin.revision==revision){
+            if let Some(&index)=pin_index.get(&(namespace,revision)){
+                let pin=&mut pins[index];
                 if pin.manifest!=manifest{return Err("E_INTEGRITY: original source manifest differs within one frozen item".into());}pin.roots.insert(root.into());
-            }else{pins.push(tasks::Pin{namespace:namespace.into(),revision:revision.into(),manifest:manifest.into(),roots:BTreeSet::from([root.into()])});}
+            }else{
+                pin_index.insert((namespace,revision),pins.len());
+                pins.push(tasks::Pin{namespace:namespace.into(),revision:revision.into(),manifest:manifest.into(),roots:BTreeSet::from([root.into()])});
+            }
         }
         let context=json!({"collection":{"run":run["id"],"scope":run["scope"],"identity":identity,"sourceDigest":item["sourceDigest"],"entry":entry,"job":job,
             "construction":construction,"requestDigest":request_digest,"targetAuthority":target,"evidenceHandoffs":handoffs},"hostAuthority":Value::Null});
@@ -361,6 +418,9 @@ impl NativeSession{
             body:operative::field(&mechanism["payload"]["body"],"chunk")?.into(),contract:export.contract.to_string(),closure:export.closure.to_string()},
             request,context,pins,streams:BTreeMap::from([("collection".into(),tasks::SeedStream{seed,counter:0})]),numeric_policy:json!(contract.numeric_policy),dependencies:vec![],priority:0,
             resources:serde_json::from_value(configuration["stageResources"].clone())?,continuation_protocol:Some(tasks::HOST_COLLECTION_PROTOCOL.into()),rebase:None};
+        if spec.resident_bytes()?.checked_mul(4).is_none_or(|n|n>stage_memory){
+            return Err("E_RESOURCE_EXHAUSTED: original collection task projection and exact owner statement".into())
+        }
         b.check()?;let body=serde_json::to_value(&spec)?;spec.context["hostAuthority"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: actual collection task owner")?,"native-collection-task",&body,b)?;
         // Every source capability is admitted again inside the actual child;
         // pins above authenticate the genuinely owned constructor closure.
@@ -370,9 +430,18 @@ impl NativeSession{
         let context=&spec.context["collection"];let mut trust=self.trust.as_ref().clone();let target=&context["targetAuthority"];
         let namespace=NamespaceId::from_str(operative::field(target,"namespace")?)?;let key=decode_hex::<32>(operative::field(target,"publicKey")?)?;
         if trust.revoked.contains(&key){return Err("E_REVOKED: actual collection target owner key".into());}trust.keys.entry(namespace).or_default().insert(key);
-        let mut dependencies=BTreeMap::new();let mut clips=Vec::new();
+        let pins=spec.pins.iter().map(|p|((p.namespace.as_str(),p.revision.as_str()),p)).collect::<BTreeMap<_,_>>();
+        if pins.len()!=spec.pins.len(){return Err("E_INTEGRITY: duplicated collection package revision pin".into())}
+        let mut dependencies=PackageSources::new();
         for evidence in context["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: actual task original evidence grants")?{
-            let dependency=&evidence["dependency"];let owner=NamespaceId::from_str(operative::field(dependency,"namespace")?)?;
+            b.charge(1,0)?;
+            let dependency=&evidence["dependency"];let ns=operative::field(dependency,"namespace")?;
+            let owner=NamespaceId::from_str(ns)?;let revision=operative::field(dependency,"revision")?;
+            let root=operative::field(dependency,"root")?;Digest::from_str(root)?;
+            let pin=pins.get(&(ns,revision)).ok_or("E_INTEGRITY: missing original source revision pin")?;
+            if pin.manifest!=operative::field(dependency,"manifest")?||!pin.roots.contains(root){
+                return Err("E_INTEGRITY: missing exact original chunk in frozen collection package".into())
+            }
             for key in evidence["publicKeys"].as_array().ok_or("E_AUTHORITY: actual original source authority")?{
                 let key=decode_hex::<32>(key.as_str().ok_or("E_TYPE: original source public key")?)?;if trust.revoked.contains(&key){return Err("E_REVOKED: original source key was withdrawn".into());}
                 trust.keys.entry(owner).or_default().insert(key);
@@ -380,15 +449,13 @@ impl NativeSession{
             let epoch=evidence["minimumEpoch"].as_u64().ok_or("E_AUTHORITY: actual source epoch")?;
             let current=trust.minimum_epoch.entry(owner).or_default();*current=(*current).max(epoch);
             if owner.to_string()!=self.source.namespace(){
-                let pin=(owner.to_string(),operative::field(dependency,"revision")?.to_owned());
-                if let Some(old)=dependencies.insert(pin,dependency.clone()){if old!=*dependency{return Err("E_CONFLICT: original source locator changed inside one actual work item".into());}}
-                clips.push((dependency.clone(),evidence["clip"].clone()));
+                package_source(&mut dependencies,dependency,&evidence["clip"])?;
             }
         }
         let mut options=trust_value(&trust);options["edit"]=json!(true);options["compute"]=json!(true);options["revision"]=json!(self.source.revision());options["observedTime"]=json!(self.now);
         options["signingKeyFile"]=configuration["creatorSigningKeyFile"].clone();
         if options["signingKeyFile"].as_str().is_none(){return Err("E_PERMISSION: native collection worker needs its existing E09 owner signing capability from the opening host".into());}
-        options["dependencies"]=json!(dependencies.values().collect::<Vec<_>>());options["taskRuntime"]=json!({"creator":context["construction"]});
+        options["dependencies"]=json!(dependencies.values().map(|(d,_)|*d).collect::<Vec<_>>());options["taskRuntime"]=json!({"creator":context["construction"]});
         options["accelerationQualifications"]=(*self.acceleration_qualifications).clone();
         let memory=self.available_memory()?.min(b.limits.memory_bytes)/2;let reserve=self.reserve_external(memory)?;
         let mut limits=b.limits.clone();limits.memory_bytes=memory;options["budget"]=serde_json::to_value(&limits)?;
@@ -397,10 +464,10 @@ impl NativeSession{
         // bounded workers. Reopening must not reset a revoked source lease.
         child.leases=self.leases.clone();
         if child.signing.as_ref().map(|key|key.verifying_key())!=self.signing.as_ref().map(|key|key.verifying_key()){return Err("E_AUTHORITY: collection worker owner differs from its authenticated scheduler authority".into());}
-        for(dependency,policy)in clips{
-            let owner=operative::field(&dependency,"namespace")?;let revision=operative::field(&dependency,"revision")?;
+        for &(dependency,policy)in dependencies.values(){
+            let owner=operative::field(dependency,"namespace")?;let revision=operative::field(dependency,"revision")?;
             let reader=child.source_at(owner,revision)?;if reader.manifest().chunk_digest()?.to_string()!=operative::field(&dependency,"manifest")?{return Err("E_STALE: actual original signed source pin changed".into());}
-            child.clips.lock().map_err(|_|"E_INTERNAL: child original source capability table")?.insert((child.source.namespace().into(),child.source.revision().into(),owner.into(),revision.into()),policy);
+            child.clips.lock().map_err(|_|"E_INTERNAL: child original source capability table")?.insert((child.source.namespace().into(),child.source.revision().into(),owner.into(),revision.into()),policy.clone());
         }
         let generation=child.leases.lock().map_err(|_|"E_INTERNAL: collection original lease generation")?.generation();
         if let Some(evidence)=child.task_runtime.as_mut().and_then(|runtime|runtime["creator"]["evidence"].as_object_mut()){
@@ -459,14 +526,37 @@ mod approved_reconstruction_evidence_tests{
         assert!(linked_grant_candidate(&configuration,"chosen").is_none());
     }
     #[test]
+    fn live_item_grant_controls_the_whole_evidence_index(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let entry=json!({"evidence":(0..513).map(|i|format!("pinned-{i}")).collect::<Vec<_>>()});
+        let enough=json!({"stageResources":{"memory_bytes":128<<20}});
+        assert_eq!(evidence_roots(&enough,&entry,&mut b).unwrap().len(),513);
+        let small=json!({"stageResources":{"memory_bytes":8<<20}});
+        assert!(evidence_roots(&small,&entry,&mut b).is_err());
+    }
+    #[test]
+    fn one_locator_can_reopen_two_signed_objects_but_not_different_authority(){
+        let a=json!({"namespace":"native","revision":"r","manifest":"m","path":"signed","root":"chunk-a"});
+        let mut z=a.clone();z["root"]=json!("chunk-z");
+        let mut changed=z.clone();changed["manifest"]=json!("other");
+        let lease=json!({"activeLease":"clip-1"});let other=json!({"activeLease":"clip-2"});
+        let mut deps=PackageSources::new();
+        package_source(&mut deps,&a,&lease).unwrap();
+        package_source(&mut deps,&z,&lease).unwrap();
+        assert_eq!(deps.len(),1);
+        assert!(package_source(&mut deps,&changed,&lease).is_err());
+        assert!(package_source(&mut deps,&z,&other).is_err());
+    }
+    #[test]
     fn current_approved_evidence_for_existing_ch_is_distinct_from_legacy_citations(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let source=json!({"identity":"CH000042","evidence":["historical-unavailable"]});
         let mut configuration=json!({"approvedResearch":{"body":{"evidenceByIdentity":{"CH000042":["approved-original"]},
             "sourceBindings":{"approved-original":{"sha256":"approved-original"}}}}});
-        assert_eq!(evidence_roots(&configuration,&source).unwrap(),vec!["approved-original".to_owned()]);
-        assert!(evidence_roots(&configuration,&json!({"identity":"CH000043","evidence":[] })).is_err());
+        assert_eq!(evidence_roots(&configuration,&source,&mut b).unwrap(),vec!["approved-original".to_owned()]);
+        assert!(evidence_roots(&configuration,&json!({"identity":"CH000043","evidence":[] }),&mut b).is_err());
         configuration["approvedResearch"]["body"]["sourceBindings"]=json!({});
-        assert!(evidence_roots(&configuration,&source).is_err());
-        assert_eq!(evidence_roots(&json!({}),&source).unwrap(),vec!["historical-unavailable".to_owned()]);
+        assert!(evidence_roots(&configuration,&source,&mut b).is_err());
+        assert_eq!(evidence_roots(&json!({}),&source,&mut b).unwrap(),vec!["historical-unavailable".to_owned()]);
     }
 }

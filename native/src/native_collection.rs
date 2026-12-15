@@ -18,8 +18,11 @@ fn sign(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>
     let digest=operative::digest(domain,body)?;Ok(json!({"body":body,"proof":{"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())}}))
 }
 fn verify(envelope:&Value,owner:&str,domain:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
+    Ok(verify_ref(envelope,owner,domain,trust,b)?.clone())
+}
+fn verify_ref<'a>(envelope:&'a Value,owner:&str,domain:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<&'a Value>{
     let size=crate::native_program::value_bytes(envelope,b.limits.memory_bytes,0)?;b.charge(size.checked_mul(4).and_then(|n|n.checked_add(6_400_000)).ok_or("E_LIMIT: collection authority admission")?,0)?;
-    verify_statement(trust,owner,domain,&envelope["body"],&envelope["proof"])?;Ok(envelope["body"].clone())
+    verify_statement(trust,owner,domain,&envelope["body"],&envelope["proof"])?;Ok(&envelope["body"])
 }
 fn integer(configuration:&Value,key:&str)->Result<u64>{configuration[key].as_u64().filter(|value|*value>0&&*value<=i64::MAX as u64).ok_or_else(||format!("E_RESOURCE: positive bounded collection {key}").into())}
 // Only a native recheck at dynamic collection start or its signed journal

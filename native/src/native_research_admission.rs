@@ -228,12 +228,26 @@ impl NativeSession{
     }
 }
 
-fn evidence(rows:&Value)->Result<Vec<String>>{
+// Pin identities remain exact and sorted. The spend is on the actual set
+// and its canonical projection, not the number of repeated assertions.
+fn pin_workspace(count:usize,b:&Budget<'_>)->Result<()>{
+    if (count as u64).saturating_mul(512)>b.limits.memory_bytes/32{
+        return Err("E_RESOURCE_EXHAUSTED: complete approved original pin set".into())
+    }
+    Ok(())
+}
+fn evidence(rows:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
     let mut pins=BTreeSet::new();
     for row in rows.as_array().ok_or("E_EVIDENCE: actual source assertions")?{
-        if row["contested"]!=true{pins.insert(pin(row,"sourceSha256")?);}
+        b.charge(16,0)?;
+        if row["contested"]!=true{
+            let hash=pin(row,"sourceSha256")?;
+            if !pins.contains(&hash){
+                pin_workspace(pins.len().saturating_add(1),b)?;pins.insert(hash);
+            }
+        }
     }
-    if pins.is_empty()||pins.len()>256{return Err("E_EVIDENCE: bounded non-contested original source pins required".into());}
+    if pins.is_empty(){return Err("E_EVIDENCE: non-contested original source pins required".into());}
     Ok(pins.into_iter().collect())
 }
 fn approved_entry(row:&Value,choice:&Value,objective:&Value)->Result<Value>{
@@ -416,39 +430,62 @@ fn construction_binding(original:&Value)->Result<Value>{
 // The signed proposal retains the exact historical preview and receipt. After
 // submission, capture renewal updates current rights and leases only in the
 // acquired roster. Rebind the original occurrence, not its expired capability.
-fn reviewed_portrait_original<'a>(acquired:&'a [Value],portrait:&Value,b:&mut Budget<'_>)->Result<&'a Value>{
-    let receipt=&portrait["receipt"];
-    pin(portrait,"receipt")?;
-    let expected=construction_binding_parts(&portrait["source"],&json!("image"),receipt)?;
-    let mut matched=None;
+type Occurrences<'a>=BTreeMap<&'a str,Option<&'a Value>>;
+fn occurrence_index<'a>(acquired:&'a[Value],b:&mut Budget<'_>)->Result<Occurrences<'a>>{
+    let mut index=Occurrences::new();
+    if (acquired.len()as u64).saturating_mul(256)>b.limits.memory_bytes/32{
+        return Err("E_RESOURCE_EXHAUSTED: approved acquisition receipt index".into())
+    }
     for original in acquired{
         b.branch()?;
-        if original["receipt"]!=*receipt{continue;}
-        if construction_binding(original)?!=expected ||
-            ["provenance","sourceGroup","sourceGroups"].iter().any(|field|original["source"][*field]!=portrait["source"][*field]){
-            return Err("E_INTEGRITY: restored portrait substituted the owner-reviewed original occurrence".into());
-        }
-        if matched.replace(original).is_some(){
-            return Err("E_INTEGRITY: duplicate accepted portrait receipt".into());
+        if let Some(receipt)=original["receipt"].as_str(){
+            b.charge(1+(receipt.len()as u64).div_ceil(16),0)?;
+            index.entry(receipt).and_modify(|v|*v=None).or_insert(Some(original));
         }
     }
-    matched.ok_or_else(||"E_PENDING: restore the exact owner-reviewed original before construction handoff".into())
+    Ok(index)
+}
+fn indexed_portrait_original<'a>(index:&Occurrences<'a>,portrait:&Value,b:&mut Budget<'_>)->Result<&'a Value>{
+    b.branch()?;
+    let receipt=pin(portrait,"receipt")?;
+    let original=index.get(receipt.as_str()).ok_or("E_PENDING: restore the exact owner-reviewed original before construction handoff")?
+        .ok_or("E_INTEGRITY: duplicate accepted portrait receipt")?;
+    let expected=construction_binding_parts(&portrait["source"],&json!("image"),&portrait["receipt"])?;
+    if construction_binding(original)?!=expected||
+        ["provenance","sourceGroup","sourceGroups"].iter().any(|field|original["source"][*field]!=portrait["source"][*field]){
+        return Err("E_INTEGRITY: restored portrait substituted the owner-reviewed original occurrence".into());
+    }
+    Ok(original)
+}
+#[cfg(test)]
+fn reviewed_portrait_original<'a>(acquired:&'a [Value],portrait:&Value,b:&mut Budget<'_>)->Result<&'a Value>{
+    indexed_portrait_original(&occurrence_index(acquired,b)?,portrait,b)
 }
 fn construction_sources(s:&Value,bindings:&Value,b:&mut Budget<'_>)->Result<(serde_json::Map<String,Value>,BTreeSet<String>)>{
-    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
     let mut sources=serde_json::Map::new();let mut missing=BTreeSet::new();
+    let index=occurrence_index(array(s,"acquired",4096)?,b)?;
+    let mut held=0u64;
     for(root,binding)in bindings.as_object().ok_or("E_INTEGRITY: exact approved source bindings required")?{
         b.branch()?;
+        held=held.checked_add(root.len()as u64+512).filter(|n|*n<=b.limits.memory_bytes/8)
+            .ok_or("E_RESOURCE_EXHAUSTED: complete construction grant and missing-source roster")?;
         if !binding.is_null(){
-            if let Some(original)=array(s,"acquired",4096)?.iter().find(|row|row["source"]["sha256"]==*root&&row["receipt"]==binding["researchReceipt"]){
-                if construction_binding(original)?!=*binding{return Err("E_INTEGRITY: original grant renewal substituted frozen source identity".into());}
+            let receipt=operative::field(binding,"researchReceipt")?;
+            if let Some(row)=index.get(receipt){
+                let original=row.ok_or("E_INTEGRITY: ambiguous original receipt in construction grant renewal")?;
+                if original["source"]["sha256"]!=*root||construction_binding(original)?!=*binding{return Err("E_INTEGRITY: original grant renewal substituted frozen source identity".into());}
                 let source=&original["source"];
-                if source["purposes"].as_array().is_some_and(|a|a.iter().any(|p|p=="construct_owned_file"))&&
+                let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+                if source["rightsReceipt"].as_str().is_some_and(|r|!r.is_empty())&&source["purposes"].as_array().is_some_and(|a|a.iter().any(|p|p=="construct_owned_file"))&&
                     source["groups"].as_array().is_some_and(|a|!a.is_empty())&&source["notBefore"].as_u64().is_some_and(|n|n<=now)&&
                     source["expires"].as_u64().is_some_and(|n|n>now){
-                    sources.insert(root.clone(),json!({"kind":"original-media","modality":original["media"],"resource":source["resource"],
+                    let grant=json!({"kind":"original-media","modality":original["media"],"resource":source["resource"],
                         "sha256":source["sha256"],"bytes":source["bytes"],"mime":source["mime"],"purposes":source["purposes"],"groups":source["groups"],
-                        "rightsReceipt":source["rightsReceipt"],"notBefore":source["notBefore"],"expires":source["expires"],"researchReceipt":original["receipt"]}));
+                        "rightsReceipt":source["rightsReceipt"],"notBefore":source["notBefore"],"expires":source["expires"],"researchReceipt":original["receipt"]});
+                    held=held.checked_add(crate::native_program::value_bytes(&grant,b.limits.memory_bytes,0)?)
+                        .filter(|n|*n<=b.limits.memory_bytes/8)
+                        .ok_or("E_RESOURCE_EXHAUSTED: complete approved original grants")?;
+                    sources.insert(root.clone(),grant);
                     continue;
                 }
             }
@@ -525,7 +562,7 @@ impl NativeSession{
                 if s["objective"]["mode"]!="add-series"{return Err("E_PERMISSION: update cannot allocate another SE".into());}
                 let name=label(choice,"name",2048)?;
                 if !proposal["names"].as_array().is_some_and(|a|a.iter().any(|v|v==&name)){return Err("E_SCOPE: owner must select an actual investigated series name".into());}
-                let pins=evidence(&s["proposal"]["sourceAssertions"])?;
+                let pins=evidence(&s["proposal"]["sourceAssertions"],b)?;
                 let mut aliases=BTreeSet::new();
                 // Only owner-selected, source-supported aliases are admitted.
                 // Discovery alternatives are not automatically synonyms.
@@ -598,7 +635,7 @@ impl NativeSession{
                         }
                     }
                 }
-                evidence(&row["evidence"])?;
+                evidence(&row["evidence"],b)?;
                 actual
             }else{Value::Null};
             if decision=="include"{
@@ -776,7 +813,7 @@ impl NativeSession{
                     }
                 }
             }
-            let mut pins=evidence(&candidate["evidence"])?;
+            let mut pins=evidence(&candidate["evidence"],b)?;
             // Only a native verified portrait may be treated as an identity
             // source, and construction permission is still separate.
             let visual=&choice["portraitReview"];
@@ -793,7 +830,7 @@ impl NativeSession{
             }else if !matches!(visual["state"].as_str(),Some("unverified"|"unavailable"))||visual["ownerAcknowledged"]!=true{
                 return Err("E_AUTHORITY: frozen visual-evidence review required".into());
             }
-            if pins.len()>256{return Err("E_RESOURCE: approved original evidence extent".into());}
+            pin_workspace(pins.len(),b)?;
             let action=json!({"operation":"add","canonicalNamespace":"CH","object":SemanticId::mint(namespace)?.to_string(),
                 "entry":{"canonicalName":candidate["name"],"aliases":candidate["aliases"],"locale":body["objective"]["locale"],"scope":series,
                     "series_code":series,"character":null,"associationStatus":"unassociated","attributes":{},"relationships":links,
@@ -808,6 +845,7 @@ impl NativeSession{
         }
         let rows=s["admission"]["characters"].as_object().ok_or("E_INTEGRITY: approved CH allocations")?;
         let acquired=array(s,"acquired",4096)?;
+        let occurrences=occurrence_index(acquired,b)?;
         let mut originals=BTreeMap::new();
         for original in acquired{
             b.branch()?;
@@ -818,10 +856,16 @@ impl NativeSession{
         let mut identities=BTreeSet::new();
         let mut bindings=serde_json::Map::new();
         let mut evidence_by_identity=serde_json::Map::new();
-        let mut bind_original=|hash:&str,original:&Value|->Result<()>{
+        let (mut projection_bytes,mut binding_bytes)=(0u64,0u64);
+        let mut bind_original=|hash:&str,original:&Value,b:&mut Budget<'_>|->Result<()>{
             let binding=construction_binding(original)?;
-            if let Some(old)=bindings.insert(hash.to_owned(),binding.clone()){
-                if old!=binding{return Err("E_CONFLICT: one construction root has different approved original occurrences".into());}
+            if let Some(old)=bindings.get(hash){
+                if old!=&binding{return Err("E_CONFLICT: one construction root has different approved original occurrences".into());}
+            }else{
+                let bytes=crate::native_program::value_bytes(&binding,b.limits.memory_bytes,0)?;
+                binding_bytes=binding_bytes.checked_add(bytes).and_then(|n|n.checked_add(hash.len()as u64+256))
+                    .filter(|n|*n<=b.limits.memory_bytes/16).ok_or("E_RESOURCE_EXHAUSTED: complete reviewed selection bindings")?;
+                bindings.insert(hash.to_owned(),binding);
             }
             Ok(())
         };
@@ -839,11 +883,11 @@ impl NativeSession{
             // turn an unavailable historical citation into required media.
             let mut roots=BTreeSet::new();
             let visual=&choice["portraitReview"];
-            for root in evidence(&candidate["evidence"])?{
+            for root in evidence(&candidate["evidence"],b)?{
                 b.branch()?;
                 if visual["state"]=="native-identity-verified"&&visual["sha256"]==root{continue;}
                 if let Some(Some(original))=originals.get(root.as_str()){
-                    bind_original(&root,original)?;
+                    bind_original(&root,original,b)?;
                     roots.insert(root);
                 }
             }
@@ -857,11 +901,15 @@ impl NativeSession{
                         choice["canonicalBootstrap"]["canonicalId"]!=identity||choice["canonicalBootstrap"]["entryDigest"]!=row["entryDigest"])){
                     return Err("E_INTEGRITY: reviewed original differs from exact approved identity witness".into());
                 }
-                let original=reviewed_portrait_original(acquired,portrait,b)?;
-                bind_original(&hash,original)?;
+                let original=indexed_portrait_original(&occurrences,portrait,b)?;
+                bind_original(&hash,original,b)?;
                 roots.insert(hash);
             }
-            if roots.len()>256{return Err("E_RESOURCE: approved original evidence per identity extent".into());}
+            pin_workspace(roots.len(),b)?;
+            let projection=(roots.len()as u64).checked_mul(160).and_then(|n|n.checked_add(1024+identity.len()as u64))
+                .ok_or("E_LIMIT: exact identity evidence projection")?;
+            projection_bytes=projection_bytes.checked_add(projection).filter(|n|*n<=b.limits.memory_bytes/16)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact construction evidence by approved identity")?;
             evidence_by_identity.insert(identity,json!(roots));
         }
         drop(bind_original);
@@ -909,6 +957,19 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn retained_factual_pins_follow_the_grant_and_exclude_contested_rows(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let mut assertions=(0..515).map(|i|json!({"sourceSha256":format!("{i:064x}"),"contested":i==2})).collect::<Vec<_>>();
+        assertions.push(assertions[0].clone());
+        let rows=Value::Array(assertions);
+        let roots=evidence(&rows,&mut b).unwrap();
+        assert_eq!(roots.len(),514);
+        assert!(!roots.contains(&format!("{:064x}",2)));
+        let mut small=Budget::new(operative::Limits{memory_bytes:4<<20,..Default::default()},&cancel);
+        assert!(evidence(&rows,&mut small).is_err());
+    }
     #[test]
     fn queue_signing_rechecks_every_earlier_approved_identity_and_series(){
         let series=json!({"canonicalId":"SE0042","entryDigest":"series-pin","object":"series-object"});
