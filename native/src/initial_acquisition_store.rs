@@ -351,7 +351,7 @@ pub(super) fn read(work: &Work, index: &Value, b: &mut Budget<'_>) -> Result<Vec
     buffer.resize(bytes as usize,0u8);
     let mut hash=Sha256::new();
     for block in buffer.chunks_mut(64<<10){
-        b.charge(0,0)?;
+        b.check()?;
         file.read_exact(block)?;
         hash.update(&*block);
     }
@@ -528,7 +528,7 @@ fn verified_sample_pressure_is_not_a_damaged_source(){
     limits.memory_bytes=raw.len() as u64;
     let mut tight=Budget::new(limits,&cancel);
     assert!(read(&work,&row,&mut tight).unwrap_err().to_string().starts_with("E_RESOURCE_EXHAUSTED:"));
-    let mut normal=Budget::new(operative::Limits::default(),&cancel);
+    let mut normal=Budget::new(operative::Limits{work:raw.len() as u64*3,..operative::Limits::default()},&cancel);
     assert_eq!(read(&work,&row,&mut normal).unwrap(),raw);
     fs::write(&path,b"changed").unwrap();
     assert!(read(&work,&row,&mut tight).unwrap_err().to_string().starts_with("E_INTEGRITY:"));

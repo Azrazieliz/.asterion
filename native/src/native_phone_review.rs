@@ -168,7 +168,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         }
     }
     let mut checks=one(sensor.check);
-    if modalities::emission(&sensor,rows)?{checks.insert(modalities::PNG_CHECK.into());}
+    if modalities::emission(&sensor,rows)?{checks.insert(modalities::publication(sensor.profile).into());}
     if rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some()){
         if !sensor.whole||sensor.profile!="E04"{return Err("E_SCOPE: drawing disclosure requires a production Animation case".into())}
         checks.insert("protect-exact-drawings-and-interior-motion".into());
@@ -704,7 +704,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         return Err("E_PERMISSION: consequence propagation is outside this sealed review".into())
     }
     let png=modalities::emission(&sensor,rows)?;
-    if png!=allocation.policy.exact_checks.contains(modalities::PNG_CHECK){
+    if png!=allocation.policy.exact_checks.contains(modalities::publication(sensor.profile)){
         return Err("E_PERMISSION: progressive output not covered by this sealed review".into())
     }
     let disclosures=rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some());
@@ -714,6 +714,8 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     }
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            !(allocation.policy.evaluator_revision=="1036ed596145d0b8d185681ae56260a14c13ba70ba1f942ed55cf497ad229c11"&&
+                !(sensor.profile=="E09"&&png))&&
             !(allocation.policy.evaluator_revision=="4b3965b595caf2a405d502384b4d78a2cba7c5490fba43f3738e5d91a8bb11b6"&&!png)&&
             allocation.policy.evaluator_revision!="c09aafae9220db75f941e8cbd86c3c0cc949923af069a84b319a54f994bacd55"&&
             !(allocation.policy.evaluator_revision=="3dfa69f0158e5fcf4996bdae2c1a15aea320439f9a77f42f33a956685d42271e"&&!disclosures)&&

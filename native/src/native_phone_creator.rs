@@ -127,6 +127,24 @@ pub(super) fn markers(a:&Authority,row:&Value,excluded:&BTreeSet<String>,reserve
         return Err("E_SCOPE: fresh composition and independent plain canvas only".into())
     }
     let held=modalities::media(a,row,b)?;
+    if row.get("canvasEmission").is_some(){
+        // The independent full-frame detail map must support at least one
+        // nontrivial ordering of regions. Recompute it from the sealed raw
+        // raster at execution; no target descriptors reach the producer.
+        let cells=held["target"]["detail"]["cells"].as_array().filter(|list|list.len()==256)
+            .ok_or("E_EVIDENCE: full contrast distribution")?;
+        let mut regions=[0u64;16];
+        for (i,cell) in cells.iter().enumerate(){
+            let bin=i/64*4+i%16/4;
+            for k in [3usize,4]{
+                regions[bin]=regions[bin].checked_add(cell[k].as_u64().ok_or("E_EVIDENCE: reference gradient")?)
+                    .ok_or("E_LIMIT: reference gradient mass")?;
+            }
+        }
+        if regions.iter().filter(|v|**v>0).count()<2||regions.iter().all(|v|*v==regions[0]){
+            return Err("E_EVIDENCE: composition needs uneven contrast across multiple regions".into())
+        }
+    }
     let projection=hash(operative::field(&held["target"],"rgba")?.as_bytes());
     if excluded.contains(&projection)||!reserved.insert(projection.clone()){return Err("E_EVIDENCE: repeated or exposed held projection".into())}
     keys.insert(format!("subject:{projection}"));
@@ -212,6 +230,10 @@ fn consumer_pass(pin:&Value,rule:Option<&Value>,row:&Value,a:&Authority,id:&str,
             "producerNamespace":pin["namespace"],"producerSha256":pin["sha256"],"seed":vec![0u8;32],
             "case":interpreted,"canvas":row["canvas"],"editionTarget":"progressive-creation"});
         request["target"]=page["target"].take();
+        if let Some(emission)=row.get("canvasEmission"){
+            request["canvasEmission"]=emission.clone();
+            request["compositionMeasurement"]=json!(true);
+        }
         if let Some(rule)=rule{request["visualKnowledge"]=json!([rule]);}
         let (reference,source)=modalities::visual(a,&request["canvas"],&request["target"],b)?;
         if source.is_some(){return Err("E_SCOPE: independent composition creation only".into())}
@@ -271,21 +293,30 @@ pub(super) fn observe(q:&Value,side:&str,resolved:&Value,row:&Value,a:&Authority
         let operation=operative::digest_metered("actual-k03-condition/1",&rule,&mut |n|b.charge(n,0))?;
         (consumer_pass(consumer,Some(&rule),row,a,id,index,b,&flag)?,operation)
     };
+    let layout=row.get("canvasEmission").is_some();
     let mut errors=produced["errors"].clone();
     let loss=modalities::loss(&visual,&errors,row)?;
     let mut controls=json!({});
     for (key,result) in [("absent",absent),("competing",competitor)]{
         let cost=modalities::loss(&visual,&result["errors"],row)?;
         let protected=modalities::preserve(&visual,&result["errors"],&errors)?;
-        let pass=protected&&loss<cost&&produced["outputDigest"]!=result["outputDigest"];
-        errors[format!("{key}Failure")]=json!(u8::from(!pass));
+        let mut pass=protected&&loss<cost&&produced["outputDigest"]!=result["outputDigest"];
         controls[key]=json!({"loss":cost,"outputDigest":result["outputDigest"],"errors":result["errors"],"protected":protected});
+        if layout{
+            let gain=modalities::layout_gain(&result["errors"],&errors)?&&
+                produced["progressiveExport"]["rgbaSha256"]!=result["progressiveExport"]["rgbaSha256"];
+            controls[key]["layoutBetter"]=json!(gain);
+            controls[key]["progressiveExport"]=result["progressiveExport"].clone();
+            pass&=gain;
+        }
+        errors[format!("{key}Failure")]=json!(u8::from(!pass));
     }
     errors["downstreamLoss"]=json!(loss);
     let input=operative::digest_metered("phone-composition-consumer/1",&row["consumer"],&mut |n|b.charge(n,0))?;
-    let receipt=json!({"issued":issued,"operation":operation,"consumer":consumer["sha256"],"interpreter":consumer["resolver"],
+    let mut receipt=json!({"issued":issued,"operation":operation,"consumer":consumer["sha256"],"interpreter":consumer["resolver"],
         "competing":competing["sha256"],"input":input,"output":produced["outputDigest"],"controls":controls,
         "published":false,"evaluatorOnly":true});
+    if layout{receipt["progressiveExport"]=produced["progressiveExport"].clone();}
     errors["fixedComparators"]=json!(fixed(&receipt,b)?);
     let digest=operative::digest_metered("phone-issued-composition/1",&receipt,&mut |n|b.charge(n,0))?;
     Ok(json!({"revision":owner["revision"],"outputDigest":digest,"downstream":receipt,

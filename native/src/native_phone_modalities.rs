@@ -135,6 +135,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_identification.rs").as_slice(),include_bytes!("native_identification_route.rs").as_slice(),
         include_bytes!("native_independent_recognition.rs").as_slice(),include_bytes!("native_independent_metrics.rs").as_slice(),
         include_bytes!("knowledge_appearance.rs").as_slice(),
+        include_bytes!("native_phone_layout.rs").as_slice(),
         include_bytes!("native_phone_png.rs").as_slice(),include_bytes!("native_phone_visual.rs").as_slice(),include_bytes!("native_canvas.rs").as_slice(),
         include_bytes!("initial_image_study.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat())
 }
@@ -478,11 +479,13 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
     Ok((keys,relation))
 }
 pub(super) const PNG_CHECK:&str="reopen-progressive-rgba-png";
+pub(super) const LAYOUT_CHECK:&str="reopen-k03-layout-and-controls";
+pub(super) fn publication(profile:&str)->&'static str{if profile=="E09"{LAYOUT_CHECK}else{PNG_CHECK}}
 pub(super) fn emission(s:&Scope,rows:&[Value])->Result<bool>{
     // This is an observer control, NOT a new independent producer input:
     // it must not change the deduplication key of a booked original.
     let enabled=rows.iter().any(|row|row.get("canvasEmission").is_some());
-    if enabled&&(!s.whole||!matches!(s.profile,"E01"|"E02")||
+    if enabled&&(!s.whole||!matches!(s.profile,"E01"|"E02"|"E09")||
         rows.iter().any(|row|row["canvasEmission"]!="lossless-rgba-png/1")){
         return Err("E_SCOPE: every canvas needs the same prospective publication check".into())
     }
@@ -490,15 +493,41 @@ pub(super) fn emission(s:&Scope,rows:&[Value])->Result<bool>{
 }
 pub(super) fn check_export(row:&Value,observation:&Value)->Result<()>{
     if row.get("canvasEmission").is_none(){return Ok(())}
-    let export=&observation["progressiveExport"];
+    let errors=&observation["errors"];
+    if row["target"]!="K03"{
+        return check_image(row,&observation["progressiveExport"],errors,&observation["outputDigest"])
+    }
+    let study=&observation["downstream"];
+    check_image(row,&study["progressiveExport"],errors,&study["output"])?;
+    for role in ["absent","competing"]{
+        let control=&study["controls"][role];
+        check_image(row,&control["progressiveExport"],&control["errors"],&control["outputDigest"])?;
+        let distinct=study["progressiveExport"]["rgbaSha256"]!=control["progressiveExport"]["rgbaSha256"];
+        let gain=distinct&&layout_gain(&control["errors"],errors)?;
+        if control["layoutBetter"]!=gain||!gain&&errors[format!("{role}Failure")]!=1{
+            return Err("E_INTEGRITY: missing downstream layout comparison".into())
+        }
+    }
+    Ok(())
+}
+pub(super) fn layout_gain(control:&Value,produced:&Value)->Result<bool>{
+    let axis=|v:&Value,k:&str|v[k].as_f64().filter(|n|(0.0..=1.0).contains(n))
+        .ok_or("E_NUMERIC: full composition metric");
+    let mut better=true;
+    for key in ["layoutStructure","layoutDrift","layoutOrder"]{
+        if axis(produced,key)?>axis(control,key)?{better=false;}
+    }
+    Ok(better&&axis(produced,"layoutLoss")?<axis(control,"layoutLoss")?)
+}
+fn check_image(row:&Value,export:&Value,errors:&Value,digest:&Value)->Result<()>{
     let w=row["canvas"]["width"].as_u64().ok_or("E_TYPE: PNG width")?;
     let h=row["canvas"]["height"].as_u64().ok_or("E_TYPE: PNG height")?;
     let pixels=w.checked_mul(h).filter(|n|(1048576..=i32::MAX as u64/4).contains(n)).ok_or("E_SHAPE: PNG extent")?;
     let raw=4*pixels+h;
     for name in ["grid","rgbaSha256","pngSha256"]{physical(operative::field(export,name)?)?;}
     if export["frame"]!=json!([w,h])||export["pngBytes"].as_u64().is_none_or(|n|n<57||n>raw+raw/32+65536)||
-        observation["errors"]["framePixels"]!=pixels||observation["errors"]["verifiedPng"]!=1||
-        observation["outputDigest"]!=operative::digest("phone-observed-publication/1",export)?{
+        errors["framePixels"]!=pixels||errors["verifiedPng"]!=1||
+        digest.as_str()!=Some(operative::digest("phone-observed-publication/1",export)?.as_str()){
         return Err("E_INTEGRITY: missing progressive publication proof".into())
     }
     Ok(())
@@ -615,6 +644,8 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
             read(right,"areaPixels")?!=read(left,"areaPixels")?||read(right,"areaPixels")?<=0.||
             !guard(&["frameRgb","frameLight","frameChroma","frameEdge","worstRegion","worstSample","changeMap"])?){return Ok(false)}
         if s.profile=="E09"{
+            if (left.get("layoutLoss").is_some()||right.get("layoutLoss").is_some())&&
+                !guard(&["layoutStructure","layoutDrift","layoutOrder","layoutLoss"])?{return Ok(false)}
             let original=operative::field(left,"fixedComparators")?;
             physical(original)?;
             return Ok(operative::field(right,"fixedComparators")?==original&&clean(&["absentFailure","competingFailure"])?&&
@@ -891,5 +922,21 @@ mod png_contract_tests{
         assert!(emission(&instrument("E01",false).unwrap(),std::slice::from_ref(&current)).is_err());
         assert!(emission(&art,std::slice::from_ref(&current)).unwrap());
         assert!(check_export(&current,&json!({"errors":{"verifiedExport":1}})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod layout_contract_tests{
+    use super::*;
+    #[test]
+    fn directional_regression_is_not_compensated_by_a_lower_aggregate(){
+        let a=json!({"layoutStructure":0.4,"layoutDrift":0.3,"layoutOrder":0.2,"layoutLoss":0.3});
+        let z=json!({"layoutStructure":0.1,"layoutDrift":0.2,"layoutOrder":0.3,"layoutLoss":0.2});
+        assert!(!layout_gain(&a,&z).unwrap());
+        assert!(!layout_gain(&a,&a).unwrap());
+        let win=json!({"layoutStructure":0.2,"layoutDrift":0.2,"layoutOrder":0.2,"layoutLoss":0.2});
+        assert!(layout_gain(&a,&win).unwrap());
+        assert!(layout_gain(&a,&json!({"layoutLoss":0})).is_err());
+        assert_ne!(publication("E01"),publication("E09"));
     }
 }

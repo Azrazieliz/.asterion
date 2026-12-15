@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{Read,Seek,SeekFrom,Write};
 
 #[path="native_phone_png.rs"]mod progressive_png;
+#[path="native_phone_layout.rs"]mod layout;
 type Size=[usize;2];
 type Rect=[usize;4];
 fn inside([l,t,r,d]:Rect,x:usize,y:usize)->bool{x>=l&&x<r&&y>=t&&y<d}
@@ -101,7 +102,8 @@ fn refine(parent:&mut File,previous:Size,dest:&mut File,[w,h]:Size,tile:Size,rec
 // cannot conceal a poor correction. Verify both raw files while scanning,
 // including every original cell used by the existing scoped PNG instrument.
 fn measure(output:&mut File,truth:&mut File,source:&mut Option<File>,spec:&Value,target:&Value,
-           [w,h]:Size,rect:Option<Rect>,errors:&mut Value,b:&mut Budget<'_>)->Result<String>{
+           [w,h]:Size,rect:Option<Rect>,composition:bool,errors:&mut Value,b:&mut Budget<'_>)->Result<String>{
+    let mut layout=composition.then(||layout::Frame::new(w));
     let mut produced=Sha256::new();let mut expected=Sha256::new();let mut original=Sha256::new();
     let mut actual=vec![0u8;w*4];let mut reference=actual.clone();let mut before=actual.clone();
     let mut seen=vec![[0i64;7];256];let mut cells=vec![(0f64,0usize);256];
@@ -111,7 +113,7 @@ fn measure(output:&mut File,truth:&mut File,source:&mut Option<File>,spec:&Value
     let mut worst=0f64;let mut edges=0usize;let mut change_error=0usize;
     let lut=std::array::from_fn::<_,256,_>(|i|light(i as u8));
     for y in 0..h{
-        b.charge(w as u64*480,0)?;
+        b.charge(w as u64*(if composition{536}else{480}),0)?;
         read(output,y*w*4,&mut actual,b)?;produced.update(&actual);
         read(truth,y*w*4,&mut reference,b)?;expected.update(&reference);
         if let Some(file)=source.as_mut(){read(file,y*w*4,&mut before,b)?;original.update(&before);}
@@ -119,6 +121,7 @@ fn measure(output:&mut File,truth:&mut File,source:&mut Option<File>,spec:&Value
         for x in 0..w{
             let at=x*4;let a=&actual[at..at+4];let t=&reference[at..at+4];let s=&before[at..at+4];
             let cell=(y*16/h)*16+x*16/w;
+            if let Some(frame)=layout.as_mut(){frame.record(x,y,cell,a); }
             let (r,g,d)=(i64::from(t[0]),i64::from(t[1]),i64::from(t[2]));
             let level=(54*r+183*g+19*d+128)>>8;
             let sums=&mut seen[cell];sums[0]+=1;sums[1]+=level;sums[2]+=level*level;
@@ -151,6 +154,7 @@ fn measure(output:&mut File,truth:&mut File,source:&mut Option<File>,spec:&Value
         return Err("E_INTEGRITY: original or witnessed regional detail changed".into())
     }
     if active==0||edges==0||source.is_some()&&(desired==0||modified==0){return Err("E_COVERAGE: no effective image correction".into())}
+    if let Some(frame)=layout{frame.finish(&seen,errors,b)?;}
     let mass=active as f64;
     errors["framePixels"]=json!(w*h);errors["areaPixels"]=json!(active);
     errors["frameRgb"]=json!(rgb/mass);errors["frameLight"]=json!(luma/mass);errors["frameChroma"]=json!(chroma/mass);
@@ -208,6 +212,10 @@ pub(super) fn observe(session:&NativeSession,profile:u8,q:&Value,mut target_file
     let rules=q.get("visualKnowledge").cloned().unwrap_or_else(||json!([]));
     let held=crate::native_program::value_bytes(&rules,b.limits.memory_bytes,0)?;
     let reopen=q.get("canvasEmission").is_some();
+    let composition=q.get("compositionMeasurement").is_some();
+    if composition&&(!reopen||q["compositionMeasurement"]!=true||source.is_some()||profile!=1){
+        return Err("E_SCOPE: complete unedited Illustration composition required".into())
+    }
     if reopen&&q["canvasEmission"]!="lossless-rgba-png/1"{return Err("E_SCOPE: progressive publication profile".into())}
     // The zlib encoder/decoder and their bounded I/O buffers replace the
     // refinement band, never coexist with a full-resolution image in memory.
@@ -290,7 +298,7 @@ pub(super) fn observe(session:&NativeSession,profile:u8,q:&Value,mut target_file
                 std::mem::swap(&mut prev,&mut next);previous=level;
             }
         }
-        let raster=measure(&mut prev,&mut target_file,&mut source,plan,target,frame,rect,&mut errors,b)?;
+        let raster=measure(&mut prev,&mut target_file,&mut source,plan,target,frame,rect,composition,&mut errors,b)?;
         let export=if reopen{
             let (sha,bytes)=progressive_png::verify(&mut prev,&mut next,frame,&raster,b)?;
             errors["verifiedPng"]=json!(1);
