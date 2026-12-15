@@ -3,6 +3,7 @@
 //! never claims to reconstruct the old model's full behavior. The reference
 //! is a detached target. The normal task objective remains active.
 use super::*;
+use crate::owned_training::ordered::Stream;
 
 impl Parameters<'_>{
     #[allow(clippy::too_many_arguments)]
@@ -42,13 +43,17 @@ impl Parameters<'_>{
         let weight=0.1/len as f64;
         let mut loss=0.0;
         let gradient=b.with_live_scope(|b|{
-            self.store.write_f64_blocks(&shape,&mut |offset,n,b,c|{
+            let mut input=Stream::open(self.store,x,&shape,"f32le",b,c)?;
+            let mut actual=Stream::open(self.store,y,&shape,"f32le",b,c)?;
+            let mut prior=gradients.get(output).map(|record|
+                Stream::open(self.store,record,&shape,"f64le",b,c)).transpose()?;
+            let result=self.store.write_f64_blocks(&shape,&mut |offset,n,b,c|{
                 b.reserve(bytes(n,40)?.checked_add(1<<17).ok_or("E_LIMIT: response block")?)?;
                 b.charge(bytes(n,40)?,c)?;
-                let xs=self.store.read_f32_range(x,offset,n,b,c)?;
-                let ys=self.store.read_f32_range(y,offset,n,b,c)?;
-                let mut g=if let Some(prior)=gradients.get(output){
-                    self.store.read_f64_range(prior,offset,n,b,c)?
+                let xs=input.take32(offset,n,b,c)?;
+                let ys=actual.take32(offset,n,b,c)?;
+                let mut g=if let Some(prior)=&mut prior{
+                    prior.take64(offset,n,b,c)?
                 }else{vec![0.0;n]};
                 for i in 0..n{
                     if i%4096==0{b.charge(1,c)?;}
@@ -67,7 +72,10 @@ impl Parameters<'_>{
                     g[i]+=2.0*weight*difference;
                 }
                 Ok(g)
-            },b,c)
+            },b,c)?;
+            input.finish()?;actual.finish()?;
+            if let Some(prior)=prior{prior.finish()?;}
+            Ok(result)
         })?;
         put(gradients,output.to_owned(),gradient,b)?;
         Ok(loss)

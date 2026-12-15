@@ -2,7 +2,7 @@
 //! materialize only the requested final outputs, after admitting them. All
 //! intermediate and immutable parameter pages remain inside a host capability.
 use super::*;
-use crate::owned_training::{CheckpointStorage,paged as primitive_pages};
+use crate::owned_training::{CheckpointStorage,paged as primitive_pages,ordered::Stream};
 use std::collections::BTreeSet;
 type Rows=serde_json::Map<String,Value>;
 type Records=BTreeMap<String,Value>;
@@ -209,27 +209,35 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
             let replacement=b.with_live_scope(|b|{
                 let first=eval(&state,step as f32/steps as f32,&[&state],b)?;
                 b.reserve(metadata(&first,b)?)?;
-                let proposal=b.with_live_scope(|b|store.write_f32_blocks(shape,&mut |start,n,b,c|{
-                    b.with_live_scope(|b|{
+                let proposal=b.with_live_scope(|b|{
+                    let mut xs=Stream::open(store,&state,shape,"f32le",b,c)?;
+                    let mut vs=Stream::open(store,&first,shape,"f32le",b,c)?;
+                    let proposal=store.write_f32_blocks(shape,&mut |start,n,b,c|{
                         b.reserve((n as u64).checked_mul(12).ok_or("E_LIMIT: predictor blocks")?)?;
-                        let x=store.read_f32_range(&state,start,n,b,c)?;let v=store.read_f32_range(&first,start,n,b,c)?;
+                        let x=xs.take32(start,n,b,c)?;let v=vs.take32(start,n,b,c)?;
                         Ok(x.into_iter().zip(v).map(|(x,v)|x+v/steps as f32).collect())
-                    })
-                },b,c))?;
+                    },b,c)?;
+                    xs.finish()?;vs.finish()?;Ok(proposal)
+                })?;
                 b.reserve(metadata(&proposal,b)?)?;
                 let mut live=fixed.values().collect::<Vec<_>>();live.extend([&state,&first,&proposal]);
                 store.retain_live(&live,b,c)?;
                 let second=eval(&proposal,(step+1)as f32/steps as f32,&[&state,&first],b)?;
                 b.reserve(metadata(&second,b)?)?;
-                let result=store.write_f32_blocks(shape,&mut |start,n,b,c|{
-                    b.with_live_scope(|b|{
+                let result=b.with_live_scope(|b|{
+                    let mut xs=Stream::open(store,&state,shape,"f32le",b,c)?;
+                    let mut aa=Stream::open(store,&first,shape,"f32le",b,c)?;
+                    let mut zz=Stream::open(store,&second,shape,"f32le",b,c)?;
+                    let result=store.write_f32_blocks(shape,&mut |start,n,b,c|{
                         b.reserve((n as u64).checked_mul(16).ok_or("E_LIMIT: corrector blocks")?)?;
-                        let x=store.read_f32_range(&state,start,n,b,c)?;
-                        let a=store.read_f32_range(&first,start,n,b,c)?;
-                        let z=store.read_f32_range(&second,start,n,b,c)?;
+                        let x=xs.take32(start,n,b,c)?;
+                        let a=aa.take32(start,n,b,c)?;
+                        let z=zz.take32(start,n,b,c)?;
                         Ok(x.into_iter().zip(a.into_iter().zip(z)).map(|(x,(a,z))|x+(a+z)/(2*steps)as f32).collect())
-                    })
-                },b,c)?;
+                    },b,c)?;
+                    xs.finish()?;aa.finish()?;zz.finish()?;Ok(result)
+                })?;
+                b.reserve(metadata(&result,b)?)?;
                 let mut live=fixed.values().collect::<Vec<_>>();live.push(&result);store.retain_live(&live,b,c)?;Ok(result)
             })?;
             let next=metadata(&replacement,b)?;b.reserve(next)?;b.release(state_bytes);state=replacement;state_bytes=next;

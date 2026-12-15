@@ -7,6 +7,9 @@ use crate::{owned_inference::{self as forward,Tensor,ParameterSource,Budget,exte
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 use sha2::{Digest as HashDigest,Sha256};
+#[path="owned_training_ordered.rs"]
+pub(crate) mod ordered;
+pub use ordered::OrderedInput;
 #[path="owned_training_streamed.rs"]
 mod streamed;
 #[path="owned_training_paged.rs"]
@@ -27,6 +30,10 @@ pub trait AdjointWorkspace {
     fn finish(self:Box<Self>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>;
 }
 pub trait CheckpointStorage{
+    /// Optional complete forward scan. A None preserves the authenticated
+    /// range path of existing storage implementations and tight grants.
+    fn ordered_input<'a>(&'a self,_record:&'a Value,_shape:&[usize],_dtype:&str,_b:&mut Budget,_c:&AtomicBool)
+        ->Result<Option<Box<dyn OrderedInput+'a>>>{Ok(None)}
     fn import_parameter(&self,source:&dyn ParameterSource,name:&str,descriptor:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn read_numeric_span(&self,record:&Value,index:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
     fn read_f32_range(&self,record:&Value,start:usize,count:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f32>>;

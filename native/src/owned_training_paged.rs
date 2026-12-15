@@ -549,10 +549,15 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
 /// The addition order is the existing deterministic shared-parameter order.
 pub(super) fn merge(store:&dyn CheckpointStorage,first:&Value,second:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let shape=integers(&first["shape"])?;if integers(&second["shape"])?!=shape||first["dtype"]!="f64le"||second["dtype"]!="f64le"{return Err("E_INTEGRITY: paged adjoint merge topology".into());}
-    store.validate_record(first,false,b,c)?;store.validate_record(second,false,b,c)?;
-    store.write_f64_blocks(&shape,&mut |start,n,b,c|{
+    // The cursor authenticates complete spans before any addition and the
+    // ordered digest before any result is returned. A failed pass leaves
+    // only disposable private scratch, never an admitted gradient.
+    let mut left=ordered::Stream::open(store,first,&shape,"f64le",b,c)?;
+    let mut right=ordered::Stream::open(store,second,&shape,"f64le",b,c)?;
+    let result=store.write_f64_blocks(&shape,&mut |start,n,b,c|{
         b.reserve((n as u64).checked_mul(32).ok_or("E_LIMIT: blocked adjoint merge")?)?;
-        let mut a=store.read_f64_range(first,start,n,b,c)?;let z=store.read_f64_range(second,start,n,b,c)?;count_work(n,1,b,c)?;
+        let mut a=left.take64(start,n,b,c)?;let z=right.take64(start,n,b,c)?;count_work(n,1,b,c)?;
         for(a,z)in a.iter_mut().zip(z){*a+=z;if !a.is_finite(){return Err("E_NUMERIC: merged adjoint".into());}}Ok(a)
-    },b,c)
+    },b,c)?;
+    left.finish()?;right.finish()?;Ok(result)
 }

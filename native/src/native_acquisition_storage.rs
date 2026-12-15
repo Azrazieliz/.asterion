@@ -3,7 +3,7 @@
 //! A file sees content references; only the host knows the authorized directory.
 use super::*;
 use crate::owned_inference::{Budget as NumericBudget,Tensor,ParameterSource,extent,integers};
-use crate::owned_training::{CheckpointStorage,AdjointWorkspace};
+use crate::owned_training::{CheckpointStorage,AdjointWorkspace,OrderedInput};
 use std::io::{Seek,SeekFrom,Write};
 use sha2::{Digest as HashDigest,Sha256};
 use std::{fs::File,sync::atomic::AtomicU64};
@@ -586,7 +586,7 @@ impl<'a> Cursor<'a>{
         Ok(Self{storage,record,spans,index:0,offset:0,buffer:Vec::new(),full:Sha256::new(),read:0,expected,width})
     }
     fn take(&mut self,n:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<u8>>{
-        let bytes=n.checked_mul(self.width).ok_or("E_LIMIT: optimizer slice")?;let mut out=Vec::with_capacity(bytes);
+        let bytes=n.checked_mul(self.width).ok_or("E_LIMIT: optimizer slice")?;let mut out=Vec::new();out.try_reserve_exact(bytes)?;
         while out.len()<bytes{
             if self.offset==self.buffer.len(){
                 self.buffer.clear();self.offset=0;
@@ -601,6 +601,21 @@ impl<'a> Cursor<'a>{
     fn finish(self)->Result<()>{
         if self.read!=self.expected||self.index!=self.spans.len()||self.offset!=self.buffer.len()||format!("{:x}",self.full.finalize())!=operative::field(self.record,"sha256")?{return Err("E_INTEGRITY: streamed optimizer full digest".into());}Ok(())
     }
+}
+impl OrderedInput for Cursor<'_>{
+    fn read(&mut self,start:usize,count:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<u8>>{
+        let width=self.width as u64;
+        let bytes=(count as u64).checked_mul(width).ok_or("E_LIMIT: ordered scan window")?;
+        if bytes==0||(start as u64).checked_mul(width)!=Some(self.read)
+            ||bytes>self.expected.saturating_sub(self.read)||bytes>b.max_bytes{
+            return Err("E_INTEGRITY: ordered checkpoint scan bounds".into());
+        }
+        // In addition to charged file reads and both span digests, account
+        // for the cumulative whole-record digest and block delivery.
+        b.charge(bytes.checked_add(1).ok_or("E_LIMIT: ordered scan work")?,c)?;
+        self.take(count,b,c)
+    }
+    fn finish(self:Box<Self>)->Result<()>{Cursor::finish(*self)}
 }
 struct Builder{spans:Vec<Value>,full:Sha256,bytes:u64,pending:Vec<u8>}
 impl Builder{
@@ -801,6 +816,29 @@ impl AdjointWorkspace for PrivateAdjoints<'_>{
     }
 }
 impl CheckpointStorage for Storage{
+    fn ordered_input<'a>(&'a self,record:&'a Value,shape:&[usize],dtype:&str,b:&mut NumericBudget,c:&AtomicBool)
+        ->Result<Option<Box<dyn OrderedInput+'a>>>{
+        let width=match dtype{"f32le"=>4,"f64le"=>8,_=>return Err("E_TYPE: ordered acquisition input".into())};
+        let entries=record["nativeSpans"].as_array().ok_or("E_INTEGRITY: ordered scan spans")?.len();
+        b.charge((entries as u64).saturating_mul(2).saturating_add(1),c)?;
+        let mut cursor=Cursor::new(self,record,shape,width,dtype)?;
+        let mut largest=0u64;
+        for (index,span) in cursor.spans.iter().enumerate(){
+            if index%1024==0{b.charge(1,c)?;}
+            largest=largest.max(size(span)?);
+        }
+        // A full f64 destination index, the 1 MiB builder, typed input/output
+        // arrays, digest scratch and up to 40 bytes per lane of response
+        // workspace must still fit after every simultaneously open cursor.
+        let index=(extent(shape)? as u64).checked_mul(8).and_then(|n|n.div_ceil(1<<20).checked_mul(2048))
+            .ok_or("E_LIMIT: ordered scan output metadata")?;
+        let memory=largest.checked_add(1024).ok_or("E_LIMIT: ordered scan window")?;
+        let leave=index.checked_add(6<<20).ok_or("E_LIMIT: ordered scan companion buffers")?;
+        if memory>b.max_bytes.saturating_sub(b.live_bytes).saturating_sub(leave){return Ok(None);}
+        b.reserve(memory)?;
+        cursor.buffer.try_reserve_exact(usize::try_from(largest)?)?;
+        Ok(Some(Box::new(cursor)))
+    }
     fn import_parameter(&self,source:&dyn ParameterSource,name:&str,descriptor:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
         let shape=integers(&descriptor["shape"])?;
         let expected=(extent(&shape)?as u64).checked_mul(4).ok_or("E_LIMIT: imported tensor extent")?;
@@ -1029,6 +1067,49 @@ mod tests{
         let reference=&checkpoint["parameters"]["owned-parameter"]["tensor"]["nativeSpans"][0];
         let mut file=std::fs::OpenOptions::new().write(true).open(span_path(root.path(),reference).unwrap()).unwrap();file.write_all(&[1,2,3,4]).unwrap();file.sync_all().unwrap();
         assert!(recovered.load_f32(&checkpoint["parameters"]["owned-parameter"]["tensor"],&mut numeric,&cancelled).is_err());
+    }
+    #[test]
+    fn ordered_scan_authenticates_each_span_once_and_checks_the_final_digest(){
+        use crate::owned_training::ordered::Stream;
+        let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&c);
+        let storage=Storage::open(root.path(),32<<20,None,&mut host).unwrap();
+        let reads=Arc::new(operative::ReadMeter::new(64<<20));
+        storage.admit_metadata(1<<20).unwrap();storage.grant(reads.clone(),16<<20).unwrap();
+        let mut b=NumericBudget::new(24<<20,2_000_000_000);
+        let shape=[(1usize<<18)+23];
+        let record=b.with_live_scope(|b|storage.generate_f32(&shape,1,&mut |i|
+            Ok(if i%2==0{-0.0f32}else{(i as f32)*0.25}),b,&c)).unwrap();
+        let before=reads.used();
+        let mut scan=Stream::open(&storage,&record,&shape,"f32le",&mut b,&c).unwrap();
+        for start in (0..shape[0]).step_by(8191){
+            let n=(shape[0]-start).min(8191);
+            let raw=scan.take32(start,n,&mut b,&c).unwrap();
+            for (i,v) in raw.iter().enumerate(){
+                let j=start+i;let expected=if j%2==0{-0.0f32}else{(j as f32)*0.25};
+                assert_eq!(v.to_bits(),expected.to_bits());
+            }
+        }
+        scan.finish().unwrap();
+        assert_eq!(reads.used()-before,(shape[0]*4+2) as u64);
+        let mut altered=record.clone();altered["sha256"]=json!("0".repeat(64));
+        let mut scan=Stream::open(&storage,&altered,&shape,"f32le",&mut b,&c).unwrap();
+        for start in (0..shape[0]).step_by(8192){
+            scan.take32(start,(shape[0]-start).min(8192),&mut b,&c).unwrap();
+        }
+        assert!(scan.finish().is_err());
+        let mut scan=Stream::open(&storage,&record,&shape,"f32le",&mut b,&c).unwrap();
+        scan.take32(0,1,&mut b,&c).unwrap();
+        assert!(scan.take32(0,1,&mut b,&c).is_err());
+        c.store(true,Ordering::Release);
+        assert!(scan.take32(1,1,&mut b,&c).is_err());
+        assert!(scan.finish().is_err());
+        c.store(false,Ordering::Release);
+        let mut tight=NumericBudget::new(2<<20,2_000_000_000);
+        assert!(storage.ordered_input(&record,&shape,"f32le",&mut tight,&c).unwrap().is_none());
+        let mut fallback=Stream::open(&storage,&record,&shape,"f32le",&mut tight,&c).unwrap();
+        assert_eq!(fallback.take32(0,1,&mut tight,&c).unwrap()[0].to_bits(),(-0.0f32).to_bits());
+        assert!(fallback.finish().is_err());
     }
     #[test]
     fn staged_adamw_retains_exact_slots_under_smaller_than_all_active_grant(){
