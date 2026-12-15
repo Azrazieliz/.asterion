@@ -14,6 +14,8 @@ use std::{collections::BTreeMap,ffi::{c_char,c_int,c_void},sync::atomic::{Atomic
 pub(crate) static D26_DEVICE_COUNTS:[std::sync::atomic::AtomicU64;4]=
     [const {std::sync::atomic::AtomicU64::new(0)};4];
 
+#[path="native_acceleration_trial.rs"]mod trial;
+pub(crate) use trial::{matrix_trial_policy,check_matrix_receipt};
 #[path="native_acceleration_wave.rs"]mod wave;
 pub(crate) use wave::{ForwardJob,execute_ready_wave};
 #[path="native_acceleration_reverse_wave.rs"]mod reverse_wave;
@@ -23,7 +25,7 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
+pub struct State {matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -92,13 +94,17 @@ impl State {
         self.rules.get(&format!("{op}/{phase}")).is_some_and(|r|r.required)
     }
     pub(crate) fn has_device_route(&self,op:&str,phase:&str)->bool{
-        self.rules.contains_key(&format!("{op}/{phase}"))
+        self.matrix_available(op)&&self.rules.contains_key(&format!("{op}/{phase}"))
     }
     /// A signed owned program selects fidelity separately for each operation
     /// and each phase. Missing rules retain strict CPU reference semantics.
     pub fn configure(&mut self,program:&Value)->Result<()> {
+        let matrix_trial=trial::private(program)?;
         let policy=program.get("accelerationPolicy").or_else(||program.get("policy").and_then(|v|v.get("acceleration")));
-        let Some(policy)=policy else{return Ok(())};
+        let Some(policy)=policy else{
+            if self.matrix_trial { self.rules.clear(); self.matrix_trial=false; }
+            return Ok(())
+        };
         if policy.as_object().is_none_or(|fields|fields.len()!=2||fields.keys().any(|key|!matches!(key.as_str(),"schema"|"operations"))){return Err("E_NUMERIC: exact versioned numerical policy fields".into());}
         if policy["schema"]!="asterion.acceleration-policy/1"{return Err("E_NUMERIC: versioned actual accelerator policy required".into());}
         let rules=policy["operations"].as_object().ok_or("E_NUMERIC: operation-specific acceleration policy")?;
@@ -130,7 +136,7 @@ impl State {
                 }
                 selected.insert(format!("{op}/{stage}"),Rule{routes,absolute,relative,required:v["required"].as_bool().ok_or("E_NUMERIC: route fallback policy")?,timeout_ns,qualified,boundaries});
             }
-        }self.rules=selected;Ok(())
+        }self.rules=selected;self.matrix_trial=matrix_trial;Ok(())
     }
     pub(crate) fn bind_qualifications(&mut self,configuration:&Value,trust:&crate::neutral::identity::TrustedKeys,subject:Value,now:u64,acquisition:bool)->Result<()> {
         self.parameter_scope=if acquisition{"range-qualified-private-acquisition"}else{"immutable-source"}.to_owned();
@@ -408,24 +414,34 @@ fn dispatch_timed(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor,timing:Opti
 /// boundaries use zero tolerances. An inaccurate device candidate never wins
 /// merely because its backend is preferred.
 pub(crate) fn forward(op:&str,args:&[&Tensor],attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Tensor>>{
-    if b.acceleration.oracle{return Ok(None);}let Some(rule)=b.acceleration.rules.get(&format!("{op}/forward")).cloned()else{return Ok(None)};
+    if b.acceleration.oracle||!b.acceleration.matrix_available(op){return Ok(None);}let Some(rule)=b.acceleration.rules.get(&format!("{op}/forward")).cloned()else{return Ok(None)};
     let shape=owned_inference::primitive_shape(op,args,attrs)?;let count=extent(&shape)?;let bytes=u64::try_from(count)?.checked_mul(4).ok_or("E_LIMIT: accelerator output scratch")?;
     let baseline=b.live_bytes;
+    let trial=b.acceleration.private_matrix_trial();
+    if trial&&!b.acceleration.begin_matrix(op,args,count,bytes,b.max_bytes.saturating_sub(baseline)){return Ok(None);}
     let result=(||{b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: accelerator/reference coexistence")?)?;let mut reference:Option<Tensor>=None;
         let logical_work=work(op,args,attrs,count,0,0)?;
-        let routes=b.acceleration.ranked(op,0,0,args,&rule.routes,logical_work);
+        let routes=if trial{rule.routes.clone()}else{b.acceleration.ranked(op,0,0,args,&rule.routes,logical_work)};
         for route in &routes{cancellation(c)?;let mut candidate=Tensor{shape:shape.clone(),values:vec![0.0;count]};
             let mut r=request(op,args,&candidate,attrs,route,0,0,&rule,b,c)?;r.destination=candidate.values.as_mut_ptr();r.maximum_work=logical_work;r.maximum_work=matrix_work_ceiling(&r,b)?;
-            if r.maximum_bytes<bytes{continue;}
+            if r.maximum_bytes<bytes||trial&&!trial::fits(&r,b)?{continue;}
             let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
             if receipt.status!=0{b.acceleration.observe_cost(op,0,0,args,route,&receipt,false);b.acceleration.record(op,"forward",&receipt,0,None);continue;}
             cancellation(c)?;if let Some(proof)=b.acceleration.qualified(op,"forward",attrs,args,&candidate,&receipt,&rule,&[]){b.acceleration.observe_cost(op,0,0,args,route,&receipt,true);b.acceleration.record_qualified(op,"forward",&receipt,proof);return Ok(Some(candidate));}
             let start=Instant::now();if reference.is_none(){b.acceleration.oracle=true;let output=owned_inference::primitive_reference(op,args,attrs,b,c);b.acceleration.oracle=false;reference=Some(output?);}
             let ref_ns=nanos(start);b.charge(count as u64,c)?;
-            let comparison=compare(&candidate.values,&reference.as_ref().ok_or("E_INVARIANT: actual numerical oracle")?.values,&rule);
+            let oracle=&reference.as_ref().ok_or("E_INVARIANT: actual numerical oracle")?.values;
+            let mut comparison=compare(&candidate.values,oracle,&rule);
+            if trial {
+                b.charge(count as u64,c)?;
+                comparison.2 &= receipt.submitted_work>0 && device(&receipt).is_some() &&
+                    trial::exact(&candidate.values,oracle,c)?;
+            }
             b.acceleration.observe_cost(op,0,0,args,route,&receipt,comparison.2);
             b.acceleration.record(op,"forward",&receipt,ref_ns,Some(comparison));
-            observe_probe(op,"forward",attrs,args,&candidate,crate::native_acceleration_qualification::Reference::F32(&reference.as_ref().ok_or("E_INVARIANT: qualification oracle")?.values),&receipt,&rule,&[],b,c)?;
+            if !trial{
+                observe_probe(op,"forward",attrs,args,&candidate,crate::native_acceleration_qualification::Reference::F32(oracle),&receipt,&rule,&[],b,c)?;
+            }
             if comparison.2{return Ok(Some(candidate));}
         }
         if rule.required{return Err("E_NUMERIC: no requested backend met the actual mechanism fidelity".into());}
@@ -563,6 +579,7 @@ pub(crate) fn reduction_tile_proposal(op:&str,args:&[&Tensor],attrs:&Value,argum
 fn checked_tile(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upstream:Option<&[f64]>,expected:&[f64],split:bool,window:Option<BilinearWindow>,controls:Option<ReductionControls>,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f32>>>{
     if code(op).is_none()||op=="adamw"||window.is_some()&&op!="bilinear"{return Err("E_INVARIANT: actual native operator tile".into());}
     let phase=if argument.is_some(){"backward"}else{"forward"};
+    if b.acceleration.private_matrix_trial(){return Ok(None);}
     let Some(rule)=b.acceleration.rules.get(&format!("{op}/{phase}")).cloned()else{return Ok(None);};
     let shape=owned_inference::primitive_shape(op,args,attrs)?;
     let target_shape=if let Some(i)=argument{args.get(i).ok_or("E_INVARIANT: tile adjoint operand")?.shape.clone()}else{shape.clone()};

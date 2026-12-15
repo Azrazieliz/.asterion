@@ -212,6 +212,10 @@ fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Resu
             if mode!="paired-step/1"&&mode!="component-step/1"{return Err("E_PERMISSION: unknown diagnostic intervention".into())}
             allowed.push("optimizerInvestigation");
         }
+        if let Some(mode)=authority.get("matrixDeviceCheck"){
+            crate::native_acceleration::matrix_trial_policy(mode)?;
+            allowed.push("matrixDeviceCheck");
+        }
         exact(authority,&allowed)?;
         if authority["maximumStorageBytes"].as_u64() != Some(g.maximum) {
             return Err("E_PERMISSION: private storage grant differs from signed envelope".into());
@@ -325,9 +329,17 @@ fn check_fields(row: &Value, maximum: u64, b: &mut Budget<'_>) -> Result<()> {
 // it. This entry is a bounded component curriculum, not a bulk model import.
 fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
     let limits = architecture_growth::limits(request,b);
-    let enrollment = json!({"derivatives":[request["profile"]],"architectureLimits":limits,
+    let mut enrollment = json!({"derivatives":[request["profile"]],"architectureLimits":limits,
         "policy":{"maximumStepsPerCall":64,"optimizer":{"kind":"adamw","beta1":0.9,
                     "beta2":0.999,"epsilon":1e-8}}});
+    if let Some(mode)=request["authority"].get("matrixDeviceCheck"){
+        if request["schema"]!=storage::DOMAIN || request["proposal"]["acquisition"]["device"]!="native"
+            || request["proposal"]["architecture"]["source"]["purpose"]!="initial-owned-acquisition" {
+            return Err("E_PERMISSION: private matrix check requires a signed native stored curriculum".into());
+        }
+        enrollment["policy"]["acceleration"]=crate::native_acceleration::matrix_trial_policy(mode)?;
+        enrollment["policy"]["matrixDeviceCheck"]=mode.clone();
+    }
     let authority = json!({"devices":["cpu","native"],"architectureLimits":limits,
         "maximumSteps":10000000,"maximumSampleBytes":REQUEST,"maximumStages":128,
         "maximumScheduleWeight":1048576,"learningRateRange":[1e-10,1.0],
@@ -702,6 +714,10 @@ fn advance_with_recovery(
         output["maximumStorageBytes"] = json!(window.maximum());
         output["bytesWritten"] = json!(window.store.written());
         output["bytesRead"] = json!(b.read_bytes);
+        if let Some(mode)=request["authority"].get("matrixDeviceCheck"){
+            output["matrixDeviceCheck"]=mode.clone();
+            crate::native_acceleration::check_matrix_receipt(&request,&output)?;
+        }
         if request["authority"].get("maximumSliceWork").is_some(){
             output["maximumSliceWork"]=json!(b.limits.work);
         }

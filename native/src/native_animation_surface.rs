@@ -314,7 +314,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         for &v in &local{
             if (v as f32)as f64!=v{return Err("E_INTEGRITY: planted point is not an exact GLB vertex scalar".into());}
         }
-        let opening=Shot::new(center,diagonal,track.at(0)?,optics.at(0,b)?)?;
+        let opening=Shot::new(center,diagonal,track.at(0)?,optics.opening())?;
         let world=if let Some(rig)=&rig{
             anchor_weights=super::super::super::canvas::bytes(operative::field(row,"weights")?,stride-20)?;
             opening.point(rig.at(0,drive.as_ref(),b)?.deform(local,&anchor_weights,b)?)

@@ -184,6 +184,7 @@ fn check_last_sample(receipt: &Value, request: &Value, step: u64) -> Result<()> 
 }
 
 pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
+    crate::native_acceleration::check_matrix_receipt(request,receipt)?;
     let saved = &receipt["checkpoint"];
     let catalog = request["proposal"]["architecture"]["parameters"]
         .as_object()

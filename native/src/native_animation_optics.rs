@@ -70,6 +70,9 @@ impl Path{
         Ok(Self{keys,ease,nearest,focus})
     }
     pub(super) fn custom(&self)->bool{self.keys.len()>2||self.focus.is_some()}
+    // World-space anchors need opening eye depth, never a second
+    // sample of an animated target outside the current lens window.
+    pub(super) fn opening(&self)->[f64;7]{self.keys[0].pose}
     fn interpolate(&self,frame:usize)->[f64;7]{
         let next=self.keys.partition_point(|k|k.frame<=frame);
         if next==self.keys.len(){return self.keys[next-1].pose}

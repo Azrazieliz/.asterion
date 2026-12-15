@@ -231,7 +231,7 @@ fn matrix_tile(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,
 /// when neither the input nor its reduction dimension can reside in RAM.
 /// Device subproducts are actual proposals, never rounded partial sums.
 fn split_matrix_forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Vec<f32>)>>{
-    if !b.acceleration.has_device_route(op,"forward"){return Ok(None);}
+    if b.acceleration.private_matrix_trial()||!b.acceleration.has_device_route(op,"forward"){return Ok(None);}
     let batch_mat=op=="batch_matmul";let(k,n,m)=if batch_mat{(s[0][2],s[1][2],s[0][1])}else{(s[1][1],s[1][0],extent(&s[0])?/s[1][1])};
     let batch=start/(m*n);let row=start/n%m;let col=start%n;
     let cols=(n-col).min(count).min(128);

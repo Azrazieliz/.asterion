@@ -205,7 +205,7 @@ impl<'a> Parameters<'a>{
         names.iter().map(|name|{let record=self.paged_record(name,values,locals)?;b.reserve(meta(record,b)?)?;Ok(record.clone())}).collect()
     }
     fn try_ready_wave(&self,indices:&[usize],nodes:&[Value],values:&Records,locals:&Rows,catalog:&Rows,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(String,Value)>>>{
-        if !cfg!(target_os="android")||indices.len()<2||!indices.iter().any(|i|nodes[*i]["op"].as_str().is_some_and(|op|b.acceleration.has_device_route(op,"forward"))){return Ok(None);}
+        if !cfg!(target_os="android")||b.acceleration.private_matrix_trial()||indices.len()<2||!indices.iter().any(|i|nodes[*i]["op"].as_str().is_some_and(|op|b.acceleration.has_device_route(op,"forward"))){return Ok(None);}
         let mut unique=BTreeSet::<&str>::new();let mut names=Vec::new();let mut need=0u64;
         for idx in indices{
             let node=&nodes[*idx];let ns=node["inputs"].as_array().ok_or("E_MODEL: ready edges")?.iter().map(|v|v.as_str().ok_or("E_MODEL: ready edge")).collect::<std::result::Result<Vec<_>,_>>()?;

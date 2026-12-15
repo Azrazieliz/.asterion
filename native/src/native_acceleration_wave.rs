@@ -66,7 +66,7 @@ fn run_cpu(job:&ForwardJob<'_>,memory:u64,maximum_work:u64,c:&AtomicBool)->Outco
     Outcome::Cpu(result,local.work,local.peak_bytes,Timing{first_submit_ns:first,last_completion_ns:last,submissions:1,completions:1})
 }
 pub(super) fn run(jobs:&[ForwardJob<'_>],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Tensor>>>{
-    if !(2..=3).contains(&jobs.len())||b.acceleration.oracle{return Ok(None);}
+    if !(2..=3).contains(&jobs.len())||b.acceleration.oracle||b.acceleration.private_matrix_trial(){return Ok(None);}
     cancellation(c)?;
     // No concurrent launch when actual Android thermal status is unavailable,
     // moderate/severe, or the host has revoked the computation.
