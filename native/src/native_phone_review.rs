@@ -622,7 +622,8 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         identity["productionMatrix"]=mode.clone();
     }
     if let Some(grant)=q.get("productionMonitor"){
-        if !sensor.whole||q.get("generation").is_none()||grant!="retired-production/1"{
+        if !sensor.whole||q.get("generation").is_none()||
+            !(grant=="retired-production/1"||grant==monitor::MATCHED&&q["productionMatrix"]=="sealed-matched-axes/1"){
             return Err("E_PERMISSION: a separate historical production check grant is required".into())
         }
         identity["productionMonitor"]=grant.clone();
@@ -725,6 +726,10 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     }
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            // Exact engineering baseline before matched post-activation replay.
+            // No historical approval ever authorized the new extra controls.
+            !(allocation.policy.evaluator_revision=="38bed2f32332f654ef68aa3071085d78cee295afa41a92b9a18ba991e253687b"&&
+                q["productionMonitor"]!=monitor::MATCHED)&&
             !(allocation.policy.evaluator_revision=="defa5205770262fda6efa87a02430000fda2f093e6b29576db3ae8243b771606"&&!matrix)&&
             !(allocation.policy.evaluator_revision=="1036ed596145d0b8d185681ae56260a14c13ba70ba1f942ed55cf497ad229c11"&&
                 !(sensor.profile=="E09"&&png))&&

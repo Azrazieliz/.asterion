@@ -3,6 +3,7 @@
 use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 
+#[path="knowledge_audio_colour.rs"] mod colour;
 #[path="knowledge_audio_stream.rs"] pub(crate) mod stream;
 type Bands=[f64;4];
 pub(crate) struct Recording{pub samples:Vec<f64>,pub rate:u32}
@@ -100,6 +101,9 @@ fn dynamics_gain(pairs:&[[Option<f64>;2]])->f64{
 }
 pub(crate) fn select(pairs:&[Bands],levels:&[[Option<f64>;2]],control:&Recording,goal:Bands,prior:&Value,
     b:&mut Budget<'_>)->Result<(Value,Value)>{
+    if colour::active(prior){
+        return Err("E_INCOMPATIBLE: use the full Artist recording path to review preceding articulation".into())
+    }
     let reference=levels.last().ok_or("E_INCOMPLETE: audio selection pair")?[1];
     let evaluate=|model:&Value,b:&mut Budget<'_>|->Result<Errors>{
         b.charge(control.samples.len() as u64*256,0)?;
@@ -113,7 +117,7 @@ pub(crate) fn select(pairs:&[Bands],levels:&[[Option<f64>;2]],control:&Recording
     };
     let (models,report)=proposals(pairs,levels,None,None,prior)?;
     let errors=models.iter().map(|model|evaluate(&model.1,b)).collect::<Result<Vec<_>>>()?;
-    choose(models,errors,report,levels,prior.is_object(),false)
+    choose(models,errors,report,levels,prior.is_object(),false,None)
 }
 
 // Shared prospective model set and loss policy for the historical inline
@@ -162,35 +166,61 @@ fn rank(errors:Errors)->(f64,f64,f64,f64){
     (errors.0,errors.1.unwrap_or(f64::INFINITY),errors.2.unwrap_or(f64::INFINITY),errors.3.unwrap_or(f64::INFINITY))
 }
 fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
-    levels:&[[Option<f64>;2]],prior:bool,measured_temporal:bool)->Result<(Value,Value)>{
-    if models.len()!=evaluated.len(){return Err("E_INTEGRITY: incomplete audio comparison".into())}
+    levels:&[[Option<f64>;2]],prior:bool,measured_temporal:bool,
+    articulation:Option<Vec<colour::Errors>>)->Result<(Value,Value)>{
+    if models.len()!=evaluated.len()||articulation.as_ref().is_some_and(|v|v.len()!=models.len()){
+        return Err("E_INTEGRITY: incomplete audio comparison".into())
+    }
+    let timbre=|index:usize|articulation.as_ref().and_then(|v|v[index]);
+    let compare=|new:Errors,old:Errors,i:usize,j:usize|{
+        let (safe,better)=comparison(new,old);
+        let (stable,improved)=colour::comparison(timbre(i),timbre(j));
+        (safe&&stable,safe&&stable&&(better||improved))
+    };
     let previous=if prior{
-        models.pop();
+        let prior_model=models.pop().ok_or("E_INCOMPLETE: previous Artist response")?;
         let errors=evaluated.pop().ok_or("E_INCOMPLETE: previous artist comparison")?;
         report["previous"]=json!({"bandMAE":errors.0,"levelSpreadError":errors.1});
         if measured_temporal{
             report["previous"]["attackError"]=json!(errors.2);
             report["previous"]["releaseError"]=json!(errors.3);
         }
+        if colour::active(&prior_model.1)&&timbre(models.len()).is_none(){
+            return Err("E_INCONCLUSIVE: lost preceding Artist timbre evidence".into())
+        }
+        if articulation.is_some(){report["previous"]["articulationMAE"]=json!(timbre(models.len()));}
         Some(errors)
     }else{None};
     let mut alternatives=Vec::new();
-    let mut best=None;let mut baseline=None;
-    for ((weight,model),errors) in models.into_iter().zip(evaluated){
+    let mut best=None;
+    let base=*evaluated.first().ok_or("E_INCOMPLETE: missing Artist baseline")?;
+    let ranking=|i:usize|(rank(evaluated[i]),timbre(i).unwrap_or([f64::INFINITY;2]));
+    for (index,((weight,model),&errors)) in models.iter().zip(&evaluated).enumerate(){
         let level=&model["levelExponent"];
-        let base=*baseline.get_or_insert(errors);
-        let (_,benefit)=comparison(errors,base);
-        let vs_previous=previous.map(|old|comparison(errors,old));
-        // An evidence revision may preserve a prior response. Losing any
-        // measured dimension against that exact predecessor is not a new
-        // selectable law, even if it beats an unconditioned control.
-        let admissible=benefit&&vs_previous.is_none_or(|(safe,_)|safe);
-        let index=alternatives.len();
+        let (_,benefit)=compare(errors,base,index,0);
+        let vs_previous=previous.map(|old|compare(errors,old,index,models.len()));
+        // In addition to preserving every measured predecessor and baseline
+        // dimension, a new articulation must improve its own held-out axes
+        // over exactly the same intervention without that response.
+        let control=if colour::active(model){
+            Some(colour::ablation(model,&models[..index])?)
+        }else{None};
+        let contribution=control.is_none_or(|j|{
+            comparison(errors,evaluated[j]).0&&colour::comparison(timbre(index),timbre(j)).1
+        });
+        let admissible=benefit&&contribution&&vs_previous.is_none_or(|(safe,_)|safe);
         let mut entry=json!({"spectralStrength":weight,"levelExponent":level,"bandMAE":errors.0,
             "levelSpreadError":errors.1,"admissible":admissible});
         if let Some((safe,improved))=vs_previous{
             entry["preservesPrevious"]=json!(safe);
             entry["improvesPrevious"]=json!(improved);
+        }
+        if articulation.is_some(){
+            entry["articulationMAE"]=json!(timbre(index));
+            if let Some(j)=control{
+                entry["withoutArticulation"]=json!(j);
+                entry["articulationBenefit"]=json!(contribution);
+            }
         }
         if measured_temporal{
             entry["attackError"]=json!(errors.2);
@@ -200,13 +230,15 @@ fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
             }
         }
         alternatives.push(entry);
-        if admissible&&best.as_ref().is_none_or(|(e,_,_):&(Errors,usize,Value)|rank(errors)<rank(*e)){
-            best=Some((errors,index,model));
+        if admissible&&best.is_none_or(|j|ranking(index)<ranking(j)){
+            best=Some(index);
         }
     }
-    let (_,choice,model)=best.ok_or("E_INCONCLUSIVE: no rendered correction improved the paired control while preserving all measured comparisons")?;
+    let choice=best.ok_or("E_INCONCLUSIVE: no rendered correction improved the paired control while preserving all measured comparisons")?;
+    let (_,model)=models.swap_remove(choice);
     report["offset"]=model["offset"].clone();
     report["levelExponent"]=model["levelExponent"].clone();
+    if articulation.is_some(){report["articulation"]["selected"]=json!(colour::active(&model));}
     for field in ["attackExponent","releaseExponent"]{
         if let Some(gain)=model.get(field){report[field]=gain.clone();}
     }
@@ -432,12 +464,13 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
     }else{0.};
     let attack=if vocal{0.}else{attack_exponent(model)?*gain};
     let release=if vocal{0.}else{release_exponent(model)?*gain};
+    let colour=if vocal{None}else{colour::Clock::new(model,rate,gain)?};
     let dynamic=exponent!=0.||attack!=0.||release!=0.;
     if dynamic&&n/(rate as usize/100)<2{return Err("E_CAPACITY: auditory dynamics need two 10 ms windows".into())}
     if scratch(n,rate,vocal&&gain!=0.,dynamic)? > b.limits.memory_bytes{
         return Err("E_RESOURCE_EXHAUSTED: acoustic observations and rolling window".into())
     }
-    let per_sample=96u64+(if release!=0.{32}else{0})+(if attack!=0.{16}else{0});
+    let per_sample=96u64+(if colour.is_some(){96}else{0})+(if release!=0.{32}else{0})+(if attack!=0.{16}else{0});
     let per_frame=if dynamic{120}else if vocal{70}else{0};
     let work=(extent as u64).checked_mul(per_sample)
         .and_then(|w|w.checked_add((n as u64).checked_mul(per_frame)?)).ok_or("E_LIMIT: acoustic work")?;
@@ -452,6 +485,25 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         gains[k]=libm::exp(gain*delta.clamp(-0.69,0.69));
     }
     if gain==0.{return Ok(tensor)}
+    if let Some(mut response)=colour{
+        // Frame-major only for the new law. The exact mono observation is
+        // made before any channel changes, without caching a second take.
+        let mut filters=(0..channels).map(|_|split(rate)).collect::<Vec<_>>();
+        let mut clock=tail_clock(&levels,rate);
+        for i in 0..n{
+            if i%2048==0{b.check()?}
+            let mono=Planar{values:values.as_slice(),frames:n,channels}.mono(i)?;
+            let modulation=response.sample(mono);
+            let scale=transfer_scale(i,rate,&levels,exponent,attack,if release==0.{0.}else{release*clock(i)});
+            for (ch,filter) in filters.iter_mut().enumerate(){
+                let x=&mut values[ch*n+i];
+                let bands=filter(x.as_f64().ok_or("E_TYPE: audio")?);
+                let result=scale*(0..4).map(|k|bands[k]*gains[k]*modulation[k]).sum::<f64>();
+                *x=json!(result as f32);
+            }
+        }
+        return Ok(tensor)
+    }
     let periodic=if vocal{voicing(&source,rate,b)?}else{Vec::new()};
     let step=(rate/100) as f64;
     for channel in values.chunks_exact_mut(n){
@@ -560,8 +612,8 @@ mod transient_tests{
         let base=(0.15,Some(0.18),Some(0.25),None);
         let partial=(0.03,Some(0.13),Some(0.14),None);
         let lost=(0.01,Some(0.10),None,None);
-        assert!(choose(make(),vec![base,partial,lost,old],json!({}),&[],true,true).is_err());
-        let (_,report)=choose(make(),vec![base,partial,old,old],json!({}),&[],true,true).unwrap();
+        assert!(choose(make(),vec![base,partial,lost,old],json!({}),&[],true,true,None).is_err());
+        let (_,report)=choose(make(),vec![base,partial,old,old],json!({}),&[],true,true,None).unwrap();
         assert_eq!(report["selected"],2);
         assert_eq!(report["alternatives"][1]["preservesPrevious"],false);
         assert_eq!(report["alternatives"][2]["preservesPrevious"],true);
@@ -607,7 +659,7 @@ mod transient_tests{
         let proposals=(0..4).map(|_|(0.,json!({"offset":[0,0,0,0],"levelExponent":0}))).collect();
         let errors=vec![(0.1,Some(0.25),Some(0.2),None),(0.01,Some(0.24),Some(0.3),None),
             (0.02,Some(0.2),None,None),(0.1,Some(0.25),Some(0.15),None)];
-        let (_,report)=choose(proposals,errors,json!({}),&[],false,true).unwrap();
+        let (_,report)=choose(proposals,errors,json!({}),&[],false,true,None).unwrap();
         assert_eq!(report["selected"],3);
         assert_eq!(report["alternatives"][1]["admissible"],false);
         assert_eq!(report["alternatives"][2]["admissible"],false);

@@ -13,7 +13,7 @@ pub(super) fn identifier(id:&str)->Result<()>{
     Ok(())
 }
 
-fn anchor(v:&Value)->Result<[f64;2]>{
+pub(super) fn anchor(v:&Value)->Result<[f64;2]>{
     let values=v.as_array().filter(|p|p.len()==2).ok_or("E_SHAPE: E04 anchor")?;
     let uv=[finite(&values[0])?,finite(&values[1])?];
     if uv.iter().any(|x|!(0.0..=1.0).contains(x)){return Err("E_RANGE: E04 anchor outside plate".into())}
@@ -48,7 +48,7 @@ impl Transform{
         let [x,y,z,scale,angle,_]=values;
         Self{center:[x,y,z],scale,cos:libm::cos(angle.to_radians()),sin:libm::sin(angle.to_radians())}
     }
-    fn offset(self,uv:[f64;2],aspect:f64)->[f64;2]{
+    pub(super) fn offset(self,uv:[f64;2],aspect:f64)->[f64;2]{
         let x=(uv[0]-0.5)*self.scale*aspect;
         let y=(uv[1]-0.5)*self.scale;
         [x*self.cos-y*self.sin,x*self.sin+y*self.cos]
@@ -169,7 +169,9 @@ impl Target{
             let movement=staging::Movement::read(q,row,duration,nearest,b)?;
             let index=if q["mode"]=="project"{
                 let &(index,selected)=actual.get(id).ok_or("E_IDENTITY: absent tracked plate")?;
-                for field in ["path","ease","joint","pulse"]{
+                // A two-point hold has two drivers, not a single ancestral
+                // chain. Never track the parked free path as its live center.
+                for field in ["path","ease","joint","pulse","hold"]{
                     if selected.get(field)!=row.get(field){return Err("E_IDENTITY: E04 tracked plate differs from stage".into())}
                 }
                 Some(index)

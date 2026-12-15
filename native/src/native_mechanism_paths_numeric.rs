@@ -11,7 +11,7 @@ fn scale(method:Method,x:&RowPort<'_>,y:&RowPort<'_>,other:Option<&RowPort<'_>>,
     if other.is_some_and(|z|z.unit!=y.unit){return Ok(None)}
     match method{
         Method::Integral=>dimensional_conversion(y.unit,Some((x.unit,false)),unit),
-        Method::Mean|Method::Variation|Method::Travel=>dimensional_conversion(y.unit,None,unit),
+        Method::Mean|Method::Variation|Method::Travel|Method::Response|Method::Innovation|Method::Cascade=>dimensional_conversion(y.unit,None,unit),
         Method::Secant|Method::RmsRate=>dimensional_conversion(y.unit,Some((x.unit,true)),unit),
         Method::Turn=>dimensional_conversion(&json!("1"),None,unit),
         Method::Fan=>dimensional_conversion(y.unit,Some((y.unit,false)),unit),

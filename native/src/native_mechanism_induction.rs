@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_paths.rs"]mod paths;
 #[path="native_mechanism_paths_numeric.rs"]mod numeric_paths;
+#[path="native_mechanism_memory.rs"]mod memory;
 #[path="native_mechanism_abstraction.rs"]mod abstraction;
 #[path="native_mechanism_composition.rs"]mod composition;
 #[path="native_mechanism_row_laws.rs"]mod row_laws;
@@ -531,9 +532,13 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     let harmonic=if beam.iter().all(|c|c.fit>out.tolerance){
         harmonic::extend(&mut beam,&measured,out.unit,&target,samples,out.tolerance,budget)?
     }else{Value::Null};
-    let paths=if beam.iter().all(|c|c.fit>out.tolerance){
+    let mut paths=if beam.iter().all(|c|c.fit>out.tolerance){
         numeric_paths::extend(&mut beam,ins,out.unit,&target,samples,out.tolerance,budget)?
     }else{Value::Null};
+    if paths.is_object()&&beam.iter().all(|c|c.fit>out.tolerance){
+        let temporal=memory::extend(&mut beam,ins,out.unit,&target,samples,out.tolerance,budget)?;
+        if !temporal.is_null(){paths["memorySearch"]=temporal;}
+    }
     // Freeze the fit-only ranked frontier before reading selection labels.
     // Selection may falsify or distinguish hypotheses, never refit them.
     let mut candidates=Vec::new();

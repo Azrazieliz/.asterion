@@ -487,6 +487,42 @@ def exercise(handle, request, spans, plan, limits, revision):
         pass
     else:
         raise AssertionError('Changed ancestor path accepted on a following camera')
+    # Two independent end points on a moving rig carry a prop at frames
+    # one and two only. A 90 degree turn, hidden drivers and stack order
+    # must not change hold geometry; the detached pose is off the screen.
+    right = dict(child,path=[[0,0,0,0,1,0,0]])
+    contact = dict(schema='e04.planar-hold/1',start=1,end=2,factor=1,
+        a=dict(source=root['id'],socket=[.5,.5],grip=[0,.5]),
+        b=dict(source=right['id'],socket=[.5,.5],grip=[1,.5]))
+    prop = dict(layer('033b01ef-4ffb-47a3-bc31-3bae356813e1',[0,255,0,255],0),
+        path=[[0,4,0,0,1,0,1]],hold=contact)
+    held = stage(pixels,0,prop,right,root)
+    receipt = held['stageEvidence'][0]['hold']
+    assert receipt['held']==2 and receipt['peakRelativeError']<1e-12
+    assert abs(receipt['first'][3]-.5)<1e-12 and abs(receipt['last'][6]-.5)<1e-12
+    assert held['stageEvidence'][0]['first']==1 and held['stageEvidence'][0]['last']==2
+    assert held['orderedRgba'][:128]==pixels[:64].hex() and held['orderedRgba'][-128:]==pixels[-64:].hex()
+    assert held['orderedRgba']==stage(pixels,0,root,right,prop)['orderedRgba']
+    assert held['orderedRgba']==(stage(pixels[:128],0,prop,right,root)['orderedRgba']+
+                                 stage(pixels[128:],2,prop,right,root)['orderedRgba'])
+    outside = stage(pixels[:64],0,prop,right,root)['stageEvidence'][0]['hold']
+    assert outside['held']==0 and outside['first'] is None and outside['last'] is None
+    free = dict(right,joint=None)
+    del free['joint']
+    for bad in [[prop,root],[prop,root,dict(free,path=[[0,0,0,-.25,1,0,0]])],
+                [prop,root,dict(free,path=[[0,-.25,0,0,1,0,0]])],
+                [prop,root,dict(free,path=[[0,3,0,0,1,0,0]])],
+                [prop,root,dict(right,joint=dict(hinge,parent=prop['id']))],
+                [dict(prop,joint=hinge),root,right],
+                [dict(prop,hold=dict(contact,end=4)),root,right],
+                [dict(prop,hold=dict(contact,b=dict(contact['b'],source=prop['id']))),root,right],
+                [dict(prop,hold=dict(contact,b=dict(contact['b'],grip=[0,.5]))),root,right]]:
+        try:
+            stage(pixels,0,*bad)
+        except Fault:
+            pass
+        else:
+            raise AssertionError('Unsatisfied or ambiguous E04 two-socket constraint accepted')
     # One metric E03 triangle and a computed camera-depth page. A closer
     # layer covers it; a farther layer and the learned background do not.
     import struct

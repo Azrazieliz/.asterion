@@ -17,6 +17,9 @@ pub(in super::super) fn reserve(q:&Value,stride:usize)->Result<u64>{
     for row in items{
         bytes=bytes.checked_add(product(&[path(row)?.len(),96])?).ok_or("E_LIMIT: E04 motion keys")?;
         bytes=bytes.checked_add(product(&[pulse::count(row)?,64])?).ok_or("E_LIMIT: E04 cue frames")?;
+        if row.get("hold").is_some(){
+            bytes=bytes.checked_add(std::mem::size_of::<hold::Constraint>()+4096).ok_or("E_LIMIT: E04 contact record")?;
+        }
     }
     Ok(u64::try_from(bytes)?)
 }
@@ -64,6 +67,7 @@ impl Movement{
 struct Plane{
     index:usize,id:String,digest:String,art:Vec<u8>,light:bool,motion:Movement,
     pose:joints::Transform,gain:f64,joint:Option<joints::Link>,proof:joints::MotionProof,
+    hold:Option<Box<hold::Constraint>>,
     sampled:u64,unblocked:u64,first:Option<usize>,last:Option<usize>,
 }
 impl Plane{
@@ -80,7 +84,7 @@ impl Plane{
         let digest=format!("{:x}",Sha256::digest(&art));
         if operative::field(row,"sha256")?!=digest{return Err("E_IDENTITY: staged plate changed".into())}
         let pose=joints::Transform::from(motion.path[0].channels);
-        Ok(Self{index,id:id.to_owned(),digest,art,light,motion,joint,pose,proof:Default::default(),
+        Ok(Self{index,id:id.to_owned(),digest,art,light,motion,joint,pose,proof:Default::default(),hold:None,
             gain:1.,sampled:0,unblocked:0,first:None,last:None})
     }
 
@@ -101,12 +105,28 @@ impl Stage{
     pub(super) fn read(q:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
         if q.get("layers").is_none(){return Ok(Self::default())}
         let items=rows(q)?;
-        let mut used=std::collections::BTreeSet::new();
+        let mut used=std::collections::BTreeMap::new();
         let mut layers=Vec::new();layers.try_reserve_exact(items.len())?;
         for (index,row) in items.iter().enumerate(){
             let layer=Plane::read(q,index,row,stride,duration,nearest,b)?;
-            if !used.insert(layer.id.clone()){return Err("E_IDENTITY: repeated E04 entity in a shot".into())}
+            if used.insert(layer.id.clone(),index).is_some(){return Err("E_IDENTITY: repeated E04 entity in a shot".into())}
             layers.push(layer);
+        }
+        for (i,row) in items.iter().enumerate(){
+            if let Some(link)=&layers[i].joint{
+                if used.get(&link.parent).is_some_and(|&p|items[p].get("hold").is_some()){
+                    return Err("E_GEOMETRY: held prop cannot drive a hinge".into())
+                }
+            }
+            if let Some(value)=row.get("hold"){
+                b.check()?;b.charge(2048,0)?;
+                if layers[i].joint.is_some(){return Err("E_GEOMETRY: competing E04 contact and hinge".into())}
+                let constraint=hold::Constraint::read(value,duration,&used)?;
+                if constraint.sources.iter().any(|&p|items[p].get("hold").is_some()){
+                    return Err("E_GEOMETRY: both E04 holders must move independently of the prop".into())
+                }
+                layers[i].hold=Some(Box::new(constraint));
+            }
         }
         let chain=if layers.iter().any(|p|p.joint.is_some()){
             joints::order(layers.iter().map(|p|(p.id.clone(),p.joint.as_ref().map(|j|j.parent.clone()))),b)?
@@ -126,6 +146,16 @@ impl Stage{
             let parent=ancestor.map(|p|self.layers[p].pose);
             if parent.is_some(){b.charge(1024,0)?;b.check()?;}
             self.layers[i].advance(at,parent,aspect,b)?;
+        }
+        // A held prop is a leaf. Both holders, including swinging parts of
+        // the same rig, have reached their final world poses by this point.
+        for i in 0..self.layers.len(){
+            let Some(link)=&self.layers[i].hold else{continue};
+            let peers=link.sources.map(|j|self.layers[j].pose);
+            let prop=&mut self.layers[i];
+            if let Some(hold)=&mut prop.hold{
+                hold.apply(&mut prop.pose,peers,aspect,at,b)?;
+            }
         }
         // A stable tie uses the explicit stack order (later is nearer).
         let planes=&self.layers;
@@ -188,6 +218,7 @@ impl Stage{
                 result["joint"]=v.proof.record(link);
                 if let Some(record)=link.swing(){result["swing"]=record;}
             }
+            if let Some(hold)=v.hold{result["hold"]=hold.evidence()}
             if let Some(pulse)=v.motion.pulse{result["pulse"]=pulse.evidence()}
             result
         }).collect())
