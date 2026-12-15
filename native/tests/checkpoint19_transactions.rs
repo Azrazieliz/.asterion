@@ -458,7 +458,11 @@ fn fresh_rollback_cannot_drop_required_historical_evidence()->Result<()>{
     let target=signed.manifest.digest()?;
     writer.commit(signed,|m|file.trust.authorize(m),&cancel)?;drop(writer);
     resign(&mut p,target)?;
+    // Denied admission, a new signed proposal and its subsequent signed
+    // decision are separate host operations, each with a fresh finite grant.
+    let mut b=Budget::new(transaction_limits(),&cancel);
     let vote=journal.prepare(&p,&authority,&mut b)?;
+    let mut b=Budget::new(transaction_limits(),&cancel);
     let published=journal.decide_bounded(&decision(&p,&vote,&file,Decision::Commit)?,&authority,&mut b)?;
     assert_eq!(published.heads[&namespace],target.to_string());
     let restored=Reader::open_revision(&file.path,ReadLimits::default(),target,|m|file.trust.authorize(m))?;
@@ -536,8 +540,12 @@ fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordi
     let mut aa=admission(&[&a,&b],&a);aa.participant="store-a".into();
     let mut ab=admission(&[&a,&b],&a);ab.participant="store-b".into();
     let cancel=AtomicBool::new(false);let mut limits=Limits::default();limits.work=200_000_000;
+    // The two independently authorized participants have independent work
+    // budgets, exactly as their later request boundaries do.
     let mut budget=Budget::new(limits.clone(),&cancel);
-    let va=ja.prepare(&pa,&aa,&mut budget)?;let vb=jb.prepare(&pb,&ab,&mut budget)?;
+    let va=ja.prepare(&pa,&aa,&mut budget)?;
+    let mut budget=Budget::new(limits.clone(),&cancel);
+    let vb=jb.prepare(&pb,&ab,&mut budget)?;
     let votes=BTreeMap::from([("store-a".to_owned(),va.clone()),("store-b".to_owned(),vb.clone())]);
     let receipt=|vote:&str|->Result<Value>{
         let mut r=DecisionReceipt{transaction:"remote-common".into(),proposal_digest:vote.into(),coordinator:a.namespace.to_string(),
