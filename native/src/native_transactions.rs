@@ -855,7 +855,13 @@ pub(crate) fn coherent_session_state(configuration:&Value,trust:&TrustedKeys,par
         independent_evaluators:authorities("independentEvaluators")?,participant:participant.into()};
     coherent_state(configuration,&root,None,b)
 }
-fn request_limits(q:&Value)->Result<Limits>{Ok(q.get("budget").map(<Limits as serde::Deserialize>::deserialize).transpose()?.unwrap_or_default())}
+fn request_limits(q:&Value)->Result<Limits>{
+    // Exact transaction admission reopens signed manifests under the same
+    // metered operation budget. Use the existing signed-operation default
+    // only when the caller did not provide an explicit, authoritative grant.
+    Ok(q.get("budget").map(<Limits as serde::Deserialize>::deserialize).transpose()?
+        .unwrap_or_else(Limits::signed_construction))
+}
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let mut limits=request_limits(q)?;let _admission=crate::host::admit_typed_operation(q,&mut limits)?;
     request_admitted(q,cancel,limits)

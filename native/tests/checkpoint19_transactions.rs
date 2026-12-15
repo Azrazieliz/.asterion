@@ -8,6 +8,11 @@ use ed25519_dalek::{SigningKey,Signer};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::atomic::AtomicBool};
 
+// These scenarios intentionally combine several independently metered signed
+// opens, admission attempts and decisions. Keep read/output/memory ceilings
+// unchanged so the intended denial axis, not an earlier signature, is tested.
+fn transaction_limits()->Limits{Limits{work:500_000_000,..Limits::default()}}
+
 struct Fixture{path:PathBuf,key:SigningKey,namespace:NamespaceId,object:SemanticId,
     old:Digest,new:Digest,old_record:Digest,trust:TrustedKeys}
 fn fixture(path:&Path,byte:u8)->Result<Fixture>{fixture_with_evidence(path,byte,false)}
@@ -72,7 +77,7 @@ fn write_skew_is_rejected_before_publication_and_old_snapshots_remain_readable()
     let authority=admission(&[&a,&b],&a);let journal=Journal::open(root.path().join("heads"))?;
     journal.initialize(BTreeMap::from([(a.namespace.to_string(),a.old.to_string()),(b.namespace.to_string(),b.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;let pa=proposal("consume-a",parent.clone(),&a,&[&a,&b],&a)?;let pb=proposal("consume-b",parent.clone(),&b,&[&a,&b],&a)?;
-    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(transaction_limits(),&cancel);
     let vote=journal.prepare(&pa,&authority,&mut budget)?;
     assert!(journal.prepare(&pb,&authority,&mut budget).is_err());
     assert_eq!(journal.current()?,parent);
@@ -92,7 +97,7 @@ fn a_missing_coordinator_decision_blocks_and_an_authorized_abort_releases_reserv
     let authority=admission(&[&file],&file);let path=root.path().join("journal");let journal=Journal::open(&path)?;
     journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;let p=proposal("interrupted-prepare",parent.clone(),&file,&[&file],&file)?;
-    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(transaction_limits(),&cancel);
     let vote=journal.prepare(&p,&authority,&mut budget)?;drop(journal);
     let recovered=Journal::open(&path)?;let pending=recovered.recover(&authority)?;
     assert_eq!(pending[0]["status"],"prepared_pending_decision");assert_eq!(recovered.current()?,parent);
@@ -111,7 +116,7 @@ fn undeclared_changes_and_absent_retention_bytes_do_not_pass_admission()->Result
     let wrong=SemanticId::mint(file.namespace)?.to_string();p.writes.insert(file.namespace.to_string(),BTreeSet::from([wrong]));
     let mut body=serde_json::to_value(&p)?;body.as_object_mut().ok_or("proposal object")?.remove("authority");
     p.authority=json!({"grants":[{"namespace":file.namespace.to_string(),"proof":proof(&file.key,"transaction-proposal",&body)?}]});
-    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(transaction_limits(),&cancel);
     assert!(authority.authorize(&p,&mut budget).is_err());
     assert!(authority.verify_closure(&file.namespace.to_string(),&file.new.to_string(),&BTreeSet::from(["00".repeat(32)]),&mut budget).is_err());
     Ok(())
@@ -137,16 +142,20 @@ fn cancelled_or_exhausted_admission_never_prepares_or_publishes()->Result<()>{
     let authority=admission(&[&file],&file);let journal=Journal::open(root.path().join("journal"))?;
     journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;let p=proposal("bounded-prepare",parent.clone(),&file,&[&file],&file)?;
-    let cancellation=AtomicBool::new(true);let mut cancelled=Budget::new(Limits::default(),&cancellation);
+    let cancellation=AtomicBool::new(true);let mut cancelled=Budget::new(transaction_limits(),&cancellation);
     assert!(journal.prepare(&p,&authority,&mut cancelled).is_err());assert!(journal.prepared(&p.id)?.is_none());assert_eq!(journal.current()?,parent);
-    let cancel=AtomicBool::new(false);let mut grant=Limits::default();grant.read_bytes=31;
+    let cancel=AtomicBool::new(false);
+    let mut insufficient_work=Budget::new(Limits::default(),&cancel);
+    assert!(journal.prepare(&p,&authority,&mut insufficient_work).unwrap_err().to_string().contains("native query budget (work:"));
+    assert!(journal.prepared(&p.id)?.is_none());assert_eq!(journal.current()?,parent);
+    let mut grant=transaction_limits();grant.read_bytes=31;
     let mut tiny=Budget::new(grant,&cancel);assert!(journal.prepare(&p,&authority,&mut tiny).is_err());assert!(journal.prepared(&p.id)?.is_none());
-    let mut sufficient=Budget::new(Limits::default(),&cancel);let vote=journal.prepare(&p,&authority,&mut sufficient)?;
+    let mut sufficient=Budget::new(transaction_limits(),&cancel);let vote=journal.prepare(&p,&authority,&mut sufficient)?;
     assert!(sufficient.read_bytes>32+112);assert!(sufficient.work>1);
-    let mut cancelled=Budget::new(Limits::default(),&cancellation);
+    let mut cancelled=Budget::new(transaction_limits(),&cancellation);
     assert!(journal.decide_bounded(&decision(&p,&vote,&file,Decision::Commit)?,&authority,&mut cancelled).is_err());
     assert_eq!(journal.current()?,parent);
-    let mut sufficient=Budget::new(Limits::default(),&cancel);
+    let mut sufficient=Budget::new(transaction_limits(),&cancel);
     assert_eq!(journal.decide_bounded(&decision(&p,&vote,&file,Decision::Abort)?,&authority,&mut sufficient)?,parent);Ok(())
 }
 
@@ -174,7 +183,7 @@ fn joint_current_resolution_blocks_partial_delivery_and_requires_both_actual_sou
     ja.initialize(BTreeMap::from([(a.namespace.to_string(),a.old.to_string())]),|_|Ok(()))?;jb.initialize(BTreeMap::from([(b.namespace.to_string(),b.old.to_string())]),|_|Ok(()))?;
     let pa=proposal("joint-current",ja.current()?,&a,&[&a],&a)?;let pb=proposal("joint-current",jb.current()?,&b,&[&b],&a)?;
     let mut aa=admission(&[&a,&b],&a);aa.participant="store-a".into();let mut ab=admission(&[&a,&b],&a);ab.participant="store-b".into();
-    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);let va=ja.prepare(&pa,&aa,&mut budget)?;let vb=jb.prepare(&pb,&ab,&mut budget)?;
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(transaction_limits(),&cancel);let va=ja.prepare(&pa,&aa,&mut budget)?;let vb=jb.prepare(&pb,&ab,&mut budget)?;
     let votes=BTreeMap::from([("store-a".to_owned(),va.clone()),("store-b".to_owned(),vb.clone())]);
     let common=json!({"transaction":"joint-current","decision":"commit","proposals":votes,"votes":votes});
     ja.record_coordinator("joint-current",&json!({"coordinator":a.namespace.to_string(),"body":common,"proof":proof(&a.key,"coordinator-decision",&common)?}))?;
@@ -204,7 +213,7 @@ fn legacy_prepare_without_retention_cannot_vote_or_commit_until_exact_replay()->
     let path=root.path().join("journal");let journal=Journal::open(&path)?;let authority=admission(&[&file],&file);
     journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;let p=proposal("lost-retention",parent.clone(),&file,&[&file],&file)?;
-    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(transaction_limits(),&cancel);
     let digest=journal.prepare(&p,&authority,&mut b)?;
     // Older builds could expose prepare before creating the retention record.
     std::fs::remove_file(path.join("retain-lost-retention.json"))?;drop(journal);
@@ -226,7 +235,7 @@ fn interrupted_pointer_intent_rebases_only_disjoint_heads_before_roll_forward()-
     journal.initialize(BTreeMap::from([(file_a.namespace.to_string(),file_a.old.to_string()),(file_b.namespace.to_string(),file_b.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;let a=proposal("before-replace",parent.clone(),&file_a,&[&file_a],&file_a)?;
     let b=proposal("other-owner",parent.clone(),&file_b,&[&file_b],&file_a)?;
-    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(transaction_limits(),&cancel);
     let da=journal.prepare(&a,&authority,&mut budget)?;let db=journal.prepare(&b,&authority,&mut budget)?;
     let commit_a=decision(&a,&da,&file_a,Decision::Commit)?;
     // Independent fault cuts: exact signed decision and old temporary intent
@@ -253,7 +262,7 @@ fn completion_history_survives_another_commit_after_pointer_replacement()->Resul
     journal.initialize(BTreeMap::from([(file_a.namespace.to_string(),file_a.old.to_string()),(file_b.namespace.to_string(),file_b.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;let a=proposal("visible-unfinished",parent.clone(),&file_a,&[&file_a],&file_a)?;
     let b=proposal("later-independent",parent,&file_b,&[&file_b],&file_a)?;
-    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(transaction_limits(),&cancel);
     let da=journal.prepare(&a,&authority,&mut budget)?;let db=journal.prepare(&b,&authority,&mut budget)?;
     let receipt_a=decision(&a,&da,&file_a,Decision::Commit)?;
     let historical=journal.decide(&receipt_a,&authority)?;
@@ -281,7 +290,7 @@ fn visible_commit_recovery_repairs_only_its_exact_completion_after_coordinator_r
     journal.initialize(BTreeMap::from([(a.namespace.to_string(),a.old.to_string()),
         (b.namespace.to_string(),b.old.to_string())]),|_|Ok(()))?;
     let cancel=AtomicBool::new(false);
-    let mut budget=Budget::new(Limits::default(),&cancel);
+    let mut budget=Budget::new(transaction_limits(),&cancel);
     let p=proposal("visible-before-revocation",journal.current()?,&a,&[&a],&coordinator)?;
     let vote=journal.prepare(&p,&authority,&mut budget)?;
     let receipt=decision(&p,&vote,&coordinator,Decision::Commit)?;
@@ -320,7 +329,7 @@ fn signed_local_delivery_rolls_forward_only_after_its_exact_common_decision()->R
     let path=root.path().join("journal");let journal=Journal::open(&path)?;let mut authority=admission(&[&file],&file);
     journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;let p=proposal("local-common-cut",parent.clone(),&file,&[&file],&file)?;
-    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(transaction_limits(),&cancel);
     let digest=journal.prepare(&p,&authority,&mut b)?;
     let r=decision(&p,&digest,&file,Decision::Commit)?;
     // Cut after durable local delivery, before the coordinator writes COMMIT.
@@ -357,7 +366,7 @@ fn revoked_writer_cannot_turn_an_existing_prepare_into_a_first_commit()->Result<
     journal.initialize(BTreeMap::from([(owner.namespace.to_string(),owner.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;
     let p=proposal("writer-revoked-after-prepare",parent.clone(),&owner,&[&owner],&coordinator)?;
-    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(transaction_limits(),&cancel);
     let digest=journal.prepare(&p,&authority,&mut b)?;
     authority.trust.revoked.insert(owner.key.verifying_key().to_bytes());
     let commit=decision(&p,&digest,&coordinator,Decision::Commit)?;
@@ -383,7 +392,7 @@ fn rollback_requires_new_signed_revision_with_current_parent_and_retained_lineag
     };
     let mut p=proposal("guarded-rollback",parent.clone(),&file,&[],&file)?;
     p.heads.insert(namespace.clone(),file.old.to_string());resign(&mut p)?;
-    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(transaction_limits(),&cancel);
     assert!(journal.prepare(&p,&authority,&mut b).unwrap_err().to_string().contains("exact published head"));
     assert_eq!(journal.current()?,parent);
     let old=Reader::open_revision(&file.path,ReadLimits::default(),file.old,|m|file.trust.authorize(m))?;
@@ -464,7 +473,7 @@ fn journal_storage_denial_leaves_no_visible_vote_and_retry_counts_only_new_bytes
     let path=root.path().join("journal");let journal=Journal::open(&path)?;let authority=admission(&[&file],&file);
     journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;let p=proposal("bounded-journal",parent.clone(),&file,&[&file],&file)?;
-    let cancel=AtomicBool::new(false);let mut limits=Limits::default();
+    let cancel=AtomicBool::new(false);let mut limits=transaction_limits();
     let expected_retention=operative::canonical(&json!({"roots":p.retention_roots}))?.len() as u64;
     limits.output_bytes=expected_retention;
     let mut tiny=Budget::new(limits,&cancel);
@@ -473,7 +482,7 @@ fn journal_storage_denial_leaves_no_visible_vote_and_retry_counts_only_new_bytes
     assert!(tiny.work>0&&tiny.read_bytes>0);
     assert_eq!(journal.current()?,parent);
     assert!(journal.prepared(&p.id)?.is_none());
-    let mut retry=Budget::new(Limits::default(),&cancel);
+    let mut retry=Budget::new(transaction_limits(),&cancel);
     let digest=journal.prepare(&p,&authority,&mut retry)?;
     assert_eq!(retry.output_bytes,std::fs::metadata(path.join("prepare-bounded-journal.json"))?.len());
     assert_eq!(journal.prepare(&p,&authority,&mut retry)?,digest);
@@ -490,7 +499,7 @@ fn report_exhaustion_after_roll_forward_preserves_exact_durable_completion()->Re
     journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
     let parent=journal.current()?;
     let p=proposal("recover-report-budget",parent.clone(),&file,&[&file],&file)?;
-    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(transaction_limits(),&cancel);
     let digest=journal.prepare(&p,&authority,&mut b)?;
     let r=decision(&p,&digest,&file,Decision::Commit)?;
     std::fs::write(path.join("decision-recover-report-budget.json"),operative::canonical(&serde_json::to_value(&r)?)?)?;
@@ -501,7 +510,7 @@ fn report_exhaustion_after_roll_forward_preserves_exact_durable_completion()->Re
         +operative::canonical(&json!({"vector":hash}))?.len()
         +operative::canonical(&json!({"decision":"commit","proposal":digest,"vector":hash}))?.len();
     // Exactly the write bytes plus the reserved short notice; full report is denied.
-    let mut limits=Limits::default();limits.output_bytes=needed as u64+512;
+    let mut limits=transaction_limits();limits.output_bytes=needed as u64+512;
     let reports=journal.recover_bounded(&authority,&mut Budget::new(limits,&cancel))?;
     assert_eq!(reports[0]["status"],"recovery_report_deferred");
     assert_eq!(reports[0]["durableCompletion"],true);
