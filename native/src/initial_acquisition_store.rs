@@ -84,12 +84,19 @@ impl Grant {
             "spans",
             !self.verify,
         )?;
-        if work.root != self.root || work.storage_footprint(b)?.bytes > self.maximum {
+        if work.root != self.root {
+            return Err("E_INTEGRITY: acquired journal root changed".into());
+        }
+        if work.storage_footprint(b)?.bytes > self.maximum {
             return Err("E_RESOURCE_EXHAUSTED: private job storage".into());
         }
         Ok(work)
     }
 }
+
+// Existing V2 signed wire maximum. The sample's tensor envelope, source
+// checks and the process's live parser workspace remain separate grants.
+const SAMPLE_WIRE:u64=4<<20;
 
 pub(super) fn check_reference(row: &Value) -> Result<()> {
     exact(row, &["stage", "evidence", "sampleSha256", "sampleBytes"])?;
@@ -97,9 +104,9 @@ pub(super) fn check_reference(row: &Value) -> Result<()> {
     if digest == Digest::default()
         || row["sampleBytes"]
             .as_u64()
-            .is_none_or(|n| n == 0 || n > 4 << 20)
+            .is_none_or(|n| n == 0 || n > SAMPLE_WIRE)
     {
-        return Err("E_LIMIT: bounded immutable sample reference".into());
+        return Err("E_TYPE: bounded immutable sample reference".into());
     }
     Ok(())
 }
@@ -325,22 +332,48 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
 }
 
 pub(super) fn read(work: &Work, index: &Value, b: &mut Budget<'_>) -> Result<Vec<u8>> {
+    check_reference(index)?;
     let sha = operative::field(index, "sampleSha256")?;
     let bytes = index["sampleBytes"].as_u64().ok_or("E_TYPE: sample size")?;
     let path = work.root.join(format!("sample-{sha}.json"));
     let meta = fs::symlink_metadata(&path)?;
-    if !meta.file_type().is_file() || meta.len() != bytes || bytes > b.limits.memory_bytes / 2 {
+    if !meta.file_type().is_file() || meta.len() != bytes {
         return Err("E_INTEGRITY: selected sample changed type or size".into());
     }
+    if bytes > b.limits.memory_bytes / 2 {
+        return Err("E_RESOURCE_EXHAUSTED: signed sample read window".into());
+    }
     b.charge(bytes * 3, bytes + 1)?;
-    let file = File::open(path)?;
+    let mut file = File::open(path)?;
     let mut buffer = Vec::new();
-    buffer.try_reserve_exact(bytes as usize + 1)?;
-    file.take(bytes + 1).read_to_end(&mut buffer)?;
-    if buffer.len() as u64 != bytes || format!("{:x}", Sha256::digest(&buffer)) != sha {
+    buffer.try_reserve_exact(bytes as usize)
+        .map_err(|_|"E_RESOURCE_EXHAUSTED: signed sample buffer")?;
+    buffer.resize(bytes as usize,0u8);
+    let mut hash=Sha256::new();
+    for block in buffer.chunks_mut(64<<10){
+        b.charge(0,0)?;
+        file.read_exact(block)?;
+        hash.update(&*block);
+    }
+    let mut extra=[0u8;1];
+    if file.read(&mut extra)?!=0 || format!("{:x}",hash.finalize())!=sha {
         return Err("E_INTEGRITY: mismatched signed sample digest".into());
     }
     Ok(buffer)
+}
+
+fn read_parsed(work:&Work,index:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let raw=read(work,index,b)?;
+    // Charge both the live wire and strict parsed representation until
+    // ownership has passed. Only the parsed object's charge survives.
+    let wire=u64::try_from(raw.capacity())?;
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(wire)
+        .ok_or("E_RESOURCE_EXHAUSTED: signed sample wire")?;
+    let parsed=parse(&raw,b);
+    drop(raw);
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_add(wire)
+        .ok_or("E_LIMIT: signed sample wire release")?;
+    parsed
 }
 
 pub(super) fn verify(
@@ -423,7 +456,7 @@ impl Window {
             let item = refs
                 .get(usize::try_from(ordinal)?)
                 .ok_or("E_TYPE: sample ordinal")?;
-            let mut sample = parse(&read(&work, item, b)?, b)?;
+            let mut sample = read_parsed(&work,item,b)?;
             geometry::project(request, corpus, &mut sample, b)?;
             voice::project(request, corpus, &mut sample, b)?;
             recognition::project(request, &mut sample, b)?;
@@ -476,4 +509,29 @@ impl Window {
             store,
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn verified_sample_pressure_is_not_a_damaged_source(){
+    use std::sync::atomic::AtomicBool;
+    let folder=tempfile::tempdir().unwrap();
+    let work=Work::open(&json!({"journal":folder.path(),"maximumJournalBytes":8388608,
+        "maximumStateBytes":4194304}),"spans",true).unwrap();
+    let raw=serde_json::to_vec(&json!({"example":"a".repeat((1<<20)+17)})).unwrap();
+    let sha=format!("{:x}",Sha256::digest(&raw));
+    let path=work.root.join(format!("sample-{sha}.json"));
+    let row=json!({"stage":"stage-0","evidence":[],"sampleSha256":sha,"sampleBytes":raw.len()});
+    fs::write(&path,&raw).unwrap();
+    let cancel=AtomicBool::new(false);
+    let mut limits=operative::Limits::default();
+    limits.memory_bytes=raw.len() as u64;
+    let mut tight=Budget::new(limits,&cancel);
+    assert!(read(&work,&row,&mut tight).unwrap_err().to_string().starts_with("E_RESOURCE_EXHAUSTED:"));
+    let mut normal=Budget::new(operative::Limits::default(),&cancel);
+    assert_eq!(read(&work,&row,&mut normal).unwrap(),raw);
+    fs::write(&path,b"changed").unwrap();
+    assert!(read(&work,&row,&mut tight).unwrap_err().to_string().starts_with("E_INTEGRITY:"));
+    let mut malformed=row;malformed["sampleBytes"]=json!(SAMPLE_WIRE+1);
+    assert!(check_reference(&malformed).unwrap_err().to_string().starts_with("E_TYPE:"));
 }

@@ -112,3 +112,83 @@ pub(super) fn forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pag
         Ok(true)
     })
 }
+
+/// Geometry supplied by the existing adjoint router. The writable block
+/// never aliases another graph edge; aliased groups retain ordered scatter.
+pub(super) struct Adjoint {
+    pub batch:usize,pub row:usize,pub col:usize,pub inner:usize,
+    pub available:usize,pub reduction:usize,pub m:usize,pub k:usize,pub n:usize,
+}
+
+pub(super) fn backward(op:&str,arg:usize,start:usize,run:Adjoint,p:&mut Pages<'_>,
+                       gradient:usize,prior:Option<usize>,b:&mut Budget,c:&AtomicBool)
+                       ->Result<Option<(usize,Vec<f64>)>>{
+    let Adjoint{batch,row,col,inner,available,reduction,m,k,n}=run;
+    let batched=op=="batch_matmul";
+    let cells=usize::try_from(b.max_bytes.saturating_sub(b.live_bytes).saturating_sub(128<<10)/8)
+        .unwrap_or(usize::MAX);
+    let lanes=available.min(cells/2);
+    if lanes==0{return Ok(None);}
+    let band=if arg==0&&batched{reduction.min(cells-lanes)}else{0};
+    b.with_live_scope(|b|{
+        b.reserve(((lanes+band) as u64).checked_mul(8).ok_or("E_LIMIT: CPU matrix adjoint window")?)?;
+        let mut sums=Vec::new();sums.try_reserve_exact(lanes)?;
+        if let Some(operand)=prior{
+            // Combining a fresh gradient with the old one afterward is not
+            // equivalent to accumulating directly into these exact lanes.
+            append(p,operand,start,lanes,&mut sums,b,c)?;
+        }else{sums.resize(lanes,0.0);}
+        let work=(lanes as u64).checked_mul(reduction as u64).and_then(|x|x.checked_mul(3))
+            .ok_or("E_LIMIT: CPU matrix adjoint terms")?;
+        let clock=std::time::Instant::now();
+        if arg==0&&batched{
+            if band==0{return Err("E_INVARIANT: empty adjoint source band".into());}
+            let mut upstream=Vec::new();upstream.try_reserve_exact(band)?;
+            for base in (0..reduction).step_by(band){
+                let width=band.min(reduction-base);
+                upstream.clear();
+                append(p,gradient,(batch*m+row)*n+base,width,&mut upstream,b,c)?;
+                for (lane,sum) in sums.iter_mut().enumerate(){
+                    let offset=(batch*k+inner+lane)*n+base;
+                    let mut done=0;
+                    while done<width{
+                        let weights=p.window(1,offset+done,b,c)?;
+                        let take=weights.len().min(width-done).min(POLL);
+                        count_work(take,3,b,c)?;
+                        for (&g,&w) in upstream[done..done+take].iter().zip(&weights[..take]){
+                            *sum+=g*w;
+                        }
+                        done+=take;
+                    }
+                }
+            }
+        }else{
+            // Linear input and weight gradients, batched right operands and
+            // bias all have a contiguous destination axis for a single
+            // reduction term. Visit that entire row before advancing.
+            for term in 0..reduction{
+                let (operand,offset,left,right)=match(arg,batched){
+                    (0,false)=>(1,term*k+inner,Some(p.get(gradient,row*n+term,b,c)?),None),
+                    (1,false)=>(0,term*k+inner,Some(p.get(gradient,term*n+col,b,c)?),None),
+                    (1,true)=>(gradient,(batch*m+term)*n+col,None,Some(p.get(0,(batch*m+term)*k+inner,b,c)?)),
+                    (2,false)=>(gradient,term*n+col,None,None),
+                    _=>return Err("E_INVARIANT: CPU matrix adjoint argument".into()),
+                };
+                let mut done=0;
+                while done<lanes{
+                    let values=p.window(operand,offset+done,b,c)?;
+                    let take=values.len().min(lanes-done).min(POLL);
+                    count_work(take,3,b,c)?;
+                    for (sum,&v) in sums[done..done+take].iter_mut().zip(&values[..take]){
+                        *sum+=if let Some(g)=left{g*v}else if let Some(x)=right{v*x}else{v};
+                    }
+                    done+=take;
+                }
+            }
+        }
+        if sums.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: ordered tiled matrix adjoint".into());}
+        b.charge(0,c)?;
+        b.acceleration.record_reference(op,"backward",clock.elapsed().as_nanos().min(u64::MAX as u128)as u64,work);
+        Ok(Some((lanes,sums)))
+    })
+}

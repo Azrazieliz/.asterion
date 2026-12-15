@@ -373,18 +373,23 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
 fn matrix_adjoint_run(op:&str,arg:usize,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,gi:usize,pi:Option<usize>,attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<f64>)>{
     let batched=op=="batch_matmul";
     let(m,k,n)=if batched{(s[0][1],s[0][2],s[1][2])}else{(extent(&s[0])?/s[1][1],s[1][1],s[1][0])};
-    let(batch,row,col,inner,lanes,reduction)=match(arg,batched){
-        (0,_)=>{let batch=start/(m*k);let row=start/k%m;let inner=start%k;(batch,row,0,inner,(k-inner).min(count).min(128),n)},
-        (1,false)=>{let col=start/k;let inner=start%k;(0,0,col,inner,(k-inner).min(count).min(128),m)},
-        (1,true)=>{let batch=start/(k*n);let inner=start/n%k;let col=start%n;(batch,0,col,inner,(n-col).min(count).min(128),m)},
-        (2,false)=>(0,0,start,0,(n-start).min(count).min(128),m),
+    let(batch,row,col,inner,available,reduction)=match(arg,batched){
+        (0,_)=>{let batch=start/(m*k);let row=start/k%m;let inner=start%k;(batch,row,0,inner,(k-inner).min(count),n)},
+        (1,false)=>{let col=start/k;let inner=start%k;(0,0,col,inner,(k-inner).min(count),m)},
+        (1,true)=>{let batch=start/(k*n);let inner=start/n%k;let col=start%n;(batch,0,col,inner,(n-col).min(count),m)},
+        (2,false)=>(0,0,start,0,(n-start).min(count),m),
         _=>return Err("E_INVARIANT: tiled adjoint argument".into())
     };
+    let lanes=available.min(128); // Device tile shape; not a CPU strip limit.
     if lanes==0{return Err("E_INVARIANT: tiled adjoint progress".into());}
     let remaining=b.max_bytes.saturating_sub(b.live_bytes);
     let tile=((remaining.saturating_sub(3<<20)/64)/(lanes as u64+1)).min(1024).min(reduction as u64)as usize;
     let accelerated=b.acceleration.has_device_route(op,"backward")&&tile>0;
     if !accelerated&&b.acceleration.requires_device(op,"backward"){return Err("E_RESOURCE_EXHAUSTED: mandatory matrix adjoint tile memory".into());}
+    if !accelerated{
+        let geometry=matrix_cpu::Adjoint{batch,row,col,inner,available,reduction,m,k,n};
+        if let Some(result)=matrix_cpu::backward(op,arg,start,geometry,p,gi,pi,b,c)?{return Ok(result);}
+    }
     let tile=if accelerated{tile}else{reduction.min(1024).max(1)};
     b.with_live_scope(|b|{
         b.reserve((lanes as u64).checked_mul(32).ok_or("E_LIMIT: matrix adjoint lanes")?)?;
@@ -455,6 +460,12 @@ fn matrix_reverse(store:&dyn CheckpointStorage,op:&str,records:&[Value],output:&
     if integers(&g["shape"])?!=output{return Err("E_MODEL: matrix upstream shape".into());}
     let mut result=Vec::new();for(group,(shape,prior))in groups.iter().enumerate(){
         let arg=mapping.iter().position(|v|*v==Some(group)).ok_or("E_INVARIANT: matrix adjoint group")?;
+        if s.get(arg)!=Some(shape){return Err("E_MODEL: matrix adjoint destination shape".into());}
+        if let Some(previous)=prior{
+            if previous["dtype"]!="f64le"||integers(&previous["shape"])?.as_slice()!=shape.as_slice(){
+                return Err("E_INTEGRITY: matrix adjoint predecessor topology".into());
+            }
+        }
         let record=b.with_live_scope(|b|{
             let mut refs=records.iter().collect::<Vec<_>>();let gi=refs.len();refs.push(g);
             let pi=prior.map(|v|{let i=refs.len();refs.push(v);i});let mut p=Pages::new(store,&refs,b,c)?;

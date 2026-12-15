@@ -1023,6 +1023,23 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         Ok(())
     })?;}
     b.with_live_scope(|b|{
+        // A separately accumulated dW would lose the final term entirely.
+        // Each prior lane must participate before the very first product.
+        let cols=257;
+        let x=Tensor::new(vec![2,cols],vec![1.0;2*cols])?;
+        let w=Tensor::new(vec![1,cols],vec![0.5;cols])?;
+        let records=[&x,&w].into_iter().map(|t|b.with_live_scope(|b|store.save_f32(t,b,c))).collect::<Result<Vec<_>>>()?;
+        let grad=b.with_live_scope(|b|store.save_f64(&[1.0e30,1.0],&[2,1],b,c))?;
+        let prior=b.with_live_scope(|b|store.save_f64(&vec![-1.0e30;cols],&w.shape,b,c))?;
+        let result=b.with_live_scope(|b|paged::run_backward(store,"linear",&records,&[2,1],&grad,&json!({}),
+            &[(w.shape.clone(),Some(&prior))],&[None,Some(0)],b,c))?;
+        assert!(store.load_f64(&result[0],&w.shape,b,c)?.iter().all(|x|x.to_bits()==1.0f64.to_bits()));
+        let mut wrong=prior.clone();wrong["shape"]=json!([cols,1]);
+        assert!(b.with_live_scope(|b|paged::run_backward(store,"linear",&records,&[2,1],&grad,&json!({}),
+            &[(w.shape.clone(),Some(&wrong))],&[None,Some(0)],b,c)).is_err());
+        Ok(())
+    })?;
+    b.with_live_scope(|b|{
         let t=tensor(vec![2,3])?;let g=vec![0.25f64;6];let attrs=json!({});
         let r=b.with_live_scope(|b|store.save_f32(&t,b,c))?;let upstream=b.with_live_scope(|b|store.save_f64(&g,&t.shape,b,c))?;
         let initial=vec![0.125f64;6];let prior=b.with_live_scope(|b|store.save_f64(&initial,&t.shape,b,c))?;
