@@ -1,7 +1,8 @@
 //! Select the unique actual finite load-bearing source corner over each
 //! retained phase, rather than treating an authored example anchor as a
 //! perpetual closest feature. No sampled closeness gives contact authority.
-use super::super::{self as mechanics,bytes,collision,continuous::Path,expression,metric,real,size,vector,Budget,Result,Value};
+use crate::owned_mechanics as mechanics;
+use super::super::{bytes,collision,continuous::Path,expression,metric,real,size,vector,Budget,Result,Value};
 use super::{AtomicBool,BTreeMap,BTreeSet,json};
 
 const PRIVATE_DIGEST:&str="compiledOriginalFiniteFocalSelectionDigest";

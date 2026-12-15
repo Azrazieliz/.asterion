@@ -66,7 +66,24 @@ esac
 out=${1:-"$here/build"}
 shift || true
 mkdir -p "$out"; out=$(cd "$out" && pwd)
-stage=$(mktemp -d "$out/stage.XXXXXX")
+retry_stage=${ASTERION_NDK_RETRY_STAGE:-}
+if [[ -n "$retry_stage" ]]; then
+ # Preserve Cargo's absolute native link path when repairing an exact
+ # Windows build. Rebuild the stage contents; never adopt a preexisting
+ # directory or reuse a previous runtime binary.
+ case "$(uname -s)" in
+  MINGW*|MSYS*) ;;
+  *) echo "A named retry stage is only supported for the Windows NDK" >&2; exit 2 ;;
+ esac
+ [[ "$profile" == ndk && -n "$source_expected" && "$retry_stage" =~ ^stage[.][A-Za-z0-9]{6}$ ]] || {
+  echo "A named retry stage requires an exact pinned runtime and a generated stage basename" >&2
+  exit 2
+ }
+ stage="$out/$retry_stage"
+ mkdir -- "$stage" || { echo "Refusing an occupied NDK retry stage" >&2; exit 2; }
+else
+ stage=$(mktemp -d "$out/stage.XXXXXX")
+fi
 trap 'rm -rf "$stage"' EXIT
 abis=("$@")
 if (( ${#abis[@]} == 0 )); then
