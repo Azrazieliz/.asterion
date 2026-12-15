@@ -6,6 +6,7 @@ use sha2::{Digest as _,Sha256};
 use std::fs::File;
 use std::io::{Read,Seek,SeekFrom,Write};
 
+#[path="native_phone_png.rs"]mod progressive_png;
 type Size=[usize;2];
 type Rect=[usize;4];
 fn inside([l,t,r,d]:Rect,x:usize,y:usize)->bool{x>=l&&x<r&&y>=t&&y<d}
@@ -206,7 +207,11 @@ pub(super) fn observe(session:&NativeSession,profile:u8,q:&Value,mut target_file
     };
     let rules=q.get("visualKnowledge").cloned().unwrap_or_else(||json!([]));
     let held=crate::native_program::value_bytes(&rules,b.limits.memory_bytes,0)?;
-    let band=w as u64*(24*th as u64+64)+(tw*th)as u64*48+1048576;
+    let reopen=q.get("canvasEmission").is_some();
+    if reopen&&q["canvasEmission"]!="lossless-rgba-png/1"{return Err("E_SCOPE: progressive publication profile".into())}
+    // The zlib encoder/decoder and their bounded I/O buffers replace the
+    // refinement band, never coexist with a full-resolution image in memory.
+    let band=(w as u64*(24*th as u64+64)+(tw*th)as u64*48+1048576).max(if reopen{4<<20}else{0});
     let edit=(tw*th)as u64*1024+1048576;
     let free=b.limits.memory_bytes.checked_sub(band.max(edit).saturating_add(held.saturating_mul(4)))
         .filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: image observation band or signed grid")?;
@@ -286,11 +291,21 @@ pub(super) fn observe(session:&NativeSession,profile:u8,q:&Value,mut target_file
             }
         }
         let raster=measure(&mut prev,&mut target_file,&mut source,plan,target,frame,rect,&mut errors,b)?;
-        let digest=operative::digest("phone-observed-canvas/1",&json!([grid_digest,frame,raster]))?;
+        let export=if reopen{
+            let (sha,bytes)=progressive_png::verify(&mut prev,&mut next,frame,&raster,b)?;
+            errors["verifiedPng"]=json!(1);
+            Some(json!({"grid":grid_digest,"frame":frame,"rgbaSha256":raster,"pngSha256":sha,"pngBytes":bytes}))
+        }else{None};
+        let digest=if let Some(value)=export.as_ref(){operative::digest("phone-observed-publication/1",value)?}
+            else{operative::digest("phone-observed-canvas/1",&json!([grid_digest,frame,raster]))?};
         errors["verifiedExport"]=json!(1);
         let mut answer=json!({"revision":revision,"outputDigest":digest,"errors":errors,
             "scope":"signed PNG and completed progressive canvas; plain brief, opaque raster, rectangular protection",
             "canonicalWrite":false,"qualityAccepted":false});
+        if let Some(value)=export{
+            answer["progressiveExport"]=value;
+            answer["scope"]=json!("signed grid PNG and reopened progressive RGBA8 PNG; plain brief, opaque raster, rectangular protection");
+        }
         if q.get("visualKnowledge").is_some(){answer["jointProducerSha256"]=q["producerSha256"].clone();}
         b.output(&answer)?;Ok(answer)
     })

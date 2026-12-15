@@ -135,7 +135,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_identification.rs").as_slice(),include_bytes!("native_identification_route.rs").as_slice(),
         include_bytes!("native_independent_recognition.rs").as_slice(),include_bytes!("native_independent_metrics.rs").as_slice(),
         include_bytes!("knowledge_appearance.rs").as_slice(),
-        include_bytes!("native_phone_visual.rs").as_slice(),include_bytes!("native_canvas.rs").as_slice(),
+        include_bytes!("native_phone_png.rs").as_slice(),include_bytes!("native_phone_visual.rs").as_slice(),include_bytes!("native_canvas.rs").as_slice(),
         include_bytes!("initial_image_study.rs").as_slice(),include_bytes!("native_competence.rs").as_slice()].concat())
 }
 pub(super) fn physical(s:&str)->Result<()>{
@@ -477,12 +477,41 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
     }
     Ok((keys,relation))
 }
+pub(super) const PNG_CHECK:&str="reopen-progressive-rgba-png";
+pub(super) fn emission(s:&Scope,rows:&[Value])->Result<bool>{
+    // This is an observer control, NOT a new independent producer input:
+    // it must not change the deduplication key of a booked original.
+    let enabled=rows.iter().any(|row|row.get("canvasEmission").is_some());
+    if enabled&&(!s.whole||!matches!(s.profile,"E01"|"E02")||
+        rows.iter().any(|row|row["canvasEmission"]!="lossless-rgba-png/1")){
+        return Err("E_SCOPE: every canvas needs the same prospective publication check".into())
+    }
+    Ok(enabled)
+}
+pub(super) fn check_export(row:&Value,observation:&Value)->Result<()>{
+    if row.get("canvasEmission").is_none(){return Ok(())}
+    let export=&observation["progressiveExport"];
+    let w=row["canvas"]["width"].as_u64().ok_or("E_TYPE: PNG width")?;
+    let h=row["canvas"]["height"].as_u64().ok_or("E_TYPE: PNG height")?;
+    let pixels=w.checked_mul(h).filter(|n|(1048576..=i32::MAX as u64/4).contains(n)).ok_or("E_SHAPE: PNG extent")?;
+    let raw=4*pixels+h;
+    for name in ["grid","rgbaSha256","pngSha256"]{physical(operative::field(export,name)?)?;}
+    if export["frame"]!=json!([w,h])||export["pngBytes"].as_u64().is_none_or(|n|n<57||n>raw+raw/32+65536)||
+        observation["errors"]["framePixels"]!=pixels||observation["errors"]["verifiedPng"]!=1||
+        observation["outputDigest"]!=operative::digest("phone-observed-publication/1",export)?{
+        return Err("E_INTEGRITY: missing progressive publication proof".into())
+    }
+    Ok(())
+}
 pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b:&mut Budget<'_>)->Result<Value>{
     let p=operative::field(q,"profile")?;
     let mut probe=json!({"expected":q["target"][side],"namespace":q["target"]["namespace"],
         "case":row["case"],"profile":p,"seed":vec![0u8;32]});
     if !historical{probe["target"]=row["target"].clone();}
-    if matches!(p,"E01"|"E02")&&!historical&&q.get("edition").is_some(){probe["canvas"]=row["canvas"].clone();}
+    if matches!(p,"E01"|"E02")&&!historical&&q.get("edition").is_some(){
+        probe["canvas"]=row["canvas"].clone();
+        if let Some(v)=row.get("canvasEmission"){probe["canvasEmission"]=v.clone();}
+    }
     if p=="E07"&&!historical&&q.get("edition").is_some(){
         for key in ["writing","relation","writingTruth","textBytes"]{probe[key]=row[key].clone();}
     }
@@ -847,4 +876,20 @@ pub(super) fn writing_markers(row:&Value,excluded:&BTreeSet<String>,b:&mut Budge
     if row["textBytes"].as_u64().is_none_or(|v|v<1024){return Err("E_LIMIT: document output allowance".into())}
     markers.insert(format!("subject:{}",operative::digest("phone-controlled-events/1",&json!(chain))?));
     Ok(markers)
+}
+
+#[cfg(test)]
+mod png_contract_tests{
+    use super::*;
+    #[test]
+    fn new_emission_cannot_split_a_review_or_upgrade_history(){
+        let art=instrument("E01",true).unwrap();
+        let current=json!({"canvasEmission":"lossless-rgba-png/1","canvas":{"width":1024,"height":1024}});
+        let historical=json!({"canvas":{"width":1024,"height":1024}});
+        assert!(!emission(&art,std::slice::from_ref(&historical)).unwrap());
+        assert!(emission(&art,&[historical,current.clone()]).is_err());
+        assert!(emission(&instrument("E01",false).unwrap(),std::slice::from_ref(&current)).is_err());
+        assert!(emission(&art,std::slice::from_ref(&current)).unwrap());
+        assert!(check_export(&current,&json!({"errors":{"verifiedExport":1}})).is_err());
+    }
 }

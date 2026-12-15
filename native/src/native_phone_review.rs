@@ -168,6 +168,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         }
     }
     let mut checks=one(sensor.check);
+    if modalities::emission(&sensor,rows)?{checks.insert(modalities::PNG_CHECK.into());}
     if rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some()){
         if !sensor.whole||sensor.profile!="E04"{return Err("E_SCOPE: drawing disclosure requires a production Animation case".into())}
         checks.insert("protect-exact-drawings-and-interior-motion".into());
@@ -461,6 +462,7 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
         value.output_digests.insert("asterion.request.resolve".into(),digest);
     }
     if sensor.whole&&sensor.profile=="E09"{creator::verify(a,&allocation.id,index,observation,b)?;}
+    modalities::check_export(row,observation)?;
     let errors=&observation["errors"];
     value.losses.insert(sensor.metric.into(),modalities::loss(&sensor,errors,row)?);
     value.output_digests.insert(sensor.role.into(),operative::field(observation,"outputDigest")?.into());
@@ -701,6 +703,10 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         (!allocation.policy.exact_checks.contains(consequences::CHECK)||!sensor.whole||sensor.profile!="E07"){
         return Err("E_PERMISSION: consequence propagation is outside this sealed review".into())
     }
+    let png=modalities::emission(&sensor,rows)?;
+    if png!=allocation.policy.exact_checks.contains(modalities::PNG_CHECK){
+        return Err("E_PERMISSION: progressive output not covered by this sealed review".into())
+    }
     let disclosures=rows.iter().any(|r|r["direction"].get("boundaryInputs").is_some());
     if disclosures!=allocation.policy.exact_checks.contains("protect-exact-drawings-and-interior-motion")||
         disclosures&&(!sensor.whole||sensor.profile!="E04"){
@@ -708,6 +714,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     }
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            !(allocation.policy.evaluator_revision=="4b3965b595caf2a405d502384b4d78a2cba7c5490fba43f3738e5d91a8bb11b6"&&!png)&&
             allocation.policy.evaluator_revision!="c09aafae9220db75f941e8cbd86c3c0cc949923af069a84b319a54f994bacd55"&&
             !(allocation.policy.evaluator_revision=="3dfa69f0158e5fcf4996bdae2c1a15aea320439f9a77f42f33a956685d42271e"&&!disclosures)&&
             !(allocation.policy.evaluator_revision=="69df2df00339aff1efef54d6cf32aca13b7116e8265fb7aeae0772c3039c511a"&&

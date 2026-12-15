@@ -16,6 +16,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_structural_correction.rs"]mod structural_correction;
 #[path="native_recognition_correction.rs"]mod recognition_correction;
 #[path="native_identification_route.rs"]mod identification_route;
+#[path="native_identification_sequence.rs"]mod identification_sequence;
 #[path="native_animation_interface.rs"]mod animation_interface;
 #[path="native_planar_animation_interface.rs"]mod planar_animation_interface;
 #[path="native_spatial_animation_interface.rs"]mod spatial_animation_interface;
@@ -714,6 +715,7 @@ pub struct NativeSession {
     artist_originals:Option<Value>,
     development_audio:Option<Value>,
     competence_authorities:Option<Arc<TrustedKeys>>,
+    cut_frame:Option<Box<identification_sequence::Frame>>,
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
 impl NativeSession {
@@ -909,7 +911,7 @@ impl NativeSession {
             registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
             publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,artist_originals,development_audio,competence_authorities,embedded_library:None,
-            continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            cut_frame:None,continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
     }
@@ -1465,6 +1467,7 @@ impl NativeSession {
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeAnimationSequence"=>self.animation_sequence(&q,&mut b,cancel.clone()),
             "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),
+            "nativeIdentificationEvidence" if q.get("timeline").is_some()=>self.identification_frame(&q,&mut b,cancel.clone()),
             "nativeIdentificationEvidence"=>self.identification_evidence(&q,&mut b,cancel.clone()),
             "nativeSoundSequence"=>self.sound_sequence(&q,&mut b,cancel.clone()),
             "nativeVoicePhrase"=>self.voice_phrase(&q,&mut b,cancel.clone()),
@@ -2205,7 +2208,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+            cut_frame:None,task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn result_consumption(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){

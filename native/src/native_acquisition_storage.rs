@@ -1187,6 +1187,76 @@ mod tests{
         assert!(recovered.load_f32(&checkpoint["parameters"]["owned-parameter"]["tensor"],&mut numeric,&cancelled).is_err());
     }
     #[test]
+    fn paged_embedding_uses_granted_windows_and_reauthenticates_only_evicted_spans(){
+        let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&c);
+        let storage=Storage::open(root.path(),32<<20,None,&mut host).unwrap();
+        let reads=Arc::new(operative::ReadMeter::new(64<<20));
+        storage.admit_metadata(1<<20).unwrap();storage.grant(reads.clone(),16<<20).unwrap();
+        for (pages,stride,access,misses) in [
+            // Complete fit: repeated scans must not thrash at sixteen pages.
+            (41usize,1usize,(0..41).cycle().take(123).collect::<Vec<usize>>(),41usize),
+            // Three slots including the token operand. Touching zero first
+            // retires one, not zero, when two is admitted.
+            (4,65536,vec![0,1,0,2,0,1,3],5),
+        ]{
+            let mut b=NumericBudget::new(6<<20,2_000_000_000);
+            let mut full=Sha256::new();let mut spans=vec![];
+            for i in 0..pages{
+                let raw=(i as f32+0.25).to_le_bytes().repeat(stride);
+                full.update(&raw);spans.push(storage.save_span(&raw,&mut b,&c).unwrap());
+            }
+            let table=json!({"shape":[pages*stride,1],"dtype":"f32le","bytes":pages*stride*4,
+                "sha256":format!("{:x}",full.finalize()),"nativeSpans":spans});
+            let tokens=Tensor::new(vec![access.len()],access.iter().map(|i|(*i*stride) as f32).collect()).unwrap();
+            let ids=b.with_live_scope(|b|storage.save_f32(&tokens,b,&c)).unwrap();
+            let before=reads.used();
+            let output=b.with_live_scope(|b|crate::owned_training::paged::run_forward(&storage,"embedding",
+                &[ids,table],&[access.len(),1],&json!({}),b,&c)).unwrap();
+            // Initial full digest validation, then one authenticated load per
+            // miss. Every independent read includes a trailing EOF probe.
+            assert_eq!(reads.used()-before,((pages+misses)*(stride*4+1)+2*(access.len()*4+1))as u64);
+            let result=storage.load_f32(&output,&mut b,&c).unwrap();
+            assert_eq!(result.values,access.iter().map(|i|*i as f32+0.25).collect::<Vec<_>>());
+            assert!(b.peak_bytes<=b.max_bytes);
+        }
+    }
+    #[test]
+    fn batched_matrix_reads_each_fragmented_weight_row_once_per_output_window(){
+        let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&c);
+        let storage=Storage::open(root.path(),32<<20,None,&mut host).unwrap();
+        let reads=Arc::new(operative::ReadMeter::new(16<<20));
+        storage.admit_metadata(1<<20).unwrap();storage.grant(reads.clone(),16<<20).unwrap();
+        let mut b=NumericBudget::new(6<<20,2_000_000_000);
+        // Four weight pages but only three cache slots. A scalar walk
+        // exhausts the exact read grant long before finishing the first row.
+        let n=65536usize;
+        let mut spans=vec![];let mut hash=Sha256::new();
+        let weights=[0.125f32,0.25,0.125,0.5];
+        for weight in weights{
+            let raw=weight.to_le_bytes().repeat(n);
+            hash.update(&raw);spans.push(storage.save_span(&raw,&mut b,&c).unwrap());
+        }
+        let matrix=json!({"shape":[1,4,n],"dtype":"f32le","bytes":n*16,
+            "sha256":format!("{:x}",hash.finalize()),"nativeSpans":spans});
+        // Reordering the two large opposite products would change the
+        // first row. The second checks that the output block moves forward.
+        let lhs=Tensor::new(vec![1,2,4],vec![1e30,1.0,-1e30,2.0,-2.0,-8.0,4.0,1.0]).unwrap();
+        let input=b.with_live_scope(|b|storage.save_f32(&lhs,b,&c)).unwrap();
+        let before=reads.used();
+        let output=b.with_live_scope(|b|crate::owned_training::paged::run_forward(&storage,"batch_matmul",
+            &[input,matrix],&[1,2,n],&json!({}),b,&c)).unwrap();
+        assert_eq!(reads.used()-before,3*(33+4*(n as u64*4+1)));
+        let actual=storage.load_f32(&output,&mut b,&c).unwrap();
+        for (row,source) in lhs.values.chunks_exact(4).enumerate(){
+            let mut sum=0.0f64;
+            for (&x,w) in source.iter().zip(weights){sum+=x as f64*w as f64;}
+            assert!(actual.values[row*n..(row+1)*n].iter().all(|v|v.to_bits()==(sum as f32).to_bits()));
+        }
+        assert!(b.peak_bytes<=b.max_bytes);
+    }
+    #[test]
     fn ordered_scan_authenticates_each_span_once_and_checks_the_final_digest(){
         use crate::owned_training::ordered::Stream;
         let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);

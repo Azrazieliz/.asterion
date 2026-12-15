@@ -48,6 +48,7 @@ fn result(q:&Value,a:&Authority,allocation:&Allocation,contract:&Contract,row:&V
         observed["resolvedInput"]!=baseline.output_digests.get("asterion.request.resolve").ok_or("E_INCOMPLETE: historical request")?.as_str(){
         return Err("E_INTEGRITY: different revision, interpretation or side effects".into())
     }
+    modalities::check_export(row,&observed)?;
     let now=&observed["errors"];
     let current=modalities::loss(&sensor,now,row)?;
     let old=*baseline.losses.get(sensor.metric).ok_or("E_INCOMPLETE: historical measurement")?;

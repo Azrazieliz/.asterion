@@ -5,57 +5,110 @@
 use super::*;
 use crate::owned_inference::{coordinates,strides,offset,broadcast_index};
 
-struct Record<'a>{value:&'a Value,ends:Vec<usize>,count:usize}
-struct Page{operand:usize,span:usize,values:Vec<f64>,age:u64}
-pub(super) struct Pages<'a>{store:&'a dyn CheckpointStorage,records:Vec<Record<'a>>,cache:Vec<Page>,slots:usize,clock:u64}
+// Each authenticated operand has a direct slot locator for every span.
+// The slot index and coverage endpoint together fit the original two-word
+// index charge. The last span hint is per operand (a dot product alternates
+// between operands), not per process or per retained model.
+const ABSENT:usize=usize::MAX;
+struct Window { end:usize, slot:usize }
+struct Record<'a>{value:&'a Value,windows:Vec<Window>,count:usize,last:usize}
+struct Page{operand:usize,span:usize,values:Vec<f64>,older:usize,newer:usize}
+pub(super) struct Pages<'a>{
+    store:&'a dyn CheckpointStorage,records:Vec<Record<'a>>,
+    cache:Vec<Page>,slots:usize,newest:usize,oldest:usize,
+}
 impl<'a> Pages<'a>{
     pub(super) fn new(store:&'a dyn CheckpointStorage,records:&[&'a Value],b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        let mut index=Vec::new();let mut largest=0u64;
+        let mut index=Vec::new();let mut largest=0u64;let mut complete=0u64;let mut spans_total=0usize;
         b.reserve((records.len()as u64).checked_mul(512).ok_or("E_LIMIT: paged operands")?)?;
+        index.try_reserve_exact(records.len())?;
         for record in records{
             let width=match record["dtype"].as_str(){Some("f32le")=>4usize,Some("f64le")=>8usize,_=>return Err("E_TYPE: paged numeric record".into())};
             let count=extent(&integers(&record["shape"])?)?;
             let spans=record["nativeSpans"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: paged native span index")?;
             b.reserve((spans.len()as u64).checked_mul(16).ok_or("E_LIMIT: paged span index")?)?;
-            let mut ends=Vec::new();ends.try_reserve_exact(spans.len())?;let mut total=0usize;
+            spans_total=spans_total.checked_add(spans.len()).ok_or("E_LIMIT: paged span count")?;
+            let mut windows=Vec::new();windows.try_reserve_exact(spans.len())?;let mut total=0usize;
             for span in spans{
                 let bytes=usize::try_from(span["bytes"].as_u64().ok_or("E_INTEGRITY: span byte extent")?)?;
                 if bytes==0||bytes>1<<20||bytes%width!=0{return Err("E_INTEGRITY: bounded aligned numerical page".into());}
                 let n=bytes/width;total=total.checked_add(n).ok_or("E_LIMIT: paged span coverage")?;
-                ends.push(total);largest=largest.max((n as u64)*8);
+                windows.push(Window{end:total,slot:ABSENT});
+                let unit=(n as u64)*8+128; // decoded values, slot links and vector bookkeeping
+                largest=largest.max(unit);complete=complete.saturating_add(unit);
             }
             if total!=count{return Err("E_INTEGRITY: paged tensor coverage".into());}
             // Independently verify the full digest once, before arbitrary
             // range access. Each later page miss authenticates its span again.
             store.validate_record(record,false,b,c)?;
-            index.push(Record{value:record,ends,count});
+            index.push(Record{value:record,windows,count,last:0});
         }
         let remaining=b.max_bytes.saturating_sub(b.live_bytes);
-        let unit=largest.max(8192);
-        let slots=(remaining.saturating_sub(256<<10)/unit/3).min(16)as usize;
-        if slots==0{return Err("E_RESOURCE_EXHAUSTED: paged input cache workspace".into());}
-        b.reserve(unit.checked_mul(slots as u64+1).and_then(|n|n.checked_add(128<<10)).ok_or("E_LIMIT: bounded page cache")?)?;
-        Ok(Self{store,records:index,cache:Vec::new(),slots,clock:0})
+        let share=remaining.saturating_sub(256<<10)/3;
+        // A complete fit requires no replacement buffer. Otherwise retain
+        // only the worst-case pages justified by this invocation's grant,
+        // including one separate incoming page until it passes verification.
+        let (slots,bytes)=if complete<=share{(spans_total,complete)}else{
+            let n=(share/largest.max(1)).min(spans_total as u64);
+            let bytes=(n+1).checked_mul(largest).ok_or("E_LIMIT: paged replacement window")?;
+            (usize::try_from(n)?,bytes)
+        };
+        if spans_total!=0&&slots==0{return Err("E_RESOURCE_EXHAUSTED: paged input cache workspace".into());}
+        b.reserve(bytes.checked_add(128<<10).ok_or("E_LIMIT: bounded page cache")?)?;
+        let mut cache=Vec::new();cache.try_reserve_exact(slots)?;
+        Ok(Self{store,records:index,cache,slots,newest:ABSENT,oldest:ABSENT})
+    }
+
+    // Intrusive LRU links avoid a scan or tree allocation per scalar.
+    fn detach(&mut self,slot:usize){
+        let (older,newer)=(self.cache[slot].older,self.cache[slot].newer);
+        if older==ABSENT{self.oldest=newer;}else{self.cache[older].newer=newer;}
+        if newer==ABSENT{self.newest=older;}else{self.cache[newer].older=older;}
+    }
+    fn promote(&mut self,slot:usize){
+        self.cache[slot].older=self.newest;self.cache[slot].newer=ABSENT;
+        if self.newest==ABSENT{self.oldest=slot;}else{self.cache[self.newest].newer=slot;}
+        self.newest=slot;
+    }
+
+    /// A borrowed tail never crosses a checked span or survives another
+    /// cache access. This also supplies contiguous matrix lanes without an
+    /// intermediate materialization or a lookup for each scalar.
+    fn window(&mut self,operand:usize,index:usize,b:&mut Budget,c:&AtomicBool)->Result<&[f64]>{
+        let record=self.records.get_mut(operand).ok_or("E_INVARIANT: paged operand")?;
+        if index>=record.count{return Err("E_MODEL: paged scalar outside topology".into());}
+        let mut span=record.last;
+        if index>=record.windows[span].end || (span>0&&index<record.windows[span-1].end){
+            span=record.windows.partition_point(|w|w.end<=index);
+            record.last=span;
+        }
+        let start=if span==0{0}else{record.windows[span-1].end};
+        let mut slot=record.windows[span].slot;
+        if slot==ABSENT{
+            let values=self.store.read_numeric_span(record.value,span,b,c)?;
+            if values.len()!=record.windows[span].end-start{return Err("E_INTEGRITY: paged read shape".into());}
+            let page=Page{operand,span,values,older:ABSENT,newer:ABSENT};
+            if self.cache.len()<self.slots{
+                slot=self.cache.len();self.cache.push(page);
+            }else{
+                slot=self.oldest;
+                let retired=self.cache.get(slot).ok_or("E_INVARIANT: numerical page cache")?;
+                self.records[retired.operand].windows[retired.span].slot=ABSENT;
+                self.detach(slot);self.cache[slot]=page;
+            }
+            self.records[operand].windows[span].slot=slot;
+            self.promote(slot);
+        }else if slot!=self.newest{
+            self.detach(slot);self.promote(slot);
+        }
+        Ok(&self.cache[slot].values[index-start..])
     }
     pub(super) fn get(&mut self,operand:usize,index:usize,b:&mut Budget,c:&AtomicBool)->Result<f64>{
-        let record=self.records.get(operand).ok_or("E_INVARIANT: paged operand")?;
-        if index>=record.count{return Err("E_MODEL: paged scalar outside topology".into());}
-        let span=record.ends.partition_point(|end|*end<=index);
-        let start=if span==0{0}else{record.ends[span-1]};
-        self.clock=self.clock.checked_add(1).ok_or("E_LIMIT: page access clock")?;
-        if let Some(slot)=self.cache.iter().position(|p|p.operand==operand&&p.span==span){
-            let p=&mut self.cache[slot];p.age=self.clock;return Ok(p.values[index-start]);
-        }
-        let values=self.store.read_numeric_span(record.value,span,b,c)?;
-        if values.len()!=record.ends[span]-start{return Err("E_INTEGRITY: paged read shape".into());}
-        let result=values[index-start];let page=Page{operand,span,values,age:self.clock};
-        if self.cache.len()<self.slots{self.cache.push(page);}else{
-            let slot=self.cache.iter().enumerate().min_by_key(|(_,p)|p.age).ok_or("E_INVARIANT: numerical page cache")?.0;
-            self.cache[slot]=page;
-        }Ok(result)
+        Ok(self.window(operand,index,b,c)?[0])
     }
 }
 #[path="owned_training_operator_tiles.rs"]mod operator_tiles;
+#[path="owned_training_matrix_cpu.rs"]mod matrix_cpu;
 #[path="owned_training_split_tiles.rs"]mod split_tiles;
 fn shape_list(records:&[Value])->Result<Vec<Vec<usize>>>{records.iter().map(|r|integers(&r["shape"])).collect()}
 fn count_work(n:usize,factor:u64,b:&mut Budget,c:&AtomicBool)->Result<()>{b.charge((n as u64).checked_mul(factor).ok_or("E_LIMIT: paged arithmetic")?,c)}
@@ -302,9 +355,13 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
             }
             if b.acceleration.requires_device(op,"forward"){return Err("E_RESOURCE_EXHAUSTED: required device route cannot fit a mathematically complete admitted tile".into());}
             let before=b.work;let clock=std::time::Instant::now();
-            let value=forward_scalar(op,index,&s,expected,attrs,&mut pages,&mut stats,b,c)?;
+            if !matches!(op,"linear"|"batch_matmul")||
+                !matrix_cpu::forward(op,index,n-values.len(),&s,&mut pages,&mut values,b,c)?{
+                let value=forward_scalar(op,index,&s,expected,attrs,&mut pages,&mut stats,b,c)?;
+                values.push(value);
+            }
             reference_work=reference_work.saturating_add(b.work.saturating_sub(before));
-            reference_ns=reference_ns.saturating_add(clock.elapsed().as_nanos().min(u64::MAX as u128)as u64);values.push(value);
+            reference_ns=reference_ns.saturating_add(clock.elapsed().as_nanos().min(u64::MAX as u128)as u64);
         }Ok(values)
     },b,c)?;
     if reference_work>0{b.acceleration.record_reference(op,"forward",reference_ns,reference_work);}

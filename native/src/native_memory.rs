@@ -42,6 +42,7 @@ impl Tally{
         if self.unique(7,&session.acceleration_qualifications)?{self.value(&session.acceleration_qualifications)?;}
         if let Some(grant)=&session.inference_scratch{if self.unique(8,grant)?{self.add(grant.resident_bytes())?;}}
         if let Some(cache)=&session.projection_cache{self.add(cache.resident_bytes()?)?;}
+        if let Some(frame)=&session.cut_frame{self.add(frame.resident()?)?;}
         if self.unique(1,&session.generated)?{self.values(&session.generated)?;}
         if self.unique(2,&session.artifacts)?{self.tree(session.artifacts.len(),128)?;
             for(key,bytes)in session.artifacts.iter(){self.add(key.capacity()as u64)?;self.add(bytes.resident_bytes()?)?;}}
