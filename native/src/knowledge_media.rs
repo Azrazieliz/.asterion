@@ -150,17 +150,18 @@ pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,regions:u
 // Match the activity of corresponding screen regions as well as total action.
 // Each regional clock is monotone. Their weighted mean therefore preserves
 // frame order and avoids independently shearing adjacent body regions.
-fn regional_clock(source:&[f64],t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<'_>)->Result<Vec<f64>>{
+fn regional_clock(source:&warp::Surface<'_>,t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<'_>)->Result<Vec<f64>>{
     let pixels=w*h;let plane=t*pixels;
-    let mut clock=vec![0.;t];let mut mass=0.;
-    let mut trajectories=vec![[0.;16];t];
-    b.charge(plane as u64*128,0)?;
+    let mut clock=Vec::new();clock.try_reserve_exact(t)?;clock.resize(t,0.);let mut mass=0.;
+    let mut trajectories=Vec::new();trajectories.try_reserve_exact(t)?;trajectories.resize(t,[0.;16]);
+    b.charge((plane as u64).checked_mul(192).ok_or("E_LIMIT: Motion regional clocks")?,0)?;
     for f in 1..t{
         b.check()?;
         let mut increment=[0.;16];
         for i in 0..pixels{
+            if i%4096==0{b.check()?}
             let cell=(4*(i/w)/h)*4+4*(i%w)/w;
-            for c in 0..4{let j=c*plane+f*pixels+i;increment[cell]+=(source[j]-source[j-pixels]).powi(2);}
+            for c in 0..4{let j=c*plane+f*pixels+i;increment[cell]+=(source.at(j,plane)-source.at(j-pixels,plane)).powi(2);}
         }
         let previous=trajectories[f-1];
         for k in 0..16{trajectories[f][k]=previous[k]+libm::sqrt(increment[k]);}
@@ -168,8 +169,9 @@ fn regional_clock(source:&[f64],t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<
     for k in 0..16{
         b.charge(t as u64*120+m.tracks.len()as u64*32,0)?;
         if m.tracks.iter().any(|frame|frame[k].is_none())||trajectories[t-1][k]<=1e-10{continue}
-        let mut phase=vec![0.];let mut length=0.;
-        for frame in &m.tracks{
+        let mut phase=Vec::new();phase.try_reserve_exact(m.tracks.len()+1)?;phase.push(0.);let mut length=0.;
+        for (i,frame) in m.tracks.iter().enumerate(){
+            if i%4096==0{b.check()?}
             let [x,y]=frame[k].ok_or("E_INCOMPLETE: regional action")?;
             length+=libm::sqrt(x*x+y*y);phase.push(length);
         }
@@ -177,6 +179,7 @@ fn regional_clock(source:&[f64],t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<
         let weight=libm::sqrt(length*trajectories[t-1][k]);
         mass+=weight;
         for f in 1..t-1{
+            if f%4096==0{b.check()?}
             let x=(phase.len()-1)as f64*f as f64/(t-1)as f64;
             let u=(x as usize).min(phase.len()-2);let v=x-u as f64;
             let distance=(phase[u]*(1.-v)+phase[u+1]*v)/length*trajectories[t-1][k];
@@ -196,7 +199,7 @@ fn regional_clock(source:&[f64],t:usize,w:usize,h:usize,m:&Motion,b:&mut Budget<
 
 // Build a shared displacement field on the actual decoded frame pair.
 // A reciprocal, distinctive match is needed before moving any samples.
-fn displacement(s:&[f64],plane:usize,w:usize,h:usize,lo:usize,b:&mut Budget<'_>)->Result<Vec<[f64;2]>>{
+fn displacement(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,b:&mut Budget<'_>)->Result<Vec<[f64;2]>>{
     if w<7||h<7{return Ok(Vec::new())}
     let nx=(w+7)/8;let ny=(h+7)/8;
     let pixels=w*h;
@@ -209,17 +212,18 @@ fn displacement(s:&[f64],plane:usize,w:usize,h:usize,lo:usize,b:&mut Budget<'_>)
             for j in -1..=1{for i in -1..=1{
                 let p=(y+j)as usize*w+(x+i)as usize;
                 let q=(y+j+v)as usize*w+(x+i+u)as usize;
-                for k in 0..4{err+=(s[k*plane+a*pixels+p]-s[k*plane+z*pixels+q]).powi(2);}
+                for k in 0..4{err+=(s.at(k*plane+a*pixels+p,plane)-s.at(k*plane+z*pixels+q,plane)).powi(2);}
             }}
             if u==0&&v==0{same=err;}
             if err<best{next=best;best=err;delta=[u,v];}else{next=next.min(err);}
         }}
         (best+1e-10<0.7*same&&best+1e-10<0.88*next).then_some(delta)
     };
-    let mut field=vec![[0.;2];nx*ny];
+    let mut field=Vec::new();field.try_reserve_exact(nx*ny)?;field.resize(nx*ny,[0.;2]);
     for y in 0..ny{
-        b.charge(nx as u64*41000,0)?;
+        b.charge(nx as u64*74000,0)?;
         for x in 0..nx{
+            if x%32==0{b.check()?}
             let i=(8*x+4).min(w-2)as i32;let j=(8*y+4).min(h-2)as i32;
             let Some([u,v])=find(lo,lo+1,i,j)else{continue};
             let Some([r,t])=find(lo+1,lo,i+u,j+v)else{continue};
@@ -236,69 +240,8 @@ fn bilinear(x:f64,y:f64,w:usize,h:usize,value:impl Fn(usize)->f64)->f64{
     line(j)*(1.-v)+line((j+1).min(h-1))*v
 }
 
-// The target's own action determines which frames correspond to a phase.
-// Match cumulative activity, preserving endpoints and every stationary
-// interval in the source law. Never assume source and target share bones.
-fn retime(values:&mut [Value],w:usize,h:usize,t:usize,m:&Motion,gain:f64,b:&mut Budget<'_>)->Result<()>{
-    let pixels=w*h;let plane=pixels*t;
-    let mut source=Vec::with_capacity(4*plane);
-    for v in values.iter(){source.push(v.as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: animation sample")?);}
-    let local=regional_clock(&source,t,w,h,m,b)?;
-    let mut travel=vec![0.];let mut distance=0.;
-    for f in 1..t{
-        b.check()?;
-        let mut change=0.;
-        for c in 0..4{
-            let start=c*plane+f*pixels;
-            for i in start..start+pixels{change+=(source[i]-source[i-pixels]).powi(2);}
-        }
-        distance+=libm::sqrt(change);travel.push(distance);
-    }
-    if distance<=1e-10{return Err("E_INCONCLUSIVE: target has no action to retime".into())}
-    for f in 1..t-1{
-        b.check()?;
-        let pos=(m.phase.len()-1)as f64*f as f64/(t-1)as f64;
-        let j=(pos as usize).min(m.phase.len()-2);let u=pos-j as f64;
-        let required=distance*((1.-u)*m.phase[j]+u*m.phase[j+1]);
-        let next=travel.partition_point(|&v|v<required).clamp(1,t-1);
-        let phase=((required-travel[next-1])/(travel[next]-travel[next-1]).max(1e-12)).clamp(0.,1.);
-        let global=(next-1)as f64+phase;
-        let desired=if local.is_empty(){global}else{(global+local[f])*0.5};
-        let at=(1.-gain)*f as f64+gain*desired;
-        let lo=(at as usize).min(t-2);let frac=at-lo as f64;
-        let field=if frac>1e-8&&frac<1.-1e-8{displacement(&source,plane,w,h,lo,b)?}else{Vec::new()};
-        b.charge(pixels as u64*540,0)?;
-        for p in 0..pixels{
-            if p%4096==0{b.check()?}
-            let x=(p%w)as f64;let y=(p/w)as f64;
-            let shift=|axis:usize|if field.is_empty(){0.}else{
-                bilinear((x-4.)/8.,(y-4.)/8.,(w+7)/8,(h+7)/8,|k|field[k][axis])
-            };
-            let (dx,dy)=(shift(0),shift(1));
-            let registered=|c:usize|{
-                let k=c*plane+lo*pixels;
-                let a=bilinear(x-frac*dx,y-frac*dy,w,h,|i|source[k+i]);
-                let z=bilinear(x+(1.-frac)*dx,y+(1.-frac)*dy,w,h,|i|source[k+pixels+i]);
-                [a,z]
-            };
-            let mut shifted=[[0.;2];4];let mut old=0.;let mut residual=0.;
-            for c in 0..4{
-                let k=c*plane+lo*pixels+p;
-                old+=(source[k]-source[k+pixels]).powi(2);
-                shifted[c]=registered(c);
-                residual+=(shifted[c][0]-shifted[c][1]).powi(2);
-            }
-            let trust=(1.-residual/(old+1e-14)).clamp(0.,1.)*(old/(old+1e-12));
-            for c in 0..4{
-                let k=c*plane+lo*pixels+p;
-                let basic=source[k]*(1.-frac)+source[k+pixels]*frac;
-                let aligned=shifted[c][0]*(1.-frac)+shifted[c][1]*frac;
-                values[c*plane+f*pixels+p]=json!((basic+trust*(aligned-basic))as f32);
-            }
-        }
-    }
-    Ok(())
-}
+#[path="knowledge_motion_warp.rs"]mod warp;
+
 // Coalesce evidence before retiming. Sequential warps would change the
 // second study's input and silently let the order of selection win. The
 // measured motion grid is a set of observations, not an additive force field.
@@ -360,13 +303,15 @@ pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Resul
     if ops.is_empty(){return Ok(tensor)}
     let shape=tensor["shape"].as_array().filter(|s|s.len()==5&&s[0]==1&&s[1]==4).ok_or("E_TYPE: NCTHW animation")?;
     let dim=|i:usize|shape[i].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: animation dimension");
-    let (t,h,w)=(dim(2)? as usize,dim(3)? as usize,dim(4)? as usize);
-    let plane=t.checked_mul(h).and_then(|x|x.checked_mul(w)).filter(|&n|n<=1<<24).ok_or("E_LIMIT: clip samples")?;
-    let values=tensor["values"].as_array_mut().filter(|v|v.len()==plane*4).ok_or("E_SHAPE: animation samples")?;
+    let t=usize::try_from(shape[2].as_u64().filter(|n|*n>0).ok_or("E_SHAPE: animation time")?)?;
+    let (h,w)=(dim(3)? as usize,dim(4)? as usize);
+    let plane=t.checked_mul(h).and_then(|x|x.checked_mul(w)).ok_or("E_LIMIT: animation plane")?;
+    let samples=plane.checked_mul(4).ok_or("E_LIMIT: animation samples")?;
+    let values=tensor["values"].as_array_mut().filter(|v|v.len()==samples).ok_or("E_SHAPE: animation samples")?;
     let extent=crate::native_program::value_bytes(models,b.limits.memory_bytes/4,0)?;
-    let needed=extent.saturating_mul(4).saturating_add(t as u64*180+plane as u64*40+(w*h)as u64*320+65536);
-    if needed>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: clip Knowledge".into())}
-    b.charge(plane as u64*160,0)?;
+    let held=extent.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: animation operators")?;
+    let free=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: clip Knowledge")?;
+    b.charge((plane as u64).checked_mul(160).ok_or("E_LIMIT: animation observations")?,0)?;
     let mut visual=Vec::new();let mut motion=Vec::new();
     for row in ops{
         if row["model"]["kind"]=="Motion"{motion.push(row);}
@@ -376,16 +321,34 @@ pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Resul
     if !motion.is_empty(){
         if t<3{return Err("E_CONFLICT: motion timing requires at least three frames".into())}
         let (law,gain)=compose(&motion,b)?;
-        if gain>0.{retime(values,w,h,t,&law,gain,b)?;}
+        if gain>0.{b.with_memory_cap(free,|b|warp::retime(warp::Surface::Planar(values.as_mut_slice()),w,h,t,&law,gain,b))?;}
     }
     if !visual.is_empty(){
         let roster=Value::Array(visual);let n=w*h;
+        let bytes=(n as u64).checked_mul(4*std::mem::size_of::<Value>()as u64).ok_or("E_LIMIT: visual plate")?;
+        let available=free.checked_sub(bytes).ok_or("E_RESOURCE_EXHAUSTED: visual plate")?;
         for f in 0..t{
-            let mut frame=Vec::with_capacity(4*n);
-            for c in 0..4{let start=c*plane+f*n;frame.extend_from_slice(&values[start..start+n]);}
-            let result=crate::visual_transfer::apply(json!({"shape":[1,4,h,w],"values":frame}),&roster,b)?;
-            let samples=result["values"].as_array().ok_or("E_SHAPE: rendered clip")?;
-            for c in 0..4{let start=c*plane+f*n;values[start..start+n].clone_from_slice(&samples[c*n..(c+1)*n]);}
+            b.check()?;
+            let mut frame=Vec::new();frame.try_reserve_exact(4*n)?;
+            // Move, do not clone, the four planes of this one owned frame.
+            for c in 0..4{
+                let start=c*plane+f*n;
+                for part in values[start..start+n].chunks_mut(4096){
+                    b.check()?;
+                    frame.extend(part.iter_mut().map(Value::take));
+                }
+            }
+            let mut single=json!({"shape":[1,4,h,w]});
+            single["values"]=Value::Array(frame);
+            let mut result=b.with_memory_cap(available,|b|crate::visual_transfer::apply(single,&roster,b))?;
+            let samples=result["values"].as_array_mut().filter(|v|v.len()==4*n).ok_or("E_SHAPE: rendered clip")?;
+            for c in 0..4{
+                let start=c*plane+f*n;
+                for (target,input) in values[start..start+n].chunks_mut(4096).zip(samples[c*n..(c+1)*n].chunks_mut(4096)){
+                    b.check()?;
+                    target.swap_with_slice(input);
+                }
+            }
         }
     }
     Ok(tensor)

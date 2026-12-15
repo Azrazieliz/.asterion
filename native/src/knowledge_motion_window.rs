@@ -16,7 +16,8 @@ pub(crate) fn animation_plate(tensor:Value,q:&Value,b:&mut Budget<'_>)->Result<V
         visual.push(row.clone());
     }
     if visual.len()==ops.len(){return Err("E_INCOMPLETE: shot clock requires a Motion study".into())}
-    animation(tensor,&Value::Array(visual),b)
+    let free=b.limits.memory_bytes.checked_sub(bytes).ok_or("E_RESOURCE_EXHAUSTED: isolated visual operators")?;
+    b.with_memory_cap(free,|b|animation(tensor,&Value::Array(visual),b))
 }
 
 struct Clock{first:u64,frames:u64,fps:u64}
@@ -90,10 +91,11 @@ pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&
     // One or two emitted frames have no interior samples. Still check
     // clock, revisions, conflicts and shape before preserving the anchors.
     if n<=2||gain==0.{return Ok(())}
-    let needed=(rgba.len()as u64).saturating_mul(64)
-        .saturating_add((pixels as u64).saturating_mul(320)).saturating_add((n as u64).saturating_mul(1024))
-        .saturating_add(extent.saturating_mul(4)).saturating_add(65536);
-    if needed>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: emitted Motion window".into())}
+    // The host already owns the packed plates. Hold the pinned laws and
+    // the sliced clock separately from the warp's actual peak workspace.
+    let held=(n as u64).checked_mul(512).and_then(|v|v.checked_add(extent.checked_mul(4)?))
+        .and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: emitted Motion clock")?;
+    let available=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: emitted Motion clock")?;
     b.charge((rgba.len()as u64).checked_mul(112).ok_or("E_LIMIT: Motion pixels")?,0)?;
     let Some(local)=slice(&law,&c,n,b)?else{
         // A declared hold uses the actual incoming plate, not fabricated
@@ -108,23 +110,7 @@ pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&
         }
         return Ok(())
     };
-    let mut tensor=Vec::new();tensor.try_reserve_exact(rgba.len())?;
-    for channel in 0..4{
-        for (i,px) in rgba.chunks_exact(4).enumerate(){
-            if i%4096==0{b.check()?}
-            tensor.push(json!(px[channel]as f64/127.5-1.));
-        }
-    }
-    retime(&mut tensor,w,h,n,&local,gain,b)?;
-    let plane=rgba.len()/4;
-    for (i,px) in rgba.chunks_exact_mut(4).enumerate(){
-        if i%4096==0{b.check()?}
-        for j in 0..4{
-            let v=tensor[j*plane+i].as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: retimed E04 channel")?;
-            px[j]=((v.clamp(-1.,1.)+1.)*127.5).round()as u8;
-        }
-    }
-    Ok(())
+    b.with_memory_cap(available,|b|warp::retime(warp::Surface::Packed(rgba),w,h,n,&local,gain,b))
 }
 
 #[cfg(test)]
