@@ -821,6 +821,17 @@ impl Reader {
         let mut source=MeteredPhysicalRead{file:&mut *file,read:0,reserved:0,maximum:u64::MAX,cancel,charge:&debit};
         record_metered(&mut source,digest,location,self.commit.locator_offset,limits,false,&|work|debit(work,0))
     }
+    // A locator is a route hint, not decoded evidence. Never use the
+    // streaming path for another chunk kind. Both reads below verify the
+    // full envelope, payload, typed digest and physical debits themselves.
+    pub(crate) fn requires_native_stream(&self,digest:Digest,memory:u64)->Result<bool>{
+        let loc=self.directory.get(&digest).ok_or("E_UNAVAILABLE: native resource record")?;
+        if loc.kind!=ChunkKind::NATIVE{return Ok(false)}
+        let stored=loc.length.checked_sub(RECORD_BYTES).ok_or("E_CONTAINER: native resource locator")?;
+        let minimum=loc.raw_bytes.checked_add(stored).and_then(|n|n.checked_add(
+            if loc.raw_bytes!=stored{1u64<<self.limits.zstd_window_log}else{0}));
+        Ok(minimum.is_none_or(|n|n>memory.min(self.limits.live_decode_bytes)))
+    }
     /// Host-private native parameter consumer. It must not re-enter this
     /// Reader from the callback or publish a partially verified result.
     pub(crate) fn visit_native_metered(&self,digest:Digest,memory:u64,cancel:&AtomicBool,charge:&OpeningDebit<'_>,consume:&mut dyn FnMut(&[u8])->Result<()>)->Result<()>{

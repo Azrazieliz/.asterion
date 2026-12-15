@@ -408,18 +408,35 @@ impl ResourceReadPlan{
             .and_then(|n|n.checked_add(512)).ok_or_else(||"E_LIMIT: packed original span table".into())
     }
     fn compile(source:&PackageSnapshot,resource:&Value,b:&mut Budget<'_>)->Result<Option<Self>>{
-        let size=resource["size"].as_u64().ok_or("E_TYPE: resource size")?;
+        resource["size"].as_u64().ok_or("E_TYPE: resource size")?;
         let chunks=resource["chunks"].as_array().ok_or("E_TYPE: resource chunks")?;
-        // Tiny descriptors need no extra retained index. Preserve the
-        // ordinary authenticated path if the optional index cannot fit.
         if chunks.len()<=8{return Ok(None);}
         let held=crate::native_program::value_bytes(resource,b.limits.memory_bytes,0)?;
+        Self::build(source,resource,b.limits.memory_bytes.saturating_sub(held),b)
+    }
+    // One query only. Condense the already clipped descriptor into checked
+    // spans before decoding any original. Do not reduce decoder headroom:
+    // replace the chunk list only when its complete index fits the vacated
+    // space AND the two fit together during conversion.
+    fn for_projection(source:&PackageSnapshot,record:&mut Value,b:&mut Budget<'_>)->Result<Option<Self>>{
+        let held=crate::native_program::value_bytes(record,b.limits.memory_bytes,0)?;
+        let info=&record["payload"];
+        let reclaim=crate::native_program::value_bytes(&info["chunks"],held,0)?
+            .saturating_sub(std::mem::size_of::<Value>()as u64);
+        let free=reclaim.min(b.limits.memory_bytes.saturating_sub(held));
+        let plan=Self::build(source,info,free,b)?;
+        if plan.is_some(){drop(record["payload"]["chunks"].take());}
+        Ok(plan)
+    }
+    fn build(source:&PackageSnapshot,resource:&Value,free:u64,b:&mut Budget<'_>)->Result<Option<Self>>{
+        let size=resource["size"].as_u64().ok_or("E_TYPE: resource size")?;
+        let chunks=resource["chunks"].as_array().ok_or("E_TYPE: resource chunks")?;
         let planned=u64::try_from(chunks.len())?.checked_mul(std::mem::size_of::<ResourceSpan>()as u64)
             .and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: packed original resource span table")?;
-        if planned.checked_add(held).is_none_or(|n|n>b.limits.memory_bytes){return Ok(None);}
+        if planned>free{return Ok(None);}
         let mut plan=Self{reader:Arc::clone(&source.reader),size,spans:Vec::new()};
         plan.spans.try_reserve_exact(chunks.len())?;
-        if plan.memory()?.checked_add(held).is_none_or(|n|n>b.limits.memory_bytes){return Ok(None);}
+        if plan.memory()?>free{return Ok(None);}
         let mut logical=0u64;
         for chunk in chunks{
             let span=resource_span(&plan.reader,chunk,logical,size,b)?;
@@ -431,18 +448,24 @@ impl ResourceReadPlan{
     /// The caller reserves memory() for the complete reader lifetime. The
     /// range and actual selected physical records remain checked on each use.
     pub(crate) fn read(&self,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
+        self.project(start,end,b,None)
+    }
+    fn project(&self,start:u64,end:u64,b:&mut Budget<'_>,mut memo:Option<&mut MediaRecord>)->Result<Vec<u8>>{
         b.check()?;
         let length=end.checked_sub(start).filter(|n|end<=self.size&&*n<=b.limits.output_bytes&&*n<=b.limits.memory_bytes/4)
             .ok_or("E_RESOURCE_EXHAUSTED: native resource range output")?;
         if length==0{return Ok(Vec::new());}
         let available=b.limits.memory_bytes.checked_sub(length).filter(|n|*n>0)
             .ok_or("E_RESOURCE_EXHAUSTED: original resource range result memory")?;
+        if let Some(m)=memo.as_deref_mut(){m.keep_within(available);}
         let mut result=Vec::new();result.try_reserve_exact(usize::try_from(length)?)?;
         b.charge(u64::from(usize::BITS-self.spans.len().leading_zeros())+1,0)?;
         let at=self.spans.partition_point(|span|span.end<=start);
         for span in self.spans[at..].iter().take_while(|span|span.first<end){
             b.charge(1,0)?;
-            append_resource_span(&self.reader,*span,start,end,available,&mut result,b)?;
+            if let Some(m)=memo.as_deref_mut(){
+                m.append(&self.reader,*span,start,end,available,&mut result,b)?;
+            }else{append_resource_span(&self.reader,*span,start,end,available,&mut result,b)?;}
         }
         if u64::try_from(result.len())?!=length{return Err("E_INTEGRITY: packed original resource slice coverage".into());}
         Ok(result)
@@ -461,19 +484,58 @@ fn resource_span(reader:&Reader,item:&Value,logical:u64,size:u64,b:&mut Budget<'
     let end=logical.checked_add(count).filter(|value|*value<=size).ok_or("E_INTEGRITY: resource declared extent")?;
     Ok(ResourceSpan{digest:reference.digest,first:logical,end,offset})
 }
+// Owned by one clipped media query under a fixed read partition. The
+// decoder drops its logical block before requesting the next one. A
+// previously authenticated physical record can therefore back consecutive
+// subranges without re-reading and inflating the same record each time.
+// Never shared across leases, host calls, snapshots or measurement tiles.
+#[derive(Default)]
+struct MediaRecord(Option<(Digest,Vec<u8>)>);
+impl MediaRecord{
+    fn keep_within(&mut self,available:u64){
+        if self.0.as_ref().is_some_and(|(_,raw)|raw.capacity()as u64>available){self.0=None;}
+    }
+    fn append(&mut self,reader:&Reader,span:ResourceSpan,start:u64,end:u64,available:u64,out:&mut Vec<u8>,b:&mut Budget<'_>)->Result<()>{
+        let from=span.offset.checked_add(start.saturating_sub(span.first)).ok_or("E_LIMIT: original range")?;
+        let until=span.offset.checked_add(end.min(span.end)-span.first).ok_or("E_LIMIT: original range")?;
+        b.check()?;
+        self.keep_within(available);
+        if self.0.as_ref().is_none_or(|(digest,_)|*digest!=span.digest){
+            self.0=None; // No two decoded physical records overlap.
+            let cancel=b.cancellation();
+            let debit=std::cell::RefCell::new(&mut *b);
+            let charge=|work,bytes|debit.borrow_mut().charge(work,bytes);
+            if reader.requires_native_stream(span.digest,available)?{
+                // The provisional result lives only in the caller's private
+                // output buffer. No byte reaches a decoder until the entire
+                // raw or Zstandard record has passed framing and digest checks.
+                let mut offset=0u64;let old=out.len();
+                reader.visit_native_metered(span.digest,available,cancel,&charge,&mut |block|{
+                    let next=offset.checked_add(block.len()as u64).ok_or("E_LIMIT: streamed resource position")?;
+                    let lo=from.max(offset);let hi=until.min(next);
+                    if hi>lo{
+                        charge((hi-lo).div_ceil(64),0)?;
+                        out.extend_from_slice(&block[usize::try_from(lo-offset)?..usize::try_from(hi-offset)?]);
+                    }
+                    offset=next;Ok(())
+                })?;
+                if out.len().checked_sub(old)!=Some(usize::try_from(until-from)?){
+                    return Err("E_INTEGRITY: streamed resource coverage".into())
+                }
+                return Ok(())
+            }
+            let raw=reader.get_metered(span.digest,available,cancel,&charge)?.bytes;
+            if raw.capacity()as u64>available{return Err("E_RESOURCE_EXHAUSTED: retained media record".into())}
+            self.0=Some((span.digest,raw));
+        }
+        let bytes=self.0.as_ref().and_then(|(_,raw)|raw.get(usize::try_from(from).ok()?..usize::try_from(until).ok()?))
+            .ok_or("E_INTEGRITY: exact authenticated original slice")?;
+        for block in bytes.chunks(65536){b.charge((block.len()as u64).div_ceil(64),0)?;out.extend_from_slice(block);}
+        Ok(())
+    }
+}
 fn append_resource_span(reader:&Reader,span:ResourceSpan,start:u64,end:u64,available:u64,out:&mut Vec<u8>,b:&mut Budget<'_>)->Result<()>{
-    let chunk={
-        let cancel=b.cancellation();
-        let debit=std::cell::RefCell::new(&mut *b);
-        // Same immutable locator, bounded record framing and complete
-        // digest proof as the ordinary signed chunk path.
-        reader.get_metered(span.digest,available,cancel,&|work,bytes|debit.borrow_mut().charge(work,bytes))?
-    };
-    let from=usize::try_from(span.offset+start.saturating_sub(span.first))?;
-    let until=usize::try_from(span.offset+(end.min(span.end)-span.first))?;
-    let bytes=chunk.bytes.get(from..until).ok_or("E_INTEGRITY: exact authenticated original slice")?;
-    for block in bytes.chunks(65536){b.charge((block.len()as u64).div_ceil(64),0)?;out.extend_from_slice(block);}
-    Ok(())
+    MediaRecord::default().append(reader,span,start,end,available,out,b)
 }
 pub(crate) fn read_resource(source:&PackageSnapshot,resource:&Value,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
     let size=resource["size"].as_u64().ok_or("E_TYPE: resource size")?;
@@ -495,6 +557,31 @@ pub(crate) fn read_resource(source:&PackageSnapshot,resource:&Value,start:u64,en
 #[cfg(test)]
 mod resource_read_observation{
     use super::*;
+    #[test]
+    fn larger_than_working_memory_media_record_requires_complete_authentication()->Result<()>{
+        use crate::neutral::{container::{Codec,RECORD_BYTES},identity::{Genesis,RevisionManifest}};
+        let dir=tempfile::tempdir()?;let path=dir.path().join("resource-stream.asterion");
+        let cancel=AtomicBool::new(false);let key=ed25519_dalek::SigningKey::from_bytes(&[76;32]);
+        let mut id=[76;16];id[6]=0x4c;id[8]=0x8c;let namespace=NamespaceId(id);
+        let mut trust=TrustedKeys::default();trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        let physical=ReadLimits::default();let mut writer=Writer::create(&path,physical)?;
+        let genesis=writer.put(ChunkKind::AUTHORITY,&Genesis::bind(namespace,"resource-reader",&key)?.bytes()?)?;
+        let raw=(0..(1usize<<20)).map(|i|(i%241)as u8).collect::<Vec<_>>();
+        let chunk=writer.put_chunk(ChunkKind::NATIVE,&raw,Codec::Raw)?;
+        let signed=SignedManifest::sign(RevisionManifest::new(namespace,genesis,None)?,AuthorityScope::publication(namespace,0),&key)?;
+        writer.commit(signed,|m|trust.authorize(m),&cancel)?;drop(writer);
+        let snapshot=PackageSnapshot::new(Arc::new(Reader::open(&path,physical,|m|trust.authorize(m))?));
+        let resource=json!({"size":raw.len(),"chunks":[{"chunk":chunk.digest.to_string(),"kind":chunk.kind.0,"bytes":raw.len()}]});
+        let full=RECORD_BYTES+raw.len()as u64;
+        let limits=Limits{memory_bytes:512<<10,read_bytes:full,work:100_000_000,..Limits::default()};
+        let mut budget=Budget::new(limits.clone(),&cancel);
+        assert_eq!(read_resource(&snapshot,&resource,65530,65546,&mut budget)?,raw[65530..65546]);
+        assert_eq!(budget.read_bytes,full);
+        let mut denied=Budget::new(Limits{read_bytes:full-1,..limits},&cancel);
+        assert!(read_resource(&snapshot,&resource,0,1,&mut denied).is_err());
+        Ok(())
+    }
+
     #[test]
     fn short_native_slice_accounts_for_its_physical_envelope_and_failed_payload_admission()->Result<()>{
         use crate::neutral::{container::{Codec,RECORD_BYTES},identity::{Genesis,RevisionManifest}};
@@ -533,6 +620,22 @@ mod resource_read_observation{
             assert_eq!(projected,reference);
         }
         assert_eq!(life.read_bytes,comparison.read_bytes);
+        let mut projection=json!({"payload":repeated});
+        let indexed=ResourceReadPlan::for_projection(&snapshot,&mut projection,&mut budget)?
+            .ok_or("fixture indexed media")?;
+        assert!(projection["payload"]["chunks"].is_null());
+        let mut memo=MediaRecord::default();
+        let mut media=Budget::new(Limits{read_bytes:RECORD_BYTES+4,..Limits::default()},&cancel);
+        let first=indexed.project(3,13,&mut media,Some(&mut memo))?;
+        assert_eq!(first,read_resource(&snapshot,&repeated,3,13,&mut comparison)?);
+        let second=indexed.project(13,27,&mut media,Some(&mut memo))?;
+        assert_eq!(second,read_resource(&snapshot,&repeated,13,27,&mut comparison)?);
+        assert_eq!(media.read_bytes,RECORD_BYTES+4);
+        // No reuse after the decoder is closed, even at the same revision.
+        assert!(indexed.project(10,11,&mut media,Some(&mut MediaRecord::default())).is_err());
+        let cancelled=AtomicBool::new(true);
+        let mut stopped=Budget::new(Limits::default(),&cancelled);
+        assert!(indexed.project(0,1,&mut stopped,Some(&mut memo)).is_err());
         let mut bad=repeated.clone();bad["chunks"][13]["reference"]["bytes"]=json!(99);
         assert!(ResourceReadPlan::compile(&snapshot,&bad,&mut budget).is_err());
         let mut deny=Budget::new(Limits{read_bytes:RECORD_BYTES,..Limits::default()},&cancel);
@@ -2979,7 +3082,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let id=operative::field(&q,"id")?;lease.select(id,"")?;
                     let transient=self.transients.get(&(namespace.clone(),revision.clone()));
                     let runtime=RuntimeSnapshot{source:&snapshot,transient};
-                    let record=runtime.record("objects",id,&mut b)?.ok_or("E_UNAVAILABLE: clipped native resource")?;
+                    let mut record=runtime.record("objects",id,&mut b)?.ok_or("E_UNAVAILABLE: clipped native resource")?;
                     let info=record.get("payload").ok_or("E_TYPE: native resource payload")?;
                     if transient.is_some_and(|objects|objects.buffers.contains_key(id)){
                         self.retain_original_resource_consumption(info,available,&mut b)?;
@@ -2991,15 +3094,25 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         // selector, immutable revision and native resource
                         // reader as readResource. No host paths or receiver
                         // model mutation enter this generic media projection.
+                        let transient_bytes=transient.and_then(|objects|objects.buffers.get(id));
+                        let plan=if transient_bytes.is_none(){ResourceReadPlan::for_projection(&snapshot,&mut record,&mut b)?}else{None};
+                        let extra=plan.as_ref().map(ResourceReadPlan::memory).transpose()?.unwrap_or(0);
                         let held=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
-                        let available=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>=65536)
+                        let available=b.limits.memory_bytes.checked_sub(held).and_then(|n|n.checked_sub(extra)).filter(|n|*n>=65536)
                             .ok_or("E_RESOURCE_EXHAUSTED: original resource descriptor and conditioning memory")?;
+                        let info=&record["payload"];
                         b.with_memory_cap(available,|b|{
+                            // Single-decoder queries reserve a disjoint fixed
+                            // reader partition for their entire lifetime.
+                            // Multi-phase region measurements share the span
+                            // plan only, never a decoded record across phases.
+                            let mut memo=(q["operation"]!="measureImageRegions").then(MediaRecord::default);
                             let read=|start,end,b:&mut Budget<'_>|{
-                                if let Some(bytes)=transient.and_then(|objects|objects.buffers.get(id)){
+                                if let Some(bytes)=transient_bytes{
                                     if bytes.len()!=size{return Err("E_INTEGRITY: retained native resource extent".into());}
                                     bytes.read(start,end,b)
-                                }else{read_resource(&snapshot,info,start,end,b)}
+                                }else if let Some(plan)=&plan{plan.project(start,end,b,memo.as_mut())}
+                                else{read_resource(&snapshot,info,start,end,b)}
                             };
                             if q["operation"]=="conditionAudio"{audio_resource::condition(&q,info,b,read)}
                             else if q["operation"]=="conditionVideo"{video_resource::condition(&q,info,b,read)}
