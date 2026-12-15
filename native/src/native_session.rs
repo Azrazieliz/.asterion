@@ -712,6 +712,7 @@ pub struct NativeSession {
     projection_cache:Option<Arc<candidate_postings::ProjectionCache>>,
     learning_recovery:Option<Arc<learning_origin::RecoveryGrant>>,
     artist_originals:Option<Value>,
+    development_audio:Option<Value>,
     competence_authorities:Option<Arc<TrustedKeys>>,
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
@@ -763,6 +764,17 @@ impl NativeSession {
             if inspect||options["compute"]!=true||options["edit"]!=false||!options["preservedBaselineSha256"].is_string()||
                 v["schema"]!="asterion.artist-originals/1"||!v["expected"].is_string()||v["expected"]!=options["revision"]{
                 return Err("E_AUTHORITY: exact read-only Artist source host required".into())
+            }
+        }
+        // Exact source roster for the ordinary Sound/Voice comparison.
+        // Does not authorize Library access, independent evidence or learning.
+        let development_audio=options.get("developmentAudio").filter(|v|!v.is_null()).cloned();
+        if let Some(v)=&development_audio{
+            if inspect||options["compute"]!=true||options["edit"]!=false||artist_originals.is_some()||
+                !options["preservedBaselineSha256"].is_string()||v["producer"]!=options["preservedBaselineSha256"]||
+                v["schema"]!="nexus.development-wave/1"||!v["expected"].is_string()||v["expected"]!=options["revision"]||
+                !matches!(v["profile"].as_str(),Some("E05"|"E06"))||v["cases"].as_object().is_none_or(|m|m.is_empty()){
+                return Err("E_AUTHORITY: exact read-only comparison source roster required".into())
             }
         }
         // These roots are selected independently by the opening host and are
@@ -896,7 +908,7 @@ impl NativeSession {
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
             registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
-            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,artist_originals,competence_authorities,embedded_library:None,
+            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,artist_originals,development_audio,competence_authorities,embedded_library:None,
             continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
@@ -2193,7 +2205,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn result_consumption(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){

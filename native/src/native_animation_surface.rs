@@ -284,7 +284,7 @@ impl<'a> SurfaceTrack<'a>{
 }
 
 pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize,
-        optics:&motion::Path,mut result:Value,b:&mut Budget<'_>)->Result<Value>{
+        optics:&mut motion::Path,mut result:Value,b:&mut Budget<'_>)->Result<Value>{
     let first=usize::try_from(q["firstTriangle"].as_u64().ok_or("E_RANGE: first triangle")?)?;
     let total_faces=positive(&q["totalTriangles"])?;
     let page=operative::field(q,"triangles")?;

@@ -92,7 +92,18 @@ impl Structure{
     }
 }
 
-pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,
+pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,file:std::fs::File,
+                      pair:Option<(&Value,std::fs::File)>,b:&mut Budget<'_>,c:&AtomicBool)->Result<Value>{
+    observe_signal(result,target,voice,rate,file,None,pair,b,c)
+}
+// A separately admitted development RIFF has already been walked and
+// positioned at its sole PCM block. This exception cannot be requested
+// through JSON and does not relax the isolated raw witness size check.
+pub(super) fn recording(result:&Value,target:&Value,voice:bool,rate:usize,file:std::fs::File,
+                        size:u64,b:&mut Budget<'_>,c:&AtomicBool)->Result<Value>{
+    observe_signal(result,target,voice,rate,file,Some(size),None,b,c)
+}
+fn observe_signal(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,container:Option<u64>,
                       pair:Option<(&Value,std::fs::File)>,b:&mut Budget<'_>,c:&AtomicBool)->Result<Value>{
     let payload=&result["objects"][1]["payload"];
     let actual=target["signal"]=="exported-pcm/1";
@@ -104,7 +115,7 @@ pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,mut file
         if !actual||!voice{return Err("E_SCOPE: vocal contrast needs real delivered PCM".into())}
         Some(vocal_pair::measure(&out,shape[2],rate,target,&mut file,annotations,foil,b)?)
     }else{None};
-    let mut errors=measure(payload,target,voice,rate,file,b,actual,shape,&out,clip,|start,n,channels,stride,b|{
+    let mut errors=measure(payload,target,voice,rate,file,container,b,actual,shape,&out,clip,|start,n,channels,stride,b|{
         b.check()?;
         let mut block=Vec::with_capacity(n*channels);
         for channel in 0..channels{
@@ -125,11 +136,11 @@ pub(super) fn observe(result:&Value,target:&Value,voice:bool,rate:usize,mut file
 // previously emitted audio. It cannot access the sealed comparison file.
 pub(super) fn sequence(target:&Value,frames:usize,rate:usize,file:std::fs::File,b:&mut Budget<'_>,
     mut render:impl FnMut(usize,usize,&mut Budget<'_>)->Result<Vec<f64>>)->Result<Value>{
-    measure(&Value::Null,target,false,rate,file,b,true,vec![1,2,frames],&[],0.,
+    measure(&Value::Null,target,false,rate,file,None,b,true,vec![1,2,frames],&[],0.,
         |start,n,_,_,b|render(start,n,b))
 }
 
-fn measure(payload:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,b:&mut Budget<'_>,
+fn measure(payload:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::File,container:Option<u64>,b:&mut Budget<'_>,
     actual:bool,shape:Vec<usize>,out:&[f64],clip:f64,
     mut delivered:impl FnMut(usize,usize,usize,usize,&mut Budget<'_>)->Result<Vec<f64>>)->Result<Value>{
     let mut music=if actual&&!voice{
@@ -200,7 +211,8 @@ fn measure(payload:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::
             }
         }
     }
-    if total.is_empty()||file.metadata()?.len()!=frames as u64*4||
+    let claim=container.unwrap_or((frames as u64).checked_mul(4).ok_or("E_LIMIT: PCM reference length")?);
+    if total.is_empty()||file.metadata()?.len()!=claim||
         format!("{:x}",digest.finalize())!=operative::field(target,"pcm")?{
         return Err("E_INTEGRITY: empty or altered acoustic evidence".into())
     }

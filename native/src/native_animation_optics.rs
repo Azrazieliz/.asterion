@@ -92,9 +92,13 @@ impl Path{
             value.clamp(a.pose[i].min(z.pose[i]),a.pose[i].max(z.pose[i]))
         })
     }
-    pub(super) fn at(&self,frame:usize,b:&mut Budget<'_>)->Result<[f64;7]>{
+    pub(super) fn verify(&self,stage:&staging::Stage)->Result<()>{
+        if let Some(target)=&self.focus{target.verify(stage)?;}
+        Ok(())
+    }
+    pub(super) fn at(&mut self,frame:usize,b:&mut Budget<'_>)->Result<[f64;7]>{
         let mut optical=self.interpolate(frame);
-        if let Some(path)=&self.focus{
+        if let Some(path)=&mut self.focus{
             let [x,y,z]=path.at(frame,b)?;
             // The stored aim is the intersection with the backdrop. Project
             // the moving 3D center through the eye, then add authored lead.

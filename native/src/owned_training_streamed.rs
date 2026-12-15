@@ -97,7 +97,13 @@ impl<'a> Parameters<'a>{
                         if prior[key]["nativeSpans"].is_array()&&prior[key]["bytes"].as_u64()!=Some(bytes(n,width)?){return Err("E_INTEGRITY: streamed parameter/slot extent".into());}
                     }
                     if ["tensor","first","second"].iter().all(|key|prior[*key]["nativeSpans"].is_array()){
-                        for key in ["tensor","first","second"]{store.validate_record(&prior[key],key=="second",b,c)?;}
+                        store.validate_record(&prior["tensor"],false,b,c)?;
+                        store.validate_record(&prior["second"],true,b,c)?;
+                        // A byte-identical first moment already passed the
+                        // stricter variance check under this same capability.
+                        if prior["first"]!=prior["second"]{
+                            store.validate_record(&prior["first"],false,b,c)?;
+                        }
                         let m=meta(prior,b)?;b.reserve(m)?;b.charge(m,c)?;return Ok(prior.clone());
                     }
                     // Read legacy inline checkpoint fields one at a time; no migration
@@ -105,17 +111,29 @@ impl<'a> Parameters<'a>{
                     let m=meta(&prior["acquisition"],b)?;b.reserve(m)?;b.charge(m,c)?;
                     let mut row=json!({"step":prior["step"],"acquisition":prior["acquisition"]});
                     row["tensor"]=b.with_live_scope(|b|{
-                        let t=if prior["tensor"]["nativeSpans"].is_array(){load32(store,&prior["tensor"],b,c)?}
-                            else{b.reserve(bytes(n,4)?)?;parse(&prior["tensor"],&Value::Null)?};
+                        if prior["tensor"]["nativeSpans"].is_array(){
+                            store.validate_record(&prior["tensor"],false,b,c)?;
+                            let m=meta(&prior["tensor"],b)?;b.reserve(m)?;b.charge(m,c)?;
+                            return Ok(prior["tensor"].clone());
+                        }
+                        b.reserve(bytes(n,4)?)?;
+                        let t=parse(&prior["tensor"],&Value::Null)?;
                         if t.shape!=shape{return Err("E_INTEGRITY: restored tensor shape".into());}store.save_f32(&t,b,c)
                     })?;
+                    b.reserve(meta(&row["tensor"],b)?)?;
                     for key in ["first","second"]{
                         row[key]=b.with_live_scope(|b|{
-                            let v=if prior[key]["nativeSpans"].is_array(){load64(store,&prior[key],b,c)?}
-                                else{b.reserve(bytes(n,8)?)?;slot(&prior[key],&shape)?};
+                            if prior[key]["nativeSpans"].is_array(){
+                                store.validate_record(&prior[key],key=="second",b,c)?;
+                                let m=meta(&prior[key],b)?;b.reserve(m)?;b.charge(m,c)?;
+                                return Ok(prior[key].clone());
+                            }
+                            b.reserve(bytes(n,8)?)?;
+                            let v=slot(&prior[key],&shape)?;
                             if key=="second"&&v.iter().any(|x|*x<0.0){return Err("E_INTEGRITY: negative AdamW variance".into());}
                             store.save_f64(&v,&shape,b,c)
                         })?;
+                        b.reserve(meta(&row[key],b)?)?;
                     }return Ok(row);
                 }
                 let tensor=b.with_live_scope(|b|{
@@ -126,12 +144,17 @@ impl<'a> Parameters<'a>{
                         store.generate_f32(&shape,init.work(),&mut |i|init.value(i),b,c)
                     }
                 })?;
+                b.reserve(meta(&tensor,b)?)?;
                 let zero=b.with_live_scope(|b|store.zero_f64(&shape,b,c))?;
+                let slots=meta(&zero,b)?.checked_mul(2).ok_or("E_LIMIT: initialized slot descriptors")?;
+                b.reserve(slots)?;b.charge(slots,c)?;
                 let empty=json!({"updates":0,"evidence":[],"objectives":[]});
                 let a=d.get("acquisition").unwrap_or(&empty);
                 let m=meta(a,b)?;b.reserve(m)?;b.charge(m,c)?;
-                let a=a.clone();
-                let row=json!({"step":0,"acquisition":a,"tensor":tensor,"first":zero,"second":zero});lineage(&row)?;Ok(row)
+                let mut row=json!({"step":0});
+                row["acquisition"]=a.clone();row["tensor"]=tensor;
+                row["first"]=zero.clone();row["second"]=zero;
+                lineage(&row)?;Ok(row)
             })?;
             let m=meta(&row,b)?;b.reserve(m)?;held=held.checked_add(m).ok_or("E_LIMIT: streamed checkpoint metadata")?;rows.insert(name.clone(),row);
         }

@@ -111,9 +111,9 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
     }
     let stride=product(&[w,h,4])?;
     let aspect=w as f64/h as f64;
-    let optics=motion::Path::read(q,total,a,z,aspect,b)?;
+    let mut optics=motion::Path::read(q,total,a,z,aspect,b)?;
     if optics.custom(){result["cameraMotion"]=json!("keyed-staged/1");}
-    if q["mode"]=="surface"{return surface::page(q,w,h,total,offset,count,&optics,result,b)}
+    if q["mode"]=="surface"{return surface::page(q,w,h,total,offset,count,&mut optics,result,b)}
     let depth=surface::depth(q,product(&[stride,count,2])?,b)?;
     let track=surface::watch::Recorded::open(q,count,b)?;
     let mut coverage=[0;2];
@@ -130,6 +130,7 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
         let (rgba,unseen)=project(frame,w,h,camera,&mut stage,mesh,&mut coverage,b)?;
         pixels.extend_from_slice(&rgba);holes.push(unseen);
     }
+    optics.verify(&stage)?;
     b.charge(pixels.len()as u64*12,0)?;b.check()?;
     if stage.len()>0{
         result["projection"]=json!("perspective-staged-planes/1");

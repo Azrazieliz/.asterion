@@ -70,7 +70,7 @@ impl Plane{
     fn read(q:&Value,index:usize,row:&Value,stride:usize,duration:usize,nearest:f64,b:&mut Budget<'_>)->Result<Self>{
         let id=operative::field(row,"id")?;
         joints::identifier(id)?;
-        let joint=joints::Link::read(row)?;
+        let joint=joints::Link::read(q,row,b)?;
         let light=match operative::field(row,"blend")?{
             "over"=>false,"screen"=>true,_=>return Err("E_TYPE: E04 layer compositing".into())
         };
@@ -84,12 +84,12 @@ impl Plane{
             gain:1.,sampled:0,unblocked:0,first:None,last:None})
     }
 
-    fn advance(&mut self,frame:usize,parent:Option<joints::Transform>,aspect:f64)->Result<()>{
+    fn advance(&mut self,frame:usize,parent:Option<joints::Transform>,aspect:f64,b:&mut Budget<'_>)->Result<()>{
         let values=self.motion.at(frame)?;
         self.pose=joints::Transform::from(values);
         self.gain=values[5];
-        if let Some(link)=&self.joint{
-            self.proof.apply(&mut self.pose,parent.ok_or("E_IDENTITY: unbound E04 hinge parent")?,link,aspect)?;
+        if let Some(link)=&mut self.joint{
+            self.proof.apply(&mut self.pose,parent.ok_or("E_IDENTITY: unbound E04 hinge parent")?,link,aspect,frame,b)?;
         }
         Ok(())
     }
@@ -115,6 +115,9 @@ impl Stage{
         Ok(Self{layers,frame:0,chain,depth})
     }
     pub(super) fn len(&self)->usize{self.layers.len()}
+    pub(super) fn swing(&self,index:usize)->Option<[u8;32]>{
+        self.layers.get(index)?.joint.as_ref()?.digest()
+    }
     pub(super) fn frame(&mut self,at:usize,aspect:f64,b:&mut Budget<'_>)->Result<()>{
         if self.layers.is_empty(){return Ok(())}
         b.charge(self.layers.len()as u64*1024,0)?;
@@ -122,7 +125,7 @@ impl Stage{
         for &(i,ancestor) in &self.chain{
             let parent=ancestor.map(|p|self.layers[p].pose);
             if parent.is_some(){b.charge(1024,0)?;b.check()?;}
-            self.layers[i].advance(at,parent,aspect)?;
+            self.layers[i].advance(at,parent,aspect,b)?;
         }
         // A stable tie uses the explicit stack order (later is nearer).
         let planes=&self.layers;
@@ -181,7 +184,10 @@ impl Stage{
             debug_assert_eq!(i,v.index);
             let mut result=json!({"id":v.id,"sha256":v.digest,"sampled":v.sampled,
                 "unblocked":v.unblocked,"first":v.first,"last":v.last});
-            if let Some(link)=&v.joint{result["joint"]=v.proof.record(link)}
+            if let Some(link)=&v.joint{
+                result["joint"]=v.proof.record(link);
+                if let Some(record)=link.swing(){result["swing"]=record;}
+            }
             if let Some(pulse)=v.motion.pulse{result["pulse"]=pulse.evidence()}
             result
         }).collect())

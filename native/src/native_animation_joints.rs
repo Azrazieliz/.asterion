@@ -4,6 +4,7 @@
 //! occlusion and compositing; every joint also runs while its art is hidden.
 use super::*;
 use std::collections::{BTreeMap,BTreeSet};
+#[path="native_animation_swing.rs"]mod swing;
 
 pub(super) fn identifier(id:&str)->Result<()>{
     if id.len()!=36||!id.bytes().enumerate().all(|(i,c)|match i{
@@ -21,16 +22,20 @@ fn anchor(v:&Value)->Result<[f64;2]>{
 
 pub(super) struct Link{
     pub(super) parent:String,socket:[f64;2],pivot:[f64;2],bind_height:f64,
+    spring:Option<swing::Swing>,
 }
 impl Link{
-    pub(super) fn read(row:&Value)->Result<Option<Self>>{
+    pub(super) fn swing(&self)->Option<Value>{self.spring.as_ref().map(swing::Swing::evidence)}
+    pub(super) fn digest(&self)->Option<[u8;32]>{self.spring.as_ref().map(swing::Swing::digest)}
+    pub(super) fn read(q:&Value,row:&Value,b:&mut Budget<'_>)->Result<Option<Self>>{
         let Some(j)=row.get("joint")else{return Ok(None)};
-        if j.as_object().is_none_or(|o|o.len()!=4){return Err("E_SHAPE: E04 joint fields".into())}
+        let spring=swing::Swing::read(q,row,j,b)?;
+        if j.as_object().is_none_or(|o|o.len()!=4+usize::from(spring.is_some())){return Err("E_SHAPE: E04 joint fields".into())}
         let parent=operative::field(j,"parent")?;
         identifier(parent)?;
         let bind_height=finite(&j["bindHeight"])?;
         if bind_height<=0.{return Err("E_RANGE: E04 parent bind height".into())}
-        Ok(Some(Self{parent:parent.to_owned(),socket:anchor(&j["socket"])?,pivot:anchor(&j["pivot"])?,bind_height}))
+        Ok(Some(Self{parent:parent.to_owned(),socket:anchor(&j["socket"])?,pivot:anchor(&j["pivot"])?,bind_height,spring}))
     }
 }
 
@@ -52,7 +57,7 @@ impl Transform{
     /// retained bind height, including across cuts. Independent height
     /// keys still change the child itself. Both
     /// points occupy one depth, so a moving camera cannot pry them apart.
-    fn attach(&mut self,parent:Self,link:&Link,aspect:f64)->Result<([f64;3],f64)>{
+    fn attach(&mut self,parent:Self,link:&mut Link,aspect:f64,frame:usize,b:&mut Budget<'_>)->Result<([f64;3],f64)>{
         let offset=parent.offset(link.socket,aspect);
         let socket=[parent.center[0]+offset[0],parent.center[1]+offset[1],parent.center[2]];
         let cos=self.cos*parent.cos-self.sin*parent.sin;
@@ -61,6 +66,7 @@ impl Transform{
         if !norm.is_finite()||norm<=0.{return Err("E_NUMERIC: E04 hinge angle".into())}
         self.cos=cos/norm;self.sin=sin/norm;
         self.scale*=parent.scale/link.bind_height;
+        if let Some(spring)=&mut link.spring{spring.step(frame,socket,link.pivot,aspect,self,b)?;}
         let pivot=self.offset(link.pivot,aspect);
         self.center=[socket[0]-pivot[0],socket[1]-pivot[1],socket[2]];
         if !self.scale.is_finite()||self.scale<=0.||self.center.iter().any(|v|!v.is_finite()){
@@ -82,8 +88,8 @@ pub(super) struct MotionProof{
     frames:usize,peak:f64,first:[f64;3],last:[f64;3],
 }
 impl MotionProof{
-    pub(super) fn apply(&mut self,transform:&mut Transform,parent:Transform,link:&Link,aspect:f64)->Result<()>{
-        let (socket,error)=transform.attach(parent,link,aspect)?;
+    pub(super) fn apply(&mut self,transform:&mut Transform,parent:Transform,link:&mut Link,aspect:f64,frame:usize,b:&mut Budget<'_>)->Result<()>{
+        let (socket,error)=transform.attach(parent,link,aspect,frame,b)?;
         if self.frames==0{self.first=socket}
         self.frames+=1;
         self.peak=self.peak.max(error);
@@ -127,7 +133,7 @@ pub(super) fn order(nodes:impl Iterator<Item=(String,Option<String>)>,b:&mut Bud
 /// exact ancestor paths and fitted anchor values into its camera digest;
 /// rejoin each to real stage nodes when consuming the page.
 pub(super) struct Target{
-    nodes:Vec<(staging::Movement,Option<Link>)>,aspect:f64,
+    nodes:Vec<(staging::Movement,Option<Link>,Option<usize>)>,aspect:f64,
 }
 impl Target{
     pub(super) fn read(q:&Value,duration:usize,nearest:f64,aspect:f64,b:&mut Budget<'_>)->Result<Self>{
@@ -140,9 +146,9 @@ impl Target{
         if q["mode"]=="project"{
             let layers=q["layers"].as_array().ok_or("E_IDENTITY: missing E04 tracking target")?;
             b.charge((layers.len()as u64).saturating_mul(128),0)?;
-            for row in layers{
+            for (index,row) in layers.iter().enumerate(){
                 let id=operative::field(row,"id")?;
-                if actual.insert(id,row).is_some(){return Err("E_IDENTITY: repeated E04 tracking target".into())}
+                if actual.insert(id,(index,row)).is_some(){return Err("E_IDENTITY: repeated E04 tracking target".into())}
             }
         }
         let mut nodes=Vec::new();nodes.try_reserve_exact(chain.len()+1)?;
@@ -150,7 +156,7 @@ impl Target{
         for (i,row) in std::iter::once(focus).chain(chain.iter()).enumerate(){
             let id=operative::field(row,"id")?;
             identifier(id)?;
-            let joint=Link::read(row)?;
+            let joint=Link::read(q,row,b)?;
             let fields=3+usize::from(joint.is_some())+usize::from(i==0&&!chain.is_empty())+
                 usize::from(row.get("pulse").is_some());
             if row.as_object().is_none_or(|o|o.len()!=fields)||!used.insert(id){
@@ -161,23 +167,33 @@ impl Target{
                 return Err("E_IDENTITY: missing or mismatched E04 tracking ancestry".into())
             }
             let movement=staging::Movement::read(q,row,duration,nearest,b)?;
-            if q["mode"]=="project"{
-                let selected=actual.get(id).ok_or("E_IDENTITY: absent tracked plate")?;
+            let index=if q["mode"]=="project"{
+                let &(index,selected)=actual.get(id).ok_or("E_IDENTITY: absent tracked plate")?;
                 for field in ["path","ease","joint","pulse"]{
                     if selected.get(field)!=row.get(field){return Err("E_IDENTITY: E04 tracked plate differs from stage".into())}
                 }
-            }
-            nodes.push((movement,joint));
+                Some(index)
+            }else{None};
+            nodes.push((movement,joint,index));
         }
         Ok(Self{nodes,aspect})
     }
-    pub(super) fn at(&self,frame:usize,b:&mut Budget<'_>)->Result<[f64;3]>{
+    pub(super) fn verify(&self,stage:&staging::Stage)->Result<()>{
+        for (_,link,index) in &self.nodes{
+            if let Some(expected)=link.as_ref().and_then(Link::digest){
+                let i=index.ok_or("E_IDENTITY: missing hinge node")?;
+                if Some(expected)!=stage.swing(i){return Err("E_CLOCK: camera and hinge follow-through disagree".into())}
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn at(&mut self,frame:usize,b:&mut Budget<'_>)->Result<[f64;3]>{
         let mut previous=None;
-        for (motion,link) in self.nodes.iter().rev(){
+        for (motion,link,_) in self.nodes.iter_mut().rev(){
             b.check()?;b.charge(1024,0)?;
             let mut current=Transform::from(motion.at(frame)?);
             if let Some(joint)=link{
-                current.attach(previous.ok_or("E_CLOCK: E04 target parent")?,joint,self.aspect)?;
+                current.attach(previous.ok_or("E_CLOCK: E04 target parent")?,joint,self.aspect,frame,b)?;
             }
             previous=Some(current);
         }
