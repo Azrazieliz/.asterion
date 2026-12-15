@@ -57,15 +57,24 @@ fn square_matrix(value:&Value,n:usize)->Result<Vec<Vec<f64>>>{
         row.iter().map(number).collect()}).collect()
 }
 /// Deterministic pivoted elimination, with explicit singularity and work bounds.
-fn solve_linear(mut a:Vec<Vec<f64>>,mut b:Vec<f64>,work:&mut usize)->Result<Vec<f64>>{
+fn solve_linear(a:Vec<Vec<f64>>,b:Vec<f64>,work:&mut usize)->Result<Vec<f64>>{
+    solve_linear_with(a,b,|n|{
+        *work=work.checked_add(n).ok_or("E_LIMIT: linear work arithmetic")?;
+        if *work>MAX_WORK{return Err("E_RESOURCE: native linear work bound".into());}
+        Ok(())
+    })
+}
+fn solve_linear_with(mut a:Vec<Vec<f64>>,mut b:Vec<f64>,mut charge:impl FnMut(usize)->Result<()>)->Result<Vec<f64>>{
     let n=b.len();if n==0||n>128||a.len()!=n||a.iter().any(|r|r.len()!=n){return Err("E_SHAPE: native linear solve".into());}
     let scale=a.iter().flatten().map(|v|v.abs()).fold(0.,f64::max).max(f64::MIN_POSITIVE);
     for k in 0..n{
+        charge(0)?;
         let pivot=(k..n).max_by(|i,j|a[*i][k].abs().total_cmp(&a[*j][k].abs())).ok_or("E_SINGULAR: linear pivot")?;
         if a[pivot][k].abs()<=scale*1e-12{return Err("E_UNDERDETERMINED: native constraints have a singular mode".into());}
         a.swap(k,pivot);b.swap(k,pivot);
         for i in k+1..n{let factor=a[i][k]/a[k][k];a[i][k]=0.;
-            for j in k+1..n{a[i][j]-=factor*a[k][j];*work+=1;if *work>MAX_WORK{return Err("E_RESOURCE: native linear work bound".into());}}
+            charge(n-k-1)?;
+            for j in k+1..n{a[i][j]-=factor*a[k][j];}
             b[i]-=factor*b[k];}
     }
     let mut x=vec![0.;n];for i in (0..n).rev(){x[i]=(b[i]-(i+1..n).map(|j|a[i][j]*x[j]).sum::<f64>())/a[i][i];}
@@ -76,22 +85,42 @@ fn solve_linear(mut a:Vec<Vec<f64>>,mut b:Vec<f64>,work:&mut usize)->Result<Vec<
 /// Missing/occluded landmarks are retained as uncertainty; no hidden anatomy is
 /// invented by this analytic fit. Learned reconstruction is a separate closure.
 pub fn character_fit(snapshot:&Value,q:&Value)->Result<Value>{
-    let observations=array(&q["observations"])?;let mut groups=BTreeMap::<String,Vec<&Value>>::new();
+    let cancel=std::sync::atomic::AtomicBool::new(false);
+    let mut budget=crate::operative::Budget::new(crate::operative::Limits{work:MAX_WORK as u64,..Default::default()},&cancel);
+    character_fit_bounded(snapshot,q,&mut budget)
+}
+pub(crate) fn character_fit_bounded(snapshot:&Value,q:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Value>{
+    if q.get("expected").is_some_and(|v|v!=&snapshot["revision"]){return Err("E_REVISION_CONFLICT: Knowledge snapshot changed".into());}
+    let start=budget.work;
+    let observations=q["observations"].as_array().ok_or("E_TYPE: native landmark observations")?;
+    let cap=budget.limits.memory_bytes;
+    let observed=crate::native_program::value_bytes(&q["observations"],cap,0)?;
+    // Observations are already held by the host. Meter the largest single
+    // camera workspace, copied observation evidence and final response
+    // projection before grouping; coefficients are solved only for visible rays.
+    let _retained=observed.checked_mul(8).and_then(|bytes|bytes.checked_add((observations.len() as u64).checked_mul(2048)?))
+        .and_then(|bytes|bytes.checked_add(8192)).filter(|bytes|*bytes<=cap)
+        .ok_or("E_RESOURCE_EXHAUSTED: all retained Character correspondence groups exceed the live grant")?;
+    budget.charge(observed.div_ceil(32)+1,0)?;
+    let mut groups=BTreeMap::<&str,Vec<&Value>>::new();
     for observation in observations{
+        budget.charge(1,0)?;
         if observation["evidence"]["revision"].as_str().is_none(){return Err("E_EVIDENCE: unpinned landmark observation".into());}
-        groups.entry(text(observation,"feature")?.into()).or_default().push(observation);
+        groups.entry(text(observation,"feature")?).or_default().push(observation);
     }
     let maximum=q["iterations"].as_u64().unwrap_or(32).min(128) as usize;
     let tolerance=q["tolerance"].as_f64().unwrap_or(1e-8);let huber=q["robustThreshold"].as_f64().unwrap_or(2.5);
     if tolerance<=0.||!tolerance.is_finite()||huber<=0.||!huber.is_finite(){return Err("E_RANGE: correspondence fitting tolerance".into());}
-    let mut results=Vec::new();let mut work=0;
+    let mut results=Vec::new();
     for(feature,views)in groups{
+        budget.charge(views.len() as u64+1,0)?;
         let visible=views.iter().filter(|v|v["visibility"]=="visible").copied().collect::<Vec<_>>();
         if visible.len()<2{results.push(json!({"feature":feature,"state":"underdetermined","reason":"fewer-than-two-visible-views","observations":views}));continue;}
         let frame=text(visible[0],"frame")?;
         if visible.iter().any(|v|v["frame"]!=frame){return Err("E_FRAME: camera calibration world frames differ".into());}
         let mut cameras=Vec::new();let mut a=vec![vec![0.;3];3];let mut b=vec![0.;3];
         for view in &visible{
+            budget.charge(48,0)?;
             let rows=array(&view["projection"])?;if rows.len()!=3{return Err("E_SHAPE: projective camera".into());}
             let mut p=[[0.;4];3];for r in 0..3{let row=array(&rows[r])?;if row.len()!=4{return Err("E_SHAPE: camera row".into());}
                 for c in 0..4{p[r][c]=number(&row[c])?;}}
@@ -103,13 +132,19 @@ pub fn character_fit(snapshot:&Value,q:&Value)->Result<Value>{
                 for i in 0..3{b[i]+=row[i]*rhs/(norm*norm);for j in 0..3{a[i][j]+=row[i]*row[j]/(norm*norm);}}
             }cameras.push((p,uv,sigma,*view));
         }
-        let mut point=match solve_linear(a,b,&mut work){Ok(p)=>p,Err(error)=>{
-            results.push(json!({"feature":feature,"state":"underdetermined","reason":error.to_string(),"observations":views}));continue;
-        }};
+        budget.charge(9,0)?;
+        let mut point=match solve_linear_with(a,b,|n|budget.charge(n as u64,0)){
+            Ok(p)=>p,
+            Err(error) if error.to_string().starts_with("E_UNDERDETERMINED:")=>{
+                results.push(json!({"feature":feature,"state":"underdetermined","reason":error.to_string(),"observations":views}));continue;
+            },
+            Err(error)=>return Err(error),
+        };
         let mut information=vec![vec![0.;3];3];let mut converged=false;let mut residuals=Vec::new();
         for iteration in 0..=maximum{
             let mut h=vec![vec![0.;3];3];let mut g=vec![0.;3];residuals.clear();
             for(p,uv,sigma,view)in &cameras{
+                budget.charge(36,0)?;
                 let projected:[f64;3]=std::array::from_fn(|r|p[r][3]+(0..3).map(|c|p[r][c]*point[c]).sum::<f64>());
                 if projected[2].abs()<1e-12{return Err("E_VISIBILITY: landmark on camera plane".into());}
                 let residual=[projected[0]/projected[2]-uv[0],projected[1]/projected[2]-uv[1]];
@@ -118,10 +153,11 @@ pub fn character_fit(snapshot:&Value,q:&Value)->Result<Value>{
                 for r in 0..2{let jac:[f64;3]=std::array::from_fn(|c|(p[r][c]*projected[2]-projected[r]*p[2][c])/(projected[2]*projected[2]));
                     for i in 0..3{g[i]-=weight*jac[i]*residual[r];for j in 0..3{h[i][j]+=weight*jac[i]*jac[j];}}}
                 residuals.push(json!({"evidence":view["evidence"],"pixels":residual,"normalized":distance/sigma,"robustWeight":robust}));
-                work+=36;if work>MAX_WORK{return Err("E_RESOURCE: multiview fitting bound".into());}
+                budget.check()?;
             }
             information=h.clone();if iteration==maximum||converged{break;}
-            let delta=solve_linear(h,g,&mut work)?;let step=delta.iter().map(|v|v*v).sum::<f64>().sqrt();
+            budget.charge(9,0)?;
+            let delta=solve_linear_with(h,g,|n|budget.charge(n as u64,0))?;let step=delta.iter().map(|v|v*v).sum::<f64>().sqrt();
             for d in 0..3{point[d]+=delta[d];}
             if point.iter().any(|value|!value.is_finite()){return Err("E_NUMERIC: landmark fit overflow".into());}
             if step<=tolerance{converged=true;}
@@ -129,7 +165,7 @@ pub fn character_fit(snapshot:&Value,q:&Value)->Result<Value>{
         results.push(json!({"feature":feature,"position":point,"frame":frame,"information":information,
             "residuals":residuals,"state":if converged{"fitted"}else{"iteration-bound"},"observations":views}));
     }
-    Ok(json!({"pin":pin(snapshot),"features":results,"scope":"candidate-native-correspondence","work":work,
+    Ok(json!({"pin":pin(snapshot),"features":results,"scope":"candidate-native-correspondence","work":budget.work.checked_sub(start).ok_or("E_INTERNAL: Character fit budget clock")?,
         "canonicalMutation":false,"hiddenFeaturesInferred":false}))
 }
 fn dependents(items:&BTreeMap<String,Value>,changed:&BTreeSet<String>)->Result<BTreeSet<String>>{
@@ -1662,5 +1698,29 @@ pub fn request(snapshot:&Value,q:&Value)->Result<Value>{
         "taxonomyTraverse"=>taxonomy_traverse(snapshot,q),
         "taxonomyNarrow"=>taxonomy_narrow(snapshot,q),
         _=>Err("E_OPERATION: native Knowledge request".into()),
+    }
+}
+
+
+#[cfg(test)]
+mod character_fit_budget_fixtures{
+    use super::*;
+    use std::sync::atomic::{AtomicBool,Ordering};
+    #[test]
+    fn admitted_fit_keeps_insufficient_visibility_distinct_from_resource_failure(){
+        use crate::operative::{Budget,Limits};
+        let snapshot=json!({"namespace":"asterion:fixture","revision":"known"});
+        let q=json!({"expected":"known","observations":[
+            {"feature":"ear","visibility":"occluded","evidence":{"revision":"source"}}
+        ]});
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(Limits::default(),&cancel);
+        assert_eq!(character_fit_bounded(&snapshot,&q,&mut budget).unwrap()["features"][0]["state"],"underdetermined");
+        assert!(budget.work>0);
+        let mut small=Budget::new(Limits{work:0,..Default::default()},&cancel);
+        assert!(character_fit_bounded(&snapshot,&q,&mut small).unwrap_err().to_string().contains("E_RESOURCE_EXHAUSTED"));
+        cancel.store(true,Ordering::Release);
+        let mut stopped=Budget::new(Limits::default(),&cancel);
+        assert!(character_fit_bounded(&snapshot,&q,&mut stopped).unwrap_err().to_string().contains("E_CANCELLED"));
     }
 }

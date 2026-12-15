@@ -1625,6 +1625,17 @@ impl NativeSession {
                 b.output(&result)?;
                 Ok(result)
             }
+            "characterFit"=>{
+                // This fit consumes only supplied calibrated observations.
+                // It does not need the package's graph, priors or attachments.
+                if self.foreign_request(&q)||self.source.reader.manifest().manifest.profile.is_none()||
+                    !self.source.reader.manifest().manifest.exports.contains_key("asterion.profile"){
+                    return Err("E_PERMISSION: open the exact derivative for Character correspondence".into());
+                }
+                let pin=json!({"namespace":self.source.namespace(),"revision":self.source.revision()});
+                let result=crate::knowledge_native::character_fit_bounded(&pin,&q,&mut b)?;
+                b.output(&result)?;Ok(result)
+            }
             "methodologySelect"=>{
                 // A selection cannot borrow a different file's taxonomy or
                 // expose its fragments through a retained output-only view.
