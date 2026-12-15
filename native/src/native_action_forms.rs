@@ -644,7 +644,7 @@ impl NativeSession{
     pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Vec<Value>,Vec<Value>)>{
         let declared=payload["cooperationSlots"].as_array();
         if !payload["producerRole"].is_string()&&declared.is_none_or(Vec::is_empty){return Ok((Vec::new(),Vec::new()));}
-        let available=self.contextual_clips_metered(cancel,b)?.into_iter().flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default())
+        let available=self.contextual_clips_metered(Some(Arc::clone(cancel)),b)?.into_iter().flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default())
             .filter(|offer|offer["bindingStatus"]=="bound").collect::<Vec<_>>();
         let producers=available.iter().filter(|offer|payload["producerRole"].is_string()&&offer["semanticRole"]==payload["producerRole"]).cloned().collect();
         let mut slots=Vec::new();let mut ids=BTreeSet::new();

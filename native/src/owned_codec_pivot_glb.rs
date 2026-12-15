@@ -95,7 +95,7 @@ pub(crate) fn header(
     if check!=doc{return Err("E_EXPORT: E04 GLB numeric or document roundtrip".into())}
     let clip=parsed.animations().next().ok_or("E_EXPORT: E04 clip")?;
     let tracks=targets.len()+usize::from(shape.is_some());
-    if clip.channels().len()!=tracks||clip.samplers().len()!=tracks{
+    if clip.channels().count()!=tracks||clip.samplers().count()!=tracks{
         return Err("E_EXPORT: E04 sampled clip channels".into())
     }
     for (channel,&target) in clip.channels().zip(targets){

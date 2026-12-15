@@ -2293,7 +2293,7 @@ impl NativeSession {
             budget.output(&result)?;return Ok(result);
         }
         if self.output_only{return Err("E_PERMISSION: retained output view cannot execute a new export operator".into());}
-        let operation=operative::field(descriptor,"operation")?.to_owned();
+        let operation=operative::field(&descriptor,"operation")?.to_owned();
         let invocation=self.invoke_metered(&json!({"operation":operation,"inputs":{"object":id,"format":format,"revision":self.source.revision()}}),budget,cancel.clone())?;
         self.check_output_retention(&invocation["dependencies"],"export",&cancel)?;
         let result=self.accept_production_metered(&invocation,budget,&cancel)?;
