@@ -2190,39 +2190,75 @@ impl NativeSession {
     }
     fn export(&mut self,q:&Value,cancel:Arc<AtomicBool>,budget:&mut Budget<'_>)->Result<Value>{
         let id=operative::field(q,"object")?;
+        let format=operative::field(q,"format")?;
+        if q.get("revision").is_some_and(|pin|pin!=self.source.revision())||
+            q.get("namespace").is_some_and(|pin|pin!=self.source.namespace()){
+            return Err("E_STALE: native export pin".into());
+        }
         // A retained conventional artifact already contains the exact encoder
         // output. Do not rerun an encoder or read a canonical source object in
         // its place. Export rights are those captured at native admission.
-        if q["format"]=="retained-artifact"{
-            if q.get("revision").is_some_and(|pin|pin!=self.source.revision())||
-                q.get("namespace").is_some_and(|pin|pin!=self.source.namespace()){
-                return Err("E_STALE: retained artifact export pin".into());
-            }
+        if format=="retained-artifact"{
             if !self.artifacts.contains_key(id){return Err("E_REFERENT: actual retained artifact".into());}
-            let info=self.resource_info_bounded(id,budget)?;
-            self.retained_output_right(id,&info,"export")?;
-            budget.check()?;
-            return Ok(json!({"resource":id,"mime":info["mime"],"size":info["size"],"sha256":info["sha256"],
+            let info=self.export_resource(id,budget)?;
+            let result=json!({"resource":id,"mime":info["mime"],"size":info["size"],"sha256":info["sha256"],
                 "filename":info["filename"],"namespace":self.source.namespace(),"revision":self.source.revision(),
-                "outputView":self.output_only,"published":false}));
+                "outputView":self.output_only,"published":false});
+            budget.output(&result)?;return Ok(result);
         }
-        let snapshot=self.snapshot_metered(budget,Some(cancel.clone()))?;
-        let object=snapshot["objects"].get(id).ok_or("E_REFERENT: native output object")?;let body=&object["payload"];
+        // Export of a retained object is a keyed lookup, not a reconstruction
+        // of the complete edition. Canonical fallback remains confined to the
+        // original signed profile graph, not arbitrary IDs or clipped scopes.
+        let canonical=if self.generated.contains_key(id){None}else{
+            if self.output_only{return Err("E_PERMISSION: retained output view cannot export source objects".into());}
+            Some(self.snapshot_source_bounded(&self.source,None,budget)?)
+        };
+        let object=self.generated.get(id).or_else(||canonical.as_ref().and_then(|view|view["objects"].get(id)))
+            .ok_or("E_REFERENT: native output object")?;
+        let body=&object["payload"];
         self.retained_output_right(id,body,"export")?;
-        let format=operative::field(q,"format")?;
-        let declared=body["exports"].as_array().and_then(|exports|exports.iter().find(|e|e["format"]==format));
-        let descriptor=declared.ok_or("E_UNSUPPORTED: object has no declared export format")?;
-        if let Some(resource)=descriptor["resource"].as_str(){
-            let info=self.resource_info(resource)?;
-            self.retained_output_right(resource,&info,"export")?;
-            return Ok(json!({"resource":resource,"mime":info["mime"],"size":info["size"],"previewObject":descriptor["previewObject"],"filename":descriptor["filename"],"package":self.source.namespace(),"revision":self.source.revision()}));
+        let mut declared=None;
+        if let Some(exports)=body["exports"].as_array(){
+            for descriptor in exports{
+                budget.charge(1,0)?;
+                if descriptor["format"]==format{declared=Some(descriptor);break;}
+            }
         }
-        let operation=operative::field(descriptor,"operation")?;
+        let descriptor=declared.ok_or("E_UNSUPPORTED: object has no declared export format")?;
+        let cap=budget.limits.memory_bytes;
+        let extent=crate::native_program::value_bytes(descriptor,cap,0)?;
+        if canonical.is_some(){
+            // Count the current projection plus the declaration until the
+            // unrelated records disappear, then leave computation its grant.
+            let live=crate::native_program::value_bytes(canonical.as_ref().expect("known canonical projection"),cap,0)?;
+            if live.checked_add(extent).is_none_or(|v|v>cap){return Err("E_RESOURCE_EXHAUSTED: export descriptor projection".into());}
+        }
+        budget.charge(extent.div_ceil(32)+1,0)?;
+        let descriptor=descriptor.clone();drop(canonical);
+        if let Some(resource)=descriptor["resource"].as_str(){
+            let info=self.export_resource(resource,budget)?;
+            let result=json!({"resource":resource,"mime":info["mime"],"size":info["size"],
+                "previewObject":descriptor["previewObject"],"filename":descriptor["filename"],
+                "package":self.source.namespace(),"revision":self.source.revision()});
+            budget.output(&result)?;return Ok(result);
+        }
+        if self.output_only{return Err("E_PERMISSION: retained output view cannot execute a new export operator".into());}
+        let operation=operative::field(descriptor,"operation")?.to_owned();
         let invocation=self.invoke_metered(&json!({"operation":operation,"inputs":{"object":id,"format":format,"revision":self.source.revision()}}),budget,cancel.clone())?;
         self.check_output_retention(&invocation["dependencies"],"export",&cancel)?;
         let result=self.accept_production_metered(&invocation,budget,&cancel)?;
-        let resource=operative::field(&result,"resource")?;let info=self.resource_info(resource)?;
-        Ok(json!({"resource":resource,"mime":info["mime"],"size":info["size"],"previewObject":result["previewObject"],"filename":result["filename"],"package":self.source.namespace(),"revision":self.source.revision(),"construction":result["construction"]}))
+        let resource=operative::field(&result,"resource")?;let info=self.export_resource(resource,budget)?;
+        let response=json!({"resource":resource,"mime":info["mime"],"size":info["size"],"previewObject":result["previewObject"],
+            "filename":result["filename"],"package":self.source.namespace(),"revision":self.source.revision(),"construction":result["construction"]});
+        budget.output(&response)?;Ok(response)
+    }
+    fn export_resource<'a>(&'a self,id:&str,b:&mut Budget<'_>)->Result<std::borrow::Cow<'a,Value>>{
+        b.charge(1,0)?;
+        let info=if self.artifacts.contains_key(id){
+            let record=self.generated.get(id).ok_or("E_INCOMPLETE: generated export resource")?;
+            std::borrow::Cow::Borrowed(&record["payload"])
+        }else{std::borrow::Cow::Owned(self.resource_info_bounded(id,b)?)};
+        self.retained_output_right(id,&info,"export")?;Ok(info)
     }
     fn check_output_retention(&self,dependencies:&Value,retention:&str,cancel:&AtomicBool)->Result<()>{
         if cancel.load(std::sync::atomic::Ordering::Acquire){return Err("E_CANCELLED: output retention".into());}

@@ -8,6 +8,7 @@ use serde_json::{json,Map,Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_paths.rs"]mod paths;
+#[path="native_mechanism_paths_numeric.rs"]mod numeric_paths;
 #[path="native_mechanism_abstraction.rs"]mod abstraction;
 #[path="native_mechanism_composition.rs"]mod composition;
 #[path="native_mechanism_row_laws.rs"]mod row_laws;
@@ -530,6 +531,9 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     let harmonic=if beam.iter().all(|c|c.fit>out.tolerance){
         harmonic::extend(&mut beam,&measured,out.unit,&target,samples,out.tolerance,budget)?
     }else{Value::Null};
+    let paths=if beam.iter().all(|c|c.fit>out.tolerance){
+        numeric_paths::extend(&mut beam,ins,out.unit,&target,samples,out.tolerance,budget)?
+    }else{Value::Null};
     // Freeze the fit-only ranked frontier before reading selection labels.
     // Selection may falsify or distinguish hypotheses, never refit them.
     let mut candidates=Vec::new();
@@ -553,7 +557,7 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     let residuals=samples.iter().zip(best.values.iter().zip(&target)).map(|(s,(v,t))|
         json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},"residual":v-t})).collect::<Vec<_>>();
     Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"dimensionalPairAttempts":dimensional_attempted,"jointAffineAlternatives":joint_count,"nonlinearSearchAttempts":nonlinear_attempted,"switchSearchAttempts":switch_attempted,"higherOrderSearchAttempts":higher_attempted,
-        "residualRegimes":regime_report,"segmentedResponse":segmented,"interactionSearch":interactions,"radialSearch":radial,"harmonicSearch":harmonic,"discriminatingInput":experiment,"aggregateBasis":aggregate_report,"higherOrderBasis":higher_report,"fitMaximumError":best.fit,
+        "residualRegimes":regime_report,"segmentedResponse":segmented,"interactionSearch":interactions,"radialSearch":radial,"harmonicSearch":harmonic,"orderedPathSearch":paths,"discriminatingInput":experiment,"aggregateBasis":aggregate_report,"higherOrderBasis":higher_report,"fitMaximumError":best.fit,
         "selectionMaximumError":selection,"tolerance":out.tolerance,"alternatives":alternatives,"rejected":rejected,"residuals":residuals,
         "uncertainty":if !variable{"unidentified-variable-response"}else{"bounded-observational-law-not-causal-proof"}}),variable))
 }
@@ -1502,7 +1506,8 @@ fn check_discovered_term(value:&Value,budget:&mut Budget<'_>,depth:u32)->Result<
                     return Err("E_PERMISSION: retained rank-aware affine term changed its guarded solver scope".into());
                 }
                 if op=="statistics.row-correlation"{super::row_correlation::check(value)?;}
-                if !matches!(op,"statistics.row-correlation"|"linear.solve"|"linear.rowProjection"|"assert"|"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|
+                if op=="statistics.row-path"{super::row_path::check(value)?;}
+                if !matches!(op,"statistics.row-correlation"|"statistics.row-path"|"linear.solve"|"linear.rowProjection"|"assert"|"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|
                     "arithmetic"|"map"|"filter"|"fold"|"concat"|"let"|"length"|"sort"|"unique"|"group"|"at"){
                     return Err("E_PERMISSION: retained induction expression is outside the native discovery grammar".into());
                 }

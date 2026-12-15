@@ -5,9 +5,9 @@
 use super::{numeric,Budget,Result,Value};
 
 #[derive(Clone,Copy)]
-struct Axis<'a>{path:&'a str,integer:bool}
+pub(super) struct Axis<'a>{pub(super) path:&'a str,integer:bool}
 impl<'a> Axis<'a>{
-    fn parse(v:&'a Value)->Result<Self>{
+    pub(super) fn parse(v:&'a Value)->Result<Self>{
         if v.as_object().is_none_or(|o|o.len()!=2){return Err("E_TYPE: two typed coordinate fields".into())}
         let path=v["path"].as_str().filter(|s|s.starts_with('/')&&s.len()<=512)
             .ok_or("E_TYPE: relative measured coordinate path")?;
@@ -16,7 +16,7 @@ impl<'a> Axis<'a>{
         };
         Ok(Self{path,integer})
     }
-    fn read(self,row:&Value)->Result<Option<f64>>{
+    pub(super) fn read(self,row:&Value)->Result<Option<f64>>{
         let value=row.pointer(self.path).ok_or("E_EVIDENCE: missing joint measurement")?;
         if !value.is_number()||self.integer&&!value.is_i64()&&!value.is_u64(){
             return Err("E_TYPE: actual paired measurements required".into())
@@ -42,14 +42,14 @@ pub(super) fn work(term:&Value,rows:u64)->Result<u64>{
 }
 
 #[derive(Default,Clone,Copy)]
-struct Sum{value:f64,correction:f64}
+pub(super) struct Sum{value:f64,correction:f64}
 impl Sum{
-    fn add(&mut self,x:f64){
+    pub(super) fn add(&mut self,x:f64){
         let t=self.value+x;
         self.correction+=if self.value.abs()>=x.abs(){(self.value-t)+x}else{(x-t)+self.value};
         self.value=t;
     }
-    fn total(self)->f64{self.value+self.correction}
+    pub(super) fn total(self)->f64{self.value+self.correction}
 }
 fn relative(x:f64,base:f64,scale:f64)->f64{
     let d=x-base;
