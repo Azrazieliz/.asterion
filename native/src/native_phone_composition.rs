@@ -76,6 +76,16 @@ impl NativeSession {
     /// the invocation boundary. The independent targets stay with the host.
     pub(crate) fn phone_creator_proposal(&self,owner:&Value,case:&Value,target:&Value,b:&mut Budget<'_>,
                                          cancel:Arc<AtomicBool>)->Result<Value>{
+        let (_,digest,errors)=self.creator_proposal_invocation(owner,case,Some(target),b,cancel)?;
+        let receipt=json!({"kind":case["argument"],"output":digest,"errors":errors.ok_or("E_INCOMPLETE: missing proposal checks")?});
+        b.output(&receipt)?;Ok(receipt)
+    }
+
+    // Both the evaluator and the live producer use this exact operation.
+    // Only the evaluator can supply targets. Only the live session can
+    // install temporary result handles for local, unaccepted retention.
+    fn creator_proposal_invocation(&self,owner:&Value,case:&Value,target:Option<&Value>,b:&mut Budget<'_>,
+                                   cancel:Arc<AtomicBool>)->Result<(Value,String,Option<Value>)>{
         let manifest=self.source.reader.manifest();
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             !manifest.manifest.dependencies.is_empty()||manifest.manifest.profile!=Some(Profile::Executable(9))||
@@ -85,15 +95,15 @@ impl NativeSession {
         }
         let seed=json!(vec![0u8;32]);
         let (operation,inputs)=self.production_inputs(9,case,&seed)?;
-        let mut response=self.invoke_metered(&json!({"operation":format!("produce/{operation}"),"inputs":inputs,"seed":seed}),b,cancel.clone())?;
+        let response=self.invoke_metered(&json!({"operation":format!("produce/{operation}"),"inputs":inputs,"seed":seed}),b,cancel.clone())?;
         if response["namespace"]!=owner["namespace"]||response["revision"]!=owner["revision"]||!response["receipt"].is_object(){
             return Err("E_STALE: completed Creator proposal identity".into())
         }
         self.check_output_retention(&response["dependencies"],"local",&cancel)?;
-        let result=response["result"].take();drop(response);
-        let held=crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?;
+        let result=&response["result"];
+        let held=crate::native_program::value_bytes(&response,b.limits.memory_bytes,0)?;
         let free=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: Creator proposal observation")?;
-        b.with_memory_cap(free,|b|{
+        let (digest,errors)=b.with_memory_cap(free,|b|{
             let output=&result["objects"][0];let record=&result["objects"][1];
             let answer=&output["payload"];let data=&record["payload"];
             let tree=&data["typedTree"];let proposed=&answer["proposedKnowledge"];
@@ -109,11 +119,48 @@ impl NativeSession {
                 return Err("E_INTEGRITY: signed Creator task and unaccepted delivery disagree".into())
             }
             delivered(tree,proposed,b)?;
-            let errors=tree_errors(tree,target,b)?;
-            let digest=operative::digest_metered("production-probe",&result,&mut |n|b.charge(n,0))?;
-            let receipt=json!({"kind":case["argument"],"output":digest,"errors":errors});
-            b.output(&receipt)?;Ok(receipt)
-        })
+            let errors=target.map(|labels|tree_errors(tree,labels,b)).transpose()?;
+            let digest=operative::digest_metered("production-probe",result,&mut |n|b.charge(n,0))?;
+            Ok((digest,errors))
+        })?;
+        Ok((response,digest,errors))
+    }
+
+    /// Host production only. Re-resolve the exact request on confirmation:
+    /// a changed interpretation must be shown again, never silently issued.
+    /// Neither call can access sealed examples, sign a file or write a fact.
+    pub(crate) fn measured_creator(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q.as_object().is_none_or(|o|o.keys().any(|k|!matches!(k.as_str(),
+            "method"|"expected"|"namespace"|"producerSha256"|"resolver"|"utterance"|"kind"|"confirmation"|"budget")))||
+            !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9))||
+            !self.source.reader.manifest().manifest.dependencies.is_empty()||
+            q["namespace"]!=self.source.namespace()||q["expected"]!=self.source.revision()||
+            !self.source.reader.preserved_sha256().is_some_and(|sha|q["producerSha256"]==sha.to_string()){
+            return Err("E_PERMISSION: exact measured Creator and plain request required".into())
+        }
+        let utterance=operative::field(q,"utterance")?;
+        let kind=operative::field(q,"kind")?;
+        let resolver=operative::field(q,"resolver")?;
+        let case=self.phone_interpret_proposal(utterance,resolver,kind,b,cancel.clone())?;
+        let owner=json!({"namespace":q["namespace"],"revision":q["expected"],"sha256":q["producerSha256"]});
+        let exact=operative::digest_metered("creator-reviewed-instruction/1",&json!([owner,resolver,utterance,case]),&mut |n|b.charge(n,0))?;
+        let mut result=json!({"sourceRevision":q["expected"],"resolver":resolver,"proposalKind":kind,"confirmation":exact});
+        if let Some(confirmation)=q.get("confirmation"){
+            if confirmation!=&result["confirmation"]{return Err("E_STALE: review the changed Creator instruction".into())}
+            let available=b.limits.memory_bytes.checked_sub(crate::native_program::value_bytes(&case,b.limits.memory_bytes,0)?)
+                .ok_or("E_RESOURCE_EXHAUSTED: Creator proposed instruction")?;
+            let (response,digest,_)=b.with_memory_cap(available,|b|self.creator_proposal_invocation(&owner,&case,None,b,cancel.clone()))?;
+            b.check()?;
+            let mut retained=self.accept_production_metered(&response,b,&cancel)?;
+            retained["operationDigest"]=json!(digest);
+            retained["sourceRevision"]=q["expected"].clone();
+            retained["creatorRequest"]=result;
+            Ok(retained)
+        }else{
+            result["instruction"]=case["brief"].clone();
+            b.output(&result)?;Ok(result)
+        }
     }
 
     pub(crate) fn phone_compose(&self,side:&Value,instruction:&str,namespace:&str,study:Value,

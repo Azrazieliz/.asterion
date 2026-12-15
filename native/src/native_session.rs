@@ -1475,6 +1475,7 @@ impl NativeSession {
             "nativeRecoverLearning"=>self.recover_learning_state(&q,&mut b),
             "nativeStereoWindow"=>self.stereo_window(&q,&mut b,&cancel),
             "nativeRoutedEntailment"=>self.routed_entailment(&q,&mut b,cancel.clone()),
+            "nativeMeasuredCreator"=>self.measured_creator(&q,&mut b,cancel.clone()),
             "nativeMeasuredGeometry"=>self.measured_geometry(&q,&mut b,cancel.clone()),
             "nativeScopedProduction"=>self.scoped_production(&q,&mut b,cancel.clone()),
             "nativeProductionProbe"=>self.production_probe(&q,&mut b,cancel.clone()),
