@@ -15,6 +15,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_row_laws.rs"]mod row_laws;
 #[path="native_mechanism_affine.rs"]mod affine;
 #[path="native_mechanism_reuse.rs"]mod reuse;
+#[path="native_mechanism_derived.rs"]mod derived;
 #[path="native_mechanism_regimes.rs"]mod regimes;
 #[path="native_mechanism_segments.rs"]mod segments;
 #[path="native_mechanism_interactions.rs"]mod interactions;
@@ -461,7 +462,7 @@ fn switch_laws(ins:&[Field<'_>],samples:&[Sample<'_>],target:&[f64],base:&[(Valu
     }
     Ok((result,searched))
 }
-fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],reused:&[MeasuredNumeric],contract:Option<&Contract>,budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
+fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],reused:&[MeasuredNumeric],structural:&[MeasuredStructural],contract:Option<&Contract>,budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
     if let Some(actual)=affine::hypothesis(out,ins,samples,budget)?{return Ok(actual);}
     let target=samples.iter().map(|s|numeric(typed(s.output,out)?)).collect::<Result<Vec<_>>>()?;
     let varying=target.iter().zip(samples).filter(|(_,s)|!s.selection).map(|(v,_)|*v).collect::<Vec<_>>();
@@ -488,7 +489,7 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     measured.extend(reused.iter().cloned());
     // Collection statistics are measured features, not a domain-specific
     // output guess. Search over them jointly with direct native ports.
-    let (aggregate_terms,aggregate_report)=composition::aggregates(ins,samples,budget)?;
+    let (aggregate_terms,mut aggregate_report)=composition::aggregates(ins,samples,budget)?;
     measured.extend(aggregate_terms);
     let (typed_terms,typed_factors,dimensional_attempted)=measured_terms(&measured,out.unit,samples,budget)?;
     let (higher_terms,higher_factors,higher_report)=composition::higher(&measured,out.unit,samples,budget)?;
@@ -538,6 +539,10 @@ fn numeric_law_with_basis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],
     if paths.is_object()&&beam.iter().all(|c|c.fit>out.tolerance){
         let temporal=memory::extend(&mut beam,ins,out.unit,&target,samples,out.tolerance,budget)?;
         if !temporal.is_null(){paths["memorySearch"]=temporal;}
+    }
+    if !structural.is_empty()&&beam.iter().all(|c|c.fit>out.tolerance){
+        let transferred=derived::extend(&mut beam,structural,&measured,out,&target,samples,budget)?;
+        if !transferred.is_null(){aggregate_report["derivedObservations"]=transferred;}
     }
     // Freeze the fit-only ranked frontier before reading selection labels.
     // Selection may falsify or distinguish hypotheses, never refit them.
@@ -1704,7 +1709,9 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     });
     // Historical searches with no reusable primitives keep their exact
     // scope digest. A changed cumulative basis requires an explicit rebase.
-    if !reusable_basis.is_empty(){scope_value["cumulativeBasis"]=cumulative_basis.clone();}
+    if !reusable_basis.is_empty()||!structural_basis.is_empty(){
+        scope_value["cumulativeBasis"]=cumulative_basis.clone();
+    }
     let scope=operative::digest_metered("native-mechanism-search-scope/1",&scope_value,&mut |n|budget.charge(n.div_ceil(32),0))?;
     drop(scope_value);
     let mut checkpoint=if prior.is_null(){
@@ -1751,7 +1758,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     if action=="advance"{
         if let Some(out)=outs.get(cursor){
             budget.check()?;
-            let found=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,Some(&typed_contract),budget)}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)};
+            let found=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,&structural_basis,Some(&typed_contract),budget)}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)};
             let (body,witness,changes)=match found{
                 Ok(found)=>found,
                 Err(error)if ["E_UNIDENTIFIED","E_FALSIFIED"].iter().any(|prefix|error.to_string().starts_with(*prefix))=>{
@@ -1780,7 +1787,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     if action=="atomic"{
         for out in &outs{
             budget.check()?;
-            let (body,witness,changes)=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,Some(&typed_contract),budget)?}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)?};
+            let (body,witness,changes)=if out.kind=="number"{numeric_law_with_basis(out,&ins,&samples,&reusable_basis,&structural_basis,Some(&typed_contract),budget)?}else{reuse::compose_structural(out,&ins,&samples,&structural_basis,budget)?};
             variable|=changes;laws.insert(out.path.to_owned(),body);witnesses.push(witness);
         }
     }

@@ -19,10 +19,33 @@ fn excerpt(s:&str,n:usize,opening:bool)->&str{
         &s[k..]
     }
 }
+// Observed current-document literals, not retrieved world knowledge. The
+// previous and opening passages keep their existing separate responsibilities.
+fn ordered_memory<'a>(q:&'a Value,b:&mut Budget<'_>)->Result<Vec<(u64,&'a str,&'a str)>>{
+    let Some(rows)=q.get("earlierContinuity") else {return Ok(Vec::new())};
+    let rows=rows.as_array().ok_or("E_TYPE: earlier Writing passages")?;
+    let section=q["sectionOrdinal"].as_u64().ok_or("E_TYPE: current Writing section ordinal")?;
+    if rows.is_empty() || section<4 {return Err("E_TYPE: earlier continuity requires a distinct middle passage".into())}
+    let mut last=1;
+    let mut ordered=Vec::new();
+    for row in rows{
+        if row.as_object().map_or(0,|obj|obj.len())!=3 {return Err("E_TYPE: earlier Writing passage fields".into())}
+        let ordinal=row["section"].as_u64().ok_or("E_TYPE: earlier Writing ordinal")?;
+        let source=text(row,"text")?;
+        let digest=text(row,"sha256")?;
+        b.charge(source.len() as u64,0)?;
+        if ordinal<=last||ordinal>=section-1||format!("{:x}",Sha256::digest(source.as_bytes()))!=digest{
+            return Err("E_PERMISSION: unordered, duplicate or unbound Writing passage".into())
+        }
+        last=ordinal;
+        ordered.push((ordinal,source,digest));
+    }
+    Ok(ordered)
+}
 impl NativeSession{
     // Keep the complete owner's brief, directions, and replacement target.
     // Only the two explicitly identified continuity excerpts may contract.
-    fn writing_capture(&self,q:&Value,b:&mut Budget<'_>)->Result<(String,[usize;3])>{
+    fn writing_capture(&self,q:&Value,b:&mut Budget<'_>)->Result<(String,[usize;3],Vec<Value>)>{
         let brief=text(q,"brief")?;
         let mode=text(q,"mode")?;
         let bound=self.probe_input_slots("produce/document","tokens",b)?;
@@ -35,16 +58,20 @@ impl NativeSession{
                 Err(e)=>Err(e)
             }
         };
+        let memory=ordered_memory(q,b)?;
+        if !memory.is_empty()&&!matches!(mode,"continue"|"revise-context"){
+            return Err("E_TYPE: only a continuation can use earlier passages".into())
+        }
         if mode=="open"{
             if !fit(brief,b)?{return Err("E_CAPACITY: brief exceeds the signed Writing context".into())}
-            return Ok((brief.to_owned(),[0,0,0]))
+            return Ok((brief.to_owned(),[0,0,0],Vec::new()))
         }
         let direction=text(q,"direction")?;
         if mode=="revise"{
             let draft=text(q,"draft")?;
             let captured=format!("{brief}\nRevise: {direction}\nSection:\n{draft}");
             if !fit(&captured,b)?{return Err("E_CAPACITY: complete section and revision direction do not fit".into())}
-            return Ok((captured,[0,0,0]))
+            return Ok((captured,[0,0,0],Vec::new()))
         }
         if !matches!(mode,"continue"|"revise-context"){return Err("E_TYPE: unsupported Writing section action".into())}
         let opening=text(q,"opening")?;
@@ -52,7 +79,8 @@ impl NativeSession{
         let revised=if mode=="revise-context"{Some((text(q,"change")?,text(q,"draft")?))}else{None};
         // Only continuity excerpts may shrink. The actual section being
         // revised, its directive and the owner's brief are never truncated.
-        let mut keep=opening.len().max(previous.len()).max(revised.map_or(0,|(change,_)|change.len()));
+        let mut keep=opening.len().max(previous.len()).max(revised.map_or(0,|(change,_)|change.len()))
+            .max(memory.iter().map(|(_,source,_)|source.len()).max().unwrap_or(0));
         while keep!=0{
             let workload=[opening.len(),previous.len(),brief.len(),direction.len(),
                 revised.map_or(0,|(change,_)|change.len()),revised.map_or(0,|(_,draft)|draft.len())]
@@ -61,14 +89,28 @@ impl NativeSession{
             let start=excerpt(opening,keep,true);
             let end=excerpt(previous,keep,false);
             if start.trim().is_empty()||end.trim().is_empty(){break}
+            let mut observed=Vec::new();
+            let prefix=if memory.is_empty(){brief.to_owned()}else{
+                let mut prefix=format!("{brief}\nEarlier passages:");
+                for (ordinal,source,digest) in &memory{
+                    b.charge(source.len() as u64,0)?;
+                    let keep_each=keep/memory.len();
+                    let passage=excerpt(source,keep_each,false);
+                    if passage.trim().is_empty(){return Err("E_CAPACITY: no room for all chosen Writing passages".into())}
+                    prefix.push_str(&format!("\nSection {ordinal}:\n{passage}"));
+                    observed.push(json!({"section":ordinal,"sourceSha256":digest,"bytes":passage.len(),
+                        "excerptSha256":format!("{:x}",Sha256::digest(passage.as_bytes()))}));
+                }
+                prefix
+            };
             let (capture,change_len)=if let Some((change,draft))=revised{
                 let carry=excerpt(change,keep,false);
                 if carry.trim().is_empty(){break}
-                (format!("{brief}\nOpening:\n{start}\nPrevious:\n{end}\nRevised source section:\n{carry}\nRevise: {direction}\nSection:\n{draft}"),carry.len())
+                (format!("{prefix}\nOpening:\n{start}\nPrevious:\n{end}\nRevised source section:\n{carry}\nRevise: {direction}\nSection:\n{draft}"),carry.len())
             }else if opening==previous&&start==end{
-                (format!("{brief}\nPrevious:\n{end}\nContinue: {direction}"),0)
-            }else{(format!("{brief}\nOpening:\n{start}\nLast:\n{end}\nContinue: {direction}"),0)};
-            if fit(&capture,b)?{return Ok((capture,[start.len(),end.len(),change_len]))}
+                (format!("{prefix}\nPrevious:\n{end}\nContinue: {direction}"),0)
+            }else{(format!("{prefix}\nOpening:\n{start}\nLast:\n{end}\nContinue: {direction}"),0)};
+            if fit(&capture,b)?{return Ok((capture,[start.len(),end.len(),change_len],observed))}
             keep/=2;
         }
         if revised.is_some(){return Err("E_CAPACITY: the complete section and its revised continuity do not fit".into());}
@@ -87,7 +129,7 @@ impl NativeSession{
         let free=b.limits.memory_bytes.checked_sub(reserve).ok_or("E_RESOURCE_EXHAUSTED: Writing context")?;
         let _held=self.reserve_external(reserve)?;
         b.with_memory_cap(free,|b|{
-            let (capture,carry)=self.writing_capture(q,b)?;
+            let (capture,carry,earlier)=self.writing_capture(q,b)?;
             let input_digest=format!("{:x}",Sha256::digest(capture.as_bytes()));
             let mut inputs=json!({"captured_context":capture});
             if let Some(rules)=q.get("knowledge"){
@@ -110,6 +152,7 @@ impl NativeSession{
                 "carryBytes":[carry[0],carry[1]],"literalSha256":format!("{:x}",Sha256::digest(literal.as_bytes())),
                 "text":literal,"complete":result["complete"]==true,"qualityAccepted":false,"canonicalWrite":false});
             if carry[2]>0{answer["revisedContextBytes"]=json!(carry[2]);}
+            if !earlier.is_empty(){answer["earlierContinuity"]=json!(earlier);}
             b.output(&answer)?;
             Ok(answer)
         })
