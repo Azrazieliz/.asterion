@@ -13,6 +13,7 @@ use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},io::Read,
     path::{Path,PathBuf},str::FromStr,sync::atomic::{AtomicBool,Ordering}};
 #[path="native_phone_review.rs"]mod phone;
 #[path="native_phone_envelope.rs"]mod envelope;
+#[path="native_phone_consequences.rs"]pub(crate) mod consequences;
 #[path="native_evolution_review.rs"]mod quality_review;
 #[path="native_learning_diagnosis.rs"]pub(crate) mod diagnosis;
 

@@ -168,6 +168,9 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         }
     }
     let mut checks=one(sensor.check);
+    if sensor.profile=="E07"&&sensor.whole&&rows.iter().any(|r|r["writing"].get("carryDigests").is_some()){
+        checks.insert(consequences::CHECK.into());
+    }
     if sensor.profile=="E03"&&sensor.whole{checks.insert("independent-multiview-and-articulation".into());}
     if sensor.profile=="E06"&&sensor.whole{
         // Open only one signed file at once. Both inventories must agree
@@ -686,8 +689,16 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
         freeze(q,&id,rows,a,state,parent,b,flag.clone())?;
         return Ok(progress(&id,"reserved",0,total))
     };
+    if rows.iter().any(|r|r["writing"].get("carryDigests").is_some())&&
+        (!allocation.policy.exact_checks.contains(consequences::CHECK)||!sensor.whole||sensor.profile!="E07"){
+        return Err("E_PERMISSION: consequence propagation is outside this sealed review".into())
+    }
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            !(allocation.policy.evaluator_revision=="69df2df00339aff1efef54d6cf32aca13b7116e8265fb7aeae0772c3039c511a"&&
+                sensor.profile=="E07"&&!rows.iter().any(|r|r["writing"].get("carryDigests").is_some()))&&
+            !(allocation.policy.evaluator_revision=="ac69e0f28406f5a0cc0f43ad7ff3c87fc9c8a63ad6062802850104aad4ea50b6"&&
+                !rows.iter().any(|r|r["writing"].get("carryDigests").is_some()))&&
             allocation.policy.evaluator_revision!="595ba22309aeca2f4b0a44736c54dde24c2d29f3587b6de866fe7d8d17230e39"&&
             allocation.policy.evaluator_revision!="e62ec0388ba9d0ad80460ed197d066a2329229913520f678280f8232f7e720e9"&&
             allocation.policy.evaluator_revision!="99b164681ef8c3c50b1b6bc17d8d01205e90bebdd7f7b4accf99a845e371dd77"&&

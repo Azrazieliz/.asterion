@@ -53,7 +53,11 @@ impl Scope{
         if self.whole&&self.profile=="E05"{return Ok(BTreeSet::from(["window".into(),"development".into(),"reprise".into()]))}
         if self.whole&&self.profile=="E09"{return Ok(BTreeSet::from(["retained-composition".into(),"unfamiliar-composition".into()]))}
         if self.whole&&self.profile=="E08"{return Ok(BTreeSet::from(["known-appearance".into(),"unknown-appearance".into(),"multiple-instances".into()]))}
-        if self.whole&&self.profile=="E07"{return Ok(BTreeSet::from(["ordered-report".into(),"selected-revision".into()]))}
+        if self.whole&&self.profile=="E07"{
+            let mut conditions=BTreeSet::from(["ordered-report".into(),"selected-revision".into()]);
+            if rows.iter().any(|r|r["writing"].get("carryDigests").is_some()){conditions.insert(consequences::CONDITION.into());}
+            return Ok(conditions)
+        }
         if self.whole&&self.profile=="E06"{return Ok(BTreeSet::from(["automatic-speech".into(),"speech".into(),"singing".into()]))}
         if self.profile=="E06"{return Ok(BTreeSet::from(["speech".into(),"singing".into()]))}
         rows.iter().map(|row|Ok(self.condition(row)?.to_owned())).collect()
@@ -77,7 +81,8 @@ impl Scope{
                 _=>return Err("E_TYPE: explicit known, unknown or multiple visible subjects".into())
             }
         }else if self.whole&&self.profile=="E07"{
-            if row["writing"].get("edit").is_some(){"selected-revision"}else{"ordered-report"}
+            if row["writing"].get("carryDigests").is_some(){consequences::CONDITION}
+            else if row["writing"].get("edit").is_some(){"selected-revision"}else{"ordered-report"}
         }else if self.whole&&matches!(self.profile,"E01"|"E02"){
             match row["target"].as_str(){
                 Some("progressive-creation") if !row["canvas"].is_null()&&row["canvas"].get("before").is_none()=>"progressive-creation",
@@ -113,6 +118,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
         include_bytes!("native_phone_writing.rs").as_slice(),include_bytes!("native_writing_sequence.rs").as_slice(),
+        include_bytes!("native_phone_consequences.rs").as_slice(),
         include_bytes!("native_phone_composition.rs").as_slice(),include_bytes!("native_phone_creator.rs").as_slice(),include_bytes!("native_phone_monitor.rs").as_slice(),
         include_bytes!("native_raster_survey.rs").as_slice(),include_bytes!("bootstrap_visual_study.rs").as_slice(),
         include_bytes!("visual_illumination.rs").as_slice(),
@@ -524,6 +530,8 @@ pub(super) fn loss(s:&Scope,e:&Value,row:&Value)->Result<f64>{
         "E04"=>bounded((x("horizontalTravel")?+x("verticalTravel")?)*0.5),
         "E05"=>(bounded(x("energyContour")?)+bounded(x("scaleBands")?)+bounded(x("periodicity")?)+bounded(x("recurrence")?))*0.25,
         "E06"=>(bounded(x("pitchContour")?)+bounded(x("articulationEnvelope")?)+bounded(x("periodicity")?)+bounded(x("energyContour")?))*0.25,
+        "E07" if s.whole&&row["writing"].get("carryDigests").is_some()=>
+            (x("draftMissing")?+x("finalMissing")?+x("repeatedFragments")?+x("squaredProbabilityError")?*0.5+x("consequenceLoss")?)/5.,
         "E07" if s.whole=>(x("draftMissing")?+x("finalMissing")?+x("repeatedFragments")?+
             x("squaredProbabilityError")?*0.5)/4.,
         "E07"=>x("squaredProbabilityError")?*0.5,
@@ -570,6 +578,9 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
                 guard(&["visibleUpper","visibleLower","brierUpper","worstAssignment","overlap",
                     "leftContained","rightContained","displacementX","displacementY"])?)
         }
+        if s.profile=="E07"&&(left.get("consequenceLoss").is_some()||right.get("consequenceLoss").is_some())&&
+            (!clean(&["consequenceLoss","failedConsequences"])?||read(left,"carriedSections")?!=read(right,"carriedSections")?||
+                read(right,"carriedSections")?<2.||!guard(&["consequenceLoss"])?){return Ok(false)}
         if s.profile=="E07"&&(!clean(&["incompleteFrontiers","insufficientProse","contradictions","missedConclusion",
             "failedRevision","draftMissing","finalMissing"])?||read(left,"sectionCount")?!=read(right,"sectionCount")?||
             !guard(&["repeatedFragments","squaredProbabilityError"])?){return Ok(false)}
@@ -773,6 +784,7 @@ pub(super) fn scratch(a:&Authority,id:&str,index:usize,slot:u8)->Result<File>{
 }
 
 pub(super) fn writing_markers(row:&Value,excluded:&BTreeSet<String>,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    consequences::validate(row,b)?;
     let plan=&row["writing"];let witness=&row["writingTruth"];
     let sequence=plan["directions"].as_array().ok_or("E_TYPE: ordered Writing directions")?;
     let nodes=witness["events"].as_array().filter(|items|items.len()>=3&&items.len()==sequence.len()+1)
@@ -803,6 +815,10 @@ pub(super) fn writing_markers(row:&Value,excluded:&BTreeSet<String>,b:&mut Budge
             return Err("E_SCOPE: selected non-closing passage and unseen inserted event required".into())
         }
         check(&edit["instruction"])?;
+    }
+    if let Some(states)=witness["consequences"].as_array(){
+        check(&witness["added"])?;
+        for state in states{for field in ["before","after","keep"]{check(&state[field])?;}}
     }
     if row["textBytes"].as_u64().is_none_or(|v|v<1024){return Err("E_LIMIT: document output allowance".into())}
     markers.insert(format!("subject:{}",operative::digest("phone-controlled-events/1",&json!(chain))?));
