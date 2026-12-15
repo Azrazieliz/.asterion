@@ -13,6 +13,23 @@ struct Layout{
 fn dimension(v:&Value)->Result<usize>{
     Ok(usize::try_from(v.as_u64().filter(|v|*v>0).ok_or("E_SHAPE: positive admitted Sound dimension")?)?)
 }
+// The conditioned context includes slots for other learned inputs. Only the
+// signed text encoder's own input determines how much of a brief it can hold.
+// With byte-pair merges, a byte count is a safe floor, not a hard text limit.
+fn brief_room(program:&Value,context:usize)->Result<(usize,bool)> {
+    let contract=&program["context_encode"];
+    if contract["input"]!="text"||contract["textOnly"]!=true||program["encode_only"]==true {
+        return Err("E_INCOMPATIBLE: Sound text encoder contract".into())
+    }
+    let input=operative::field(contract,"token_input")?;
+    let shape=&program["encoder"]["inputs"][input]["shape"];
+    let tokens=dimension(&shape[1])?;
+    if *shape!=json!([1,tokens])||tokens<3||tokens>context {
+        return Err("E_SHAPE: Sound brief token capacity".into())
+    }
+    let merged=program["tokenizer"]["merges"].as_array().is_some_and(|pairs|!pairs.is_empty());
+    Ok((tokens-2,merged)) // BOS and EOS
+}
 struct TextOnly;
 impl crate::owned_inference::ParameterSource for TextOnly{
     fn load(&self,_:&str,_:&Value,_:&mut crate::owned_inference::Budget,_:&AtomicBool)->Result<crate::owned_inference::Tensor>{
@@ -184,8 +201,16 @@ impl NativeSession{
             self.check_output_retention(&r["dependencies"],"export",&cancel)?;Ok(r["result"].take())
         };
         if q["mode"]=="inspect"{
-            let result=json!({"revision":self.source.revision(),"frames":frames,"prefix":prefix,"sampleRate":rate,"channels":channels,
+            let mut result=json!({"revision":self.source.revision(),"frames":frames,"prefix":prefix,"sampleRate":rate,"channels":channels,
                 "scoreCapacity":layout.score,"formCapacity":layout.form,"contextCapacity":layout.context,"workspaceBytes":reserve});
+            // The default inspection response participates in existing journal
+            // identities. Only the prospective UI asks for these extra fields.
+            if q["describePrompt"]==true {
+                let program=self.sound_sequence_program(&format!("owned/{}/context",layout.label),b)?;
+                let (room,merged)=brief_room(&program,layout.context)?;
+                result["briefUtf8Floor"]=json!(room);
+                result["briefHasMerges"]=json!(merged);
+            }
             b.output(&result)?;return Ok(result)
         }
         let prompt=operative::field(q,"instruction")?;
@@ -296,5 +321,24 @@ impl NativeSession{
             "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
         controls::receipt(q,&mut result,channels,b)?;
         b.output(&result)?;Ok(result)
+    }
+}
+
+
+#[cfg(test)]
+mod brief_tests {
+    use super::*;
+    #[test]
+    fn sound_encoder_room_is_not_the_conditioned_context() {
+        let mut program=json!({"context_encode":{"input":"text","token_input":"words","textOnly":true},
+            "encoder":{"inputs":{"words":{"shape":[1,96]}}},"tokenizer":{"merges":[]}});
+        assert_eq!(brief_room(&program,100).unwrap(),(94,false));
+        program["tokenizer"]["merges"]=json!([[9,11]]);
+        assert_eq!(brief_room(&program,100).unwrap(),(94,true));
+        assert!(brief_room(&program,95).is_err());
+        program["encoder"]["inputs"]["words"]["shape"]=json!([2,96]);
+        assert!(brief_room(&program,100).is_err());
+        program["encoder"]["inputs"]["words"]["shape"]=json!([1,2]);
+        assert!(brief_room(&program,100).is_err());
     }
 }
