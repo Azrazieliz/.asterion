@@ -292,6 +292,7 @@ fn observed_fields(profile: &str, component: &str, stage: &Value) -> Result<()> 
 
 struct Model<'a> {
     profile: &'a str,
+    recognition_2d: bool,
     spec: &'a Value,
     spec_digest: String,
     names: BTreeMap<&'a str, &'a str>, // actual canonical slot -> native wire key
@@ -303,6 +304,7 @@ impl<'a> Model<'a> {
         let profile = text(arch, "profile")?;
         required(profile)?;
         let src = &arch["source"];
+        let recognition_2d = super::recognition_supervision::two_dimensional(src)?;
         let spec = &src["ownedArchitecture"];
         if src["author"] != "asterion-developed"
             || src["purpose"] != "initial-owned-acquisition"
@@ -369,8 +371,12 @@ impl<'a> Model<'a> {
             }
         }
         let spec_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(spec)?));
+        if recognition_2d && names.keys().any(|name| name.starts_with("depth.") || name.starts_with("variance.")) {
+            return Err("E_MODEL: observed 2D E08 cannot retain unacquired depth or uncertainty parameters".into());
+        }
         Ok(Self {
             profile,
+            recognition_2d,
             spec,
             spec_digest,
             names,
@@ -686,6 +692,12 @@ impl<'a> Graph<'a, '_> {
                     ("relative_inverse_depth", "depth.weight"),
                     ("depth_variance", "depth.weight"),
                 ] {
+                    if m.recognition_2d && matches!(port, "variance" | "relative_inverse_depth" | "depth_variance") {
+                        if g["outputs"].get(port).is_some() {
+                            return Err("E_MODEL: unmeasured E08 output must remain unavailable".into());
+                        }
+                        continue;
+                    }
                     self.path(port, b)?.slot(m, slot)?;
                 }
                 mask
@@ -1336,6 +1348,7 @@ mod tests {
         let mut b = Budget::new(operative::Limits::default(), &stop);
         let model = Model {
             profile: "E08",
+            recognition_2d: false,
             spec: &Value::Null,
             spec_digest: String::new(),
             names: BTreeMap::new(),

@@ -154,6 +154,9 @@ fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,so
     let visual=matches!(request["profile"].as_str(),Some("E01"|"E02"));
     let before=&source["proposal"]["architecture"]["source"];
     let after=&request["proposal"]["architecture"]["source"];
+    if before.get("recognitionSupervision")!=after.get("recognitionSupervision"){
+        return Err("E_INCOMPATIBLE: recognition supervision cannot change underneath inherited learning state".into())
+    }
     if (visual||request["profile"]=="E07")&&before["ownedAssets"]["tokenizer"]!=after["ownedAssets"]["tokenizer"]{
         return Err("E_INCOMPATIBLE: an acquired token id cannot change its byte sequence".into())
     }

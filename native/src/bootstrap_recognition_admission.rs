@@ -2,7 +2,7 @@
 //! condition/prior for the two operations sharing the observation decoder.
 use super::{json, numbers, Budget, Graph, Path, Result, Value};
 
-fn observed(stage: &Value, component: &str) -> Result<()> {
+fn observed(stage: &Value, component: &str, observed_2d: bool) -> Result<()> {
     for (name, source) in stage["inputs"]
         .as_object()
         .ok_or("E_MODEL: E08 observation map")?
@@ -54,8 +54,9 @@ fn observed(stage: &Value, component: &str) -> Result<()> {
     } else {
         &[("logits", "cross_entropy", "/targets", None)]
     };
-    if losses.len() != expected.len()
-        || !expected.iter().all(|&(port, kind, target, valid)| {
+    let included = |port: &str| !observed_2d || !matches!(port, "variance" | "relative_inverse_depth" | "depth_variance");
+    if losses.len() != expected.iter().filter(|row| included(row.0)).count()
+        || !expected.iter().filter(|row| included(row.0)).all(|&(port, kind, target, valid)| {
             losses.iter().any(|obj| {
                 obj["output"] == port
                     && obj["kind"] == kind
@@ -80,7 +81,7 @@ impl Graph<'_, '_> {
         p: &Path<'_>,
         b: &mut Budget<'_>,
     ) -> Result<()> {
-        observed(self.stage, component)?;
+        observed(self.stage, component, self.model.recognition_2d)?;
         let m = self.model;
         let g = self.program;
         p.need("image")?;
@@ -153,6 +154,9 @@ impl Graph<'_, '_> {
             ),
             ("depth_variance", "mse", "depth.weight", vec![1, 1, h, w]),
         ] {
+            if m.recognition_2d && matches!(port, "variance" | "relative_inverse_depth" | "depth_variance") {
+                continue;
+            }
             let prediction = self.head(port, kind, slot, b)?;
             prediction.need("image")?;
             if prediction.shape != expected {
@@ -183,12 +187,33 @@ mod tests {
     fn correction_prior_and_targets_cannot_be_substituted() -> Result<()> {
         let mut stage = json!({"inputs":{"prior_tokens":"/prior_tokens","brief_tokens":"/brief_tokens"},
             "objectives":[{"output":"logits","kind":"cross_entropy","target":"/targets","ignore_index":-100}]});
-        observed(&stage, "observation-correction")?;
+        observed(&stage, "observation-correction", false)?;
         stage["inputs"]["prior_tokens"] = json!("/brief_tokens");
-        assert!(observed(&stage, "observation-correction").is_err());
+        assert!(observed(&stage, "observation-correction", false).is_err());
         stage["inputs"]["prior_tokens"] = json!("/prior_tokens");
         stage["objectives"][0]["target"] = json!("/prior_tokens");
-        assert!(observed(&stage, "observation-correction").is_err());
+        assert!(observed(&stage, "observation-correction", false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn two_dimensional_scope_requires_all_six_observed_losses_and_no_unmeasured_heads() -> Result<()> {
+        let objectives = json!([
+            {"output":"class_logits","kind":"cross_entropy","target":"/classes","ignore_index":-100},
+            {"output":"mask_logits","kind":"binary_cross_entropy","target":"/masks","validity":"/mask_valid"},
+            {"output":"knownness","kind":"binary_cross_entropy","target":"/knownness","validity":"/knownness_valid"},
+            {"output":"boxes","kind":"mse","target":"/boxes","validity":"/boxes_valid"},
+            {"output":"positions","kind":"l1","target":"/positions","validity":"/positions_valid"},
+            {"output":"visibility","kind":"binary_cross_entropy","target":"/visibility","validity":"/visibility_valid"}
+        ]);
+        let mut stage = json!({"inputs":{"image":"/image","brief_tokens":"/brief_tokens"},"objectives":objectives});
+        observed(&stage, "perception", true)?;
+        assert!(observed(&stage, "perception", false).is_err());
+        stage["objectives"].as_array_mut().unwrap().push(json!({"output":"relative_inverse_depth","kind":"l1","target":"/inverse_depth","validity":"/depth_valid"}));
+        assert!(observed(&stage, "perception", true).is_err());
+        stage["objectives"] = objectives;
+        stage["objectives"][4]["target"] = json!("/boxes");
+        assert!(observed(&stage, "perception", true).is_err());
         Ok(())
     }
 }

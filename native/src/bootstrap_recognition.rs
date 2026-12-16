@@ -3,6 +3,7 @@
 //! uncalibrated score here can authorize a Character identity or a write.
 use super::super::{parse, storage};
 use super::finish::{contract, symbolically_bind};
+use super::super::recognition_supervision as supervision;
 use super::*;
 
 #[path = "bootstrap_recognition_evidence.rs"]
@@ -68,6 +69,34 @@ fn heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>) ->
     Ok(refs)
 }
 
+/// A 2D edition has no learned uncertainty/depth head. Fixed zero slots
+/// only preserve the existing typed decoder's input layout; every consumer
+/// receives their explicit unobserved meaning alongside the observation.
+fn restrict_2d(program: &mut Value) -> Result<()> {
+    let rows = program.pointer_mut("/body/value/bindings").and_then(Value::as_array_mut)
+        .ok_or("E_MODEL: E08 production bindings")?;
+    let typed = rows.iter_mut().find(|row| row["name"] == "typedInput")
+        .ok_or("E_MODEL: E08 typed construction input")?;
+    let uncertainty = typed.pointer_mut("/value/fields/fields/fields/values/value/body/then/args/1")
+        .ok_or("E_MODEL: E08 typed uncertainty coordinates")?;
+    if uncertainty["op"] != "map" || uncertainty.pointer("/body/value/path") != Some(&json!("/variance/values")) {
+        return Err("E_MODEL: unexpected E08 uncertainty projection".into());
+    }
+    *uncertainty = json!({"op":"const","value":[0,0,0,0]});
+    for path in [
+        "/body/value/body/body/fields/objects/items/0/fields/payload/args/0/fields",
+        "/body/value/body/body/fields/objects/items/1/fields/payload/fields",
+    ] {
+        let fields = program.pointer_mut(path).and_then(Value::as_object_mut)
+            .ok_or("E_MODEL: E08 result supervision fields")?;
+        fields.insert("supervision".into(), json!({"op":"const","value":supervision::OBSERVED_2D}));
+        fields.insert("unobservedFields".into(), json!({"op":"const","value":supervision::UNOBSERVED}));
+        fields.insert("constructionFieldStatus".into(), json!({"op":"const","value":{
+            "reservedIndices":[4,5,6,7],"status":"unobserved","placeholder":0,"uncertaintyEstimate":false}}));
+    }
+    Ok(())
+}
+
 fn production(
     em: &mut Emitter<'_>,
     arch: &Value,
@@ -78,6 +107,7 @@ fn production(
     b: &mut Budget<'_>,
 ) -> Result<String> {
     let source = &arch["source"];
+    let observed_2d = supervision::two_dimensional(source)?;
     let profile = &source["recognitionProfile"];
     let spec = &source["ownedArchitecture"];
     let c = extent(&profile["context_capacity"])?;
@@ -142,6 +172,7 @@ fn production(
     refs["valid"] = json!((0..n).map(|i| u8::from(i < q)).collect::<Vec<_>>());
     refs["typedShape"] = json!([1, c + n, w]);
     refs["maskShape"] = json!([1, 1, 1, m]);
+    if observed_2d { restrict_2d(&mut program)?; }
     symbolically_bind(&mut program, &refs)?;
     // Keep the acquired sixteen field coordinates, labels, adjacency and
     // every learned invocation unchanged. Genesis has no acquired relation
@@ -214,7 +245,7 @@ fn production(
     ] {
         roots.push(json!({"table":"mechanisms","id":refs[k]}));
     }
-    let production=em.object("production","owned:production-interface",json!({
+    let mut production_fields=json!({
         "title":"Identification","actions":{"produce":{"operation":op,"mode":"creative"}},
         "actionLabels":{"produce":"Inspect visual evidence"},"inputSlots":[
             {"id":"source","label":"Original image","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
@@ -223,7 +254,12 @@ fn production(
           {"id":"condition","label":"Optional cue","type":"text"},{"id":"prior","label":"Or disputed reading","type":"text"}],
         "inputDefaults":{"condition":"","prior":""},"nativeStateRetained":true,"contextCapacity":c,"tokenCapacity":t,
         "queryCount":q,"constructionRows":n,"extent":[height,width],"mechanism":id,
-        "identityAuthority":false,"calibration":"pending"}),b)?;
+        "identityAuthority":false,"calibration":"pending"});
+    if observed_2d {
+        production_fields["supervision"]=json!(supervision::OBSERVED_2D);
+        production_fields["unobservedFields"]=json!(supervision::UNOBSERVED);
+    }
+    let production=em.object("production","owned:production-interface",production_fields,b)?;
     em.object("catalog","owned:request-catalog",json!({
         "namespace":namespace,"records":{"objects":[{"id":production,"label":"Identification"}],
             "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,
@@ -257,6 +293,7 @@ pub(super) fn compile(
     }
     let arch = &target.request["proposal"]["architecture"];
     let source = &arch["source"];
+    let observed_2d = supervision::two_dimensional(source)?;
     let observed = evidence::observe(target.request, target.work, b)?;
     let (lex, token_pin) = tokenizer(
         &source["ownedAssets"],
@@ -324,6 +361,7 @@ pub(super) fn compile(
             ],
         ),
     ] {
+        if observed_2d && role == "uncertainty" { continue; }
         let pins = &observed.stages[stage];
         let examples = pins
             .iter()
@@ -337,8 +375,12 @@ pub(super) fn compile(
             "title":role,"competencies":[role],"mechanism":mechanisms,"evidence":pins,"status":"construction-evidence",
             "sourceStage":stage,"sampleSha256":observed.pages[stage],"demonstrations":examples}),b)?);
     }
-    let boundaries=json!(["Uncalibrated spatial observations and bounded token proposals only.",
+    let mut boundaries=json!(["Uncalibrated spatial observations and bounded token proposals only.",
        "No canonical Character comparison, identity probability, approval or write. Independent calibration and evaluation pending."]);
+    if observed_2d {
+        boundaries.as_array_mut().ok_or("E_INTERNAL: E08 boundaries")?.push(json!(
+            "Observed 2D regions, classes, knownness, boxes and visible points only. Depth and uncertainty are unobserved; no depth or variance prediction head is present."));
+    }
     finish::paired(
         em,
         resolver,
@@ -352,4 +394,31 @@ pub(super) fn compile(
         b,
         c,
     )
+}
+
+#[cfg(test)]
+mod supervision_tests {
+    use super::*;
+
+    #[test]
+    fn two_dimensional_production_excludes_uncertainty_reads_and_labels_reserved_coordinates() -> Result<()> {
+        let mut template: Value = serde_json::from_slice(include_bytes!("bootstrap_recognition.json"))?;
+        let program = &mut template["recognition"];
+        restrict_2d(program)?;
+        assert_eq!(program.pointer("/body/value/bindings/7/value/fields/fields/fields/values/value/body/then/args/1"),
+            Some(&json!({"op":"const","value":[0,0,0,0]})));
+        for path in [
+            "/body/value/body/body/fields/objects/items/0/fields/payload/args/0/fields",
+            "/body/value/body/body/fields/objects/items/1/fields/payload/fields",
+        ] {
+            let fields = program.pointer(path).ok_or("E_MODEL: E08 scoped test fields")?;
+            assert_eq!(fields["supervision"]["value"], supervision::OBSERVED_2D);
+            assert_eq!(fields["unobservedFields"]["value"], json!(supervision::UNOBSERVED));
+            assert_eq!(fields["constructionFieldStatus"]["value"]["uncertaintyEstimate"], false);
+        }
+        // A changed program shape must fail closed instead of leaving a
+        // hidden read of an untrained uncertainty head.
+        assert!(restrict_2d(program).is_err());
+        Ok(())
+    }
 }

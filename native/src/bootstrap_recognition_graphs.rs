@@ -80,6 +80,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     let mut h = Heads::new();
     let base = &programs["perception"];
     let profile = &arch["source"]["recognitionProfile"];
+    let observed_2d = super::super::super::recognition_supervision::two_dimensional(&arch["source"])?;
     let spec = &arch["source"]["ownedArchitecture"];
     let count = profile["context_capacity"]
         .as_u64()
@@ -178,6 +179,12 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
                 "knownness",
                 "variance",
             ] {
+                if observed_2d && matches!(name, "variance" | "relative_inverse_depth" | "depth_variance") {
+                    if g["outputs"].get(name).is_some() {
+                        return Err("E_MODEL: unmeasured E08 prediction cannot be exported".into());
+                    }
+                    continue;
+                }
                 ports.push((name, nonempty(&g["outputs"], name)?));
             }
             let classification = at(ns, "linear", "parameter/classification.weight")?;

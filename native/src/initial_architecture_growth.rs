@@ -12,7 +12,7 @@ pub(super) const RECORD: &str = "asterion.native-component-expansion/1";
 /// change underneath an exact inherited computational representation.
 pub(super) fn same_profile_contracts(before:&Value,after:&Value)->bool{
     let (Some(before),Some(after))=(before.as_object(),after.as_object())else{return false;};
-    before.keys().chain(after.keys()).filter(|key|key.ends_with("Profile"))
+    before.keys().chain(after.keys()).filter(|key|key.ends_with("Profile")||key.as_str()=="recognitionSupervision")
         .all(|key|before.get(key)==after.get(key))
 }
 

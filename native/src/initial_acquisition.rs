@@ -32,6 +32,8 @@ use std::{
 
 #[path = "initial_sequence.rs"]
 mod sequence;
+#[path = "initial_recognition_supervision.rs"]
+mod recognition_supervision;
 #[path = "initial_acquisition_store.rs"]
 mod storage;
 pub(crate) use storage::visual_fields;

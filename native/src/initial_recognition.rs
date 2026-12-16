@@ -58,6 +58,7 @@ pub(super) fn project(request: &Value, sample: &mut Value, b: &mut Budget<'_>) -
         return Ok(());
     }
     exact(sample, &["stage", "evidence", "fields", "recognition"])?;
+    super::super::recognition_supervision::sample(&request["proposal"]["architecture"]["source"], sample, b)?;
     let image = pixels(request, sample, b)?;
     let held = crate::native_program::value_bytes(&image, b.limits.memory_bytes, 0)?;
     b.limits.memory_bytes = b
