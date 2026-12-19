@@ -222,3 +222,160 @@ pub(crate) fn apply(path:&Path, tool:&str, knowledge:&Value) -> Result<Value> {
     }
     evaluate(&program["payload"],knowledge)
 }
+
+fn export(writer:&mut Writer, m:&mut RevisionManifest, name:&str, object:SemanticId, contract:&Value) -> Result<()> {
+    let contract=writer.put(ChunkKind::NATIVE,&encoded(contract)?)?;
+    // refresh_closures replaces this placeholder before a commit is possible.
+    m.exports.insert(name.into(),Export{object,contract,closure:Digest::default(),
+        policy:native_value(&json!({"scope":"private","publication":false}))?});
+    Ok(())
+}
+
+fn publish_program(writer:&mut Writer, m:&mut RevisionManifest, data:&Value) -> Result<()> {
+    let profile=m.exports.get(PROFILE).map(|v|v.object).unwrap_or(SemanticId::mint(m.namespace)?);
+    let mechanism=m.exports.get(OPERATION).map(|v|v.object).unwrap_or(SemanticId::mint(m.namespace)?);
+    let program_id=SemanticId::mint(m.namespace)?;
+    let template:Value=serde_json::from_slice(include_bytes!("bootstrap_emitter.json"))?;
+    let mut wasm=Vec::new();
+    for index in 0..2 {
+        let half=template["native.program"][index].as_str().ok_or("Missing native emitter")?;
+        for bytes in half.as_bytes().chunks_exact(2) {
+            wasm.push(u8::from_str_radix(std::str::from_utf8(bytes)?,16)?);
+        }
+        if index==0 {wasm.extend_from_slice(program_id.to_string().as_bytes());}
+    }
+    let body=writer.put(ChunkKind::NATIVE,&wasm)?;
+    m.owned_roots.insert(body);
+    let port=|key:&str|json!({"semantic_id":format!("asterion:production/{key}"),
+        "native_type":format!("production:{key}"),"schema_revision":"asterion.native/1",
+        "shape":[],"unit":null,"frame":null,"orientation":null,
+        "range":{"lower":null,"upper":null},"statuses":["known","unknown","conflicted","inapplicable"]});
+    let contract=json!({"id":"asterion.production.compose/1","version":1,"owner_revision":"self",
+        "inputs":{"knowledge":port("knowledge")},"outputs":{"instructions":port("instructions")},
+        "effects":[],"preconditions":[{"op":"present","value":{"path":"/knowledge"}}],
+        "postconditions":[],"numeric_policy":"strict-reference-v1","fidelity":{},"reference_checks":[],
+        "applicability":"owned-knowledge-production"});
+    add_record(writer,m,program_id,false,"owned:native-program",composition(data))?;
+    add_record(writer,m,mechanism,true,"owned:program-closure",json!({
+        "contract":contract,"entry":"run","body":{"chunk":body.to_string(),"bytes":wasm.len(),"kind":6},
+        "bodySha256":format!("{:x}",Sha256::digest(&wasm)),"abi":"asterion.native/1",
+        "imports":["length","read","allocate","write","request"],"program":program_id.to_string(),
+        "numericalPolicy":"strict-reference-v1","mode":"deterministic","origin":"asterion-developed",
+        "effects":[]}))?;
+    add_record(writer,m,profile,false,"asterion:profile",json!({
+        "content":{"title":data["title"]},"data":{"knowledgeRun":data},
+        "operations":{(OPERATION):mechanism.to_string()}}))?;
+    export(writer,m,PROFILE,profile,&template["profileContract"])?;
+    export(writer,m,OPERATION,mechanism,&contract)?;
+    crate::native_construct::refresh_closures(writer,m,&AtomicBool::new(false))
+}
+
+fn update(target:&mut Value, changes:&Value) -> Result<()> {
+    let dst=target.as_object_mut().ok_or("Invalid revision target")?;
+    for (name,value) in changes.as_object().ok_or("Missing revision instructions")? {
+        if matches!(name.as_str(),"originals"|"schema"|"baseRevision"|"signingKeyFile"|"path") {continue;}
+        if value.is_null() {dst.remove(name);}
+        else if value.is_object() && dst.get(name).is_some_and(Value::is_object) {
+            update(dst.get_mut(name).ok_or("Missing revision field")?,value)?;
+        } else {dst.insert(name.clone(),value.clone());}
+    }
+    Ok(())
+}
+
+/// Issue an immutable signed child. The app supplies an exact previously
+/// saved file and the unlinked signer descriptor, never paths from a package.
+pub(crate) fn issue(knowledge:&Value, originals:&[PathBuf], output:&Path, edition:&Value,
+                    signer:&Path, base:Option<(&Path,&str)>) -> Result<String> {
+    let mut seed=[0u8;32];
+    let mut handle=File::open(signer)?;
+    handle.read_exact(&mut seed)?;
+    let key=SigningKey::from_bytes(&seed);
+    seed.fill(0);
+    if handle.read(&mut [0u8;1])?!=0 {return Err("Invalid publication identity".into());}
+    let limits=ReadLimits::default();
+    let mut keys=TrustedKeys::default();
+    let name="edition.asterion";
+    let target=output.join(name);
+    let requested=knowledge["target"].as_str().or_else(||knowledge["derivative"].as_str());
+    let (mut writer,mut manifest,mut data)=if let Some((parent,expected))=base {
+        let previous=open(parent)?;
+        let mut m=previous.manifest().manifest.clone();
+        let data=fields(&previous)?;
+        if previous.revision().to_string()!=expected || data["schema"]!=FORMAT ||
+           requested.is_some_and(|s|Profile::parse(s).ok()!=m.profile) ||
+           knowledge["baseRevision"].as_str().is_some_and(|id|id!=expected) {
+            return Err("The revision instructions and the selected parent differ".into());
+        }
+        keys.keys.insert(m.namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        keys.authorize(previous.manifest())?;
+        let revision=previous.revision();
+        m.parents=vec![revision];
+        let mut copy=File::create_new(&target)?;
+        std::io::copy(&mut File::open(parent)?,&mut copy)?;
+        copy.sync_all()?;
+        drop(copy);
+        let writer=Writer::append(&target,limits,revision,|signed|keys.authorize(signed))?;
+        (writer,m,data)
+    } else {
+        if knowledge["baseRevision"].is_string(){return Err("Choose the exact saved parent to revise".into());}
+        let profile=Profile::parse(requested.or_else(||knowledge["sourceProfile"].as_str())
+                                   .ok_or("Choose Knowledge that specifies the file type")?)?;
+        if profile==Profile::Knowledge(7){return Err("Machine authority cannot be issued here".into());}
+        let genesis=Genesis::new("Nexus File Creator",&key)?;
+        keys.keys.insert(genesis.namespace,BTreeSet::from([genesis.key]));
+        let mut writer=Writer::create(&target,limits)?;
+        let root=writer.put(ChunkKind::AUTHORITY,&genesis.bytes()?)?;
+        (writer,RevisionManifest::new(genesis.namespace,root,Some(profile))?,json!({}))
+    };
+    let before=data.clone();
+    let profile=manifest.profile.ok_or("Missing profile")?;
+    let changes=knowledge.get("changes").or_else(||knowledge.get("instructions")).filter(|v|v.is_object())
+        .unwrap_or(knowledge);
+    update(&mut data,changes)?;
+    let map=data.as_object_mut().ok_or("Missing instructions")?;
+    for key in ["target","derivative","sourceProfile","baseRevision","changes","schema","program"] {map.remove(key);}
+    if let Profile::Executable(n)=profile {data["tool"]=json!(format!("E{n:02}"));}
+    if let Some(tool)=data["tool"].as_str().map(str::to_owned) {
+        if !matches!(Profile::parse(&tool)?,Profile::Executable(_)){return Err("Invalid tool binding".into());}
+        // Learned values are used only for absent directives or earlier
+        // learned defaults. Explicit values always remain under owner control.
+        let mut learned=json!({});
+        if let Some(defaults)=edition["defaults"][&tool].as_object(){
+            for (key,value) in defaults {
+                if value.is_number() && changes.get(key).is_none() &&
+                    (data.get(key).is_none() || before["learnedDefaults"].get(key)==data.get(key)) {
+                    data[key]=value.clone();
+                    learned[key]=value.clone();
+                }
+            }
+        }
+        data["learnedDefaults"]=learned;
+    }
+    if !originals.is_empty(){data["originals"]=embed(&mut writer,originals)?;}
+    if profile==Profile::Knowledge(6) {
+        if !["frames","motion","keyframes","conditions","originals","tracks"].iter()
+            .any(|k|data.get(*k).is_some_and(|v| v.as_array().is_some_and(|a|!a.is_empty()) || v.is_object())) {
+            return Err("Motion Knowledge needs a digital sequence, trajectory or signed movement".into());
+        }
+        data["medium"]=json!("digital");
+    }
+    data["schema"]=json!(FORMAT);
+    if data==before {return Err("No changed instructions or improved defaults for this edition".into());}
+    publish_program(&mut writer,&mut manifest,&data)?;
+    let namespace=manifest.namespace;
+    let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,0),&key)?;
+    let revision=signed.manifest.digest()?;
+    writer.commit(signed,|s|keys.authorize(s),&AtomicBool::new(false))?;
+    drop(writer);
+    let reopened=open(&target)?;
+    keys.authorize(reopened.manifest())?;
+    if reopened.revision()!=revision || fields(&reopened)?!=data {
+        return Err("Creator readback did not match the saved edition".into());
+    }
+    if let Profile::Executable(n)=profile {
+        if apply(&target,&format!("E{n:02}"),&json!({}))?!=data {
+            return Err("Executable readback did not reproduce its signed instructions".into());
+        }
+    }
+    Ok(name.into())
+}
