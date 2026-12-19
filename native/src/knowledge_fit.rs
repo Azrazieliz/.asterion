@@ -26,7 +26,7 @@ impl Regression {
         for (name, (mean, _)) in self.stats {
             if let Some((target, field)) = name.split_once('/') {
                 let value = match field {
-                    "width" | "height" | "sentenceWords" | "paragraphWords" =>
+                    "width" | "height" | "durationMs" | "sentenceWords" | "paragraphWords" =>
                         json!(mean.round() as i64),
                     _ => json!(mean),
                 };
@@ -42,6 +42,13 @@ pub(super) fn learn(db: &Connection, tool: &str) -> Result<(i64, Value)> {
     let mut model = json!({"tool":tool,"schema":1});
     let mut regression = Regression::default();
     let mut classes = BTreeMap::<String, Regression>::new();
+    if tool == "E09" {
+        db.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS settings(
+               key TEXT NOT NULL, x REAL NOT NULL, weight INTEGER NOT NULL);
+             DELETE FROM settings;",
+        )?;
+    }
     if tool == "E07" {
         db.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS lexicon(
@@ -52,7 +59,14 @@ pub(super) fn learn(db: &Connection, tool: &str) -> Result<(i64, Value)> {
     }
     let count = visit(db, tool, false, |sha, sample| {
         let weight = if sample.correction.is_some() { 3u32 } else { 1 };
-        regression.add(&sample.features, f64::from(weight));
+        if tool == "E09" {
+            let mut put = db.prepare_cached("INSERT INTO settings VALUES(?1,?2,?3)")?;
+            for (field, value) in &sample.features {
+                put.execute(params![field, value, weight])?;
+            }
+        } else {
+            regression.add(&sample.features, f64::from(weight));
+        }
         if let Some(correction) = &sample.correction {
             if tool == "E08" && !correction.after.is_empty() {
                 let class = &correction.after;
@@ -77,6 +91,20 @@ pub(super) fn learn(db: &Connection, tool: &str) -> Result<(i64, Value)> {
         }
         Ok(())
     })?;
+    if tool == "E09" {
+        // Robust, owner-weighted median per target and setting. A single
+        // extreme dimension in a Knowledge file cannot pull the mean.
+        let mut query = db.prepare(
+            "WITH ranked AS (
+                SELECT key, x, SUM(weight) OVER (PARTITION BY key ORDER BY x) AS pos,
+                    SUM(weight) OVER (PARTITION BY key) AS n FROM settings)
+             SELECT key, MIN(x) FROM ranked WHERE pos * 2 >= n GROUP BY key",
+        )?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            regression.stats.insert(row.get(0)?, (row.get(1)?, 1.));
+        }
+    }
     regression.emit(&mut model);
     for (name, group) in classes {
         group.emit(&mut model["classes"][name.as_str()]);
@@ -117,7 +145,7 @@ fn default_for(tool: &str, key: &str) -> (f64, f64) {
         (_,"depthRatio") => (0.18,1.), (_,"density") => (1.8,2.),
         (_,"roughness") => (0.58,1.), (_,"metallic") => (0.,1.),
         (_,"fps") => (24.,30.), (_,"duration"|"durationSeconds") => (3.,15.),
-        (_,"motion") => (0.05,0.25), (_,"panX") => (0.005,0.1),
+        (_,"durationMs") => (3000.,15000.), (_,"motion") => (0.05,0.25), (_,"panX") => (0.005,0.1),
         (_,"bpm") => (110.,120.), ("E06","pitch") => (165.,200.),
         (_,"pitch") => (261.6256,300.), ("E06","rms") => (0.135,0.5),
         (_,"rms") => (0.16,0.5), ("E06","brightness") => (0.32,1.),

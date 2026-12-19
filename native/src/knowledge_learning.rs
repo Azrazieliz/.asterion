@@ -12,6 +12,10 @@ use std::path::Path;
 
 #[path = "knowledge_fit.rs"]
 mod fit;
+#[path = "knowledge_signals.rs"]
+mod signals;
+#[path = "knowledge_observe.rs"]
+mod observe;
 
 type Features = BTreeMap<String, f64>;
 
