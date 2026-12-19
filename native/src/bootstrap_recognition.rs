@@ -152,6 +152,17 @@ fn production(
         }
         addresses.push(index);
     }
+    // The production route reads authenticated ranges of the selected original.
+    // The much smaller hex-encoded supervision page has no bearing on the
+    // native import or the reader. Pin matching read and decode grants into
+    // the interface and mechanism. Invocation can still narrow either budget.
+    let source_bytes = b.limits.read_bytes.min(i64::MAX as u64);
+    let source_pixels = b.limits.work.min(1u64 << 52);
+    if source_bytes == 0 || source_pixels == 0 {
+        return Err("E_RESOURCE_EXHAUSTED: no E08 original reader grant".into());
+    }
+    refs["sourceByteGrant"] = json!(source_bytes);
+    refs["sourcePixelGrant"] = json!(source_pixels);
     refs["owner"] = json!(namespace);
     refs["pieces"] = json!((0..pieces.len())
         .map(|i| &pieces[&(i + 8).to_string()])
@@ -249,7 +260,7 @@ fn production(
         "title":"Identification","actions":{"produce":{"operation":op,"mode":"creative"}},
         "actionLabels":{"produce":"Inspect visual evidence"},"inputSlots":[
             {"id":"source","label":"Original image","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
-             "extensions":[],"required":true,"multiple":false,"maxBytes":524287,"nativeRoles":["source"]}],
+             "extensions":[],"required":true,"multiple":false,"maxBytes":source_bytes,"nativeRoles":["source"]}],
         "parameterControls":[{"id":"instruction","label":"Observation brief","type":"text"},
           {"id":"condition","label":"Optional cue","type":"text"},{"id":"prior","label":"Or disputed reading","type":"text"}],
         "inputDefaults":{"condition":"","prior":""},"nativeStateRetained":true,"contextCapacity":c,"tokenCapacity":t,
