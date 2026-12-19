@@ -878,8 +878,28 @@ fn verify_changed_lanes(doc:&Value,raw:&[u8],receipts:&[Value],p:&Policy,b:&mut 
 }
 
 pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    revise_source(Some(encoded),None,exact_digest(digest)?,request,policy,b,c,None)
+}
+
+// Ordinary Knowledge runs own a verified source file and a private staging
+// directory. Preserve the same edit and reopening checks without expanding
+// every octet of two GLBs into serde_json::Value instances.
+pub(crate) fn revise_native_bytes(bytes:Vec<u8>,request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    let digest=format!("{:x}",Sha256::digest(&bytes));
+    let limits=crate::scene_asset::RenderBudget::default();
+    let policy=json!({"schema":"asterion.e03-editable-original-glb-policy/1",
+        "maximumSourceBytes":limits.resource_bytes,"maximumSceneNodes":limits.nodes,
+        "maximumEdits":limits.vertices,"maximumAccessorValues":limits.vertices*16,
+        "maximumChangedGeometryPairs":limits.triangles});
+    let mut output=Vec::new();
+    revise_source(None,Some(bytes),&digest,request,&policy,b,c,Some(&mut output))?;
+    b.reserve(u64::try_from(output.capacity())?)?;
+    Ok(output)
+}
+
+fn revise_source(encoded:Option<&Value>,direct:Option<Vec<u8>>,digest:&str,request:&Value,policy:&Value,
+                 b:&mut Budget,c:&AtomicBool,mut sink:Option<&mut Vec<u8>>)->Result<Value>{
     let p=Policy::read(policy)?;
-    let digest=exact_digest(digest)?;
     if request["schema"]!="asterion.e03-edit-original-glb/1"||request.as_object().is_none_or(|row|row.len()!=3){
         return Err("E_TYPE: exact typed independently editable original GLB request".into());
     }
@@ -887,7 +907,15 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
     let edits=rows(&request["edits"])?;
     if edits.len()>p.edits{return Err("E_LIMIT: signed artifact edit count".into());}
     let output=b.with_live_scope(|b|{
-        let raw=address(encoded,digest,&p,b,c)?;
+        let raw=match (encoded,direct){
+            (Some(value),None)=>address(value,digest,&p,b,c)?,
+            (None,Some(bytes)) if !bytes.is_empty()&&bytes.len()<=p.source_bytes=>{
+                b.reserve(u64::try_from(bytes.capacity())?)?;
+                b.charge(u64::try_from(bytes.len())?*4,c)?;
+                bytes
+            },
+            _=>return Err("E_LIMIT: exact original GLB extent".into()),
+        };
         let initial=original_core(&raw)?;
         let bin=initial.bin.as_deref().ok_or("E_TYPE: actual original embedded conventional binary")?;
         let (typed,original,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&initial.json,bin,selected_scene,b,c)?;
@@ -970,6 +998,10 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
         proof["independentlyReopenedFinalChangedLanes"]=json!(verify_changed_lanes(&readback,outgoing,&receipts,&p,b,c)?);
         proof["independentWorldMotionPoseGuard"]=guard_edited_world(&raw,&edited,scene,&receipts,&p,b,c)?;
         proof["independentContinuousOriginalWorldGuard"]=guard_swept_world(&raw,&edited,scene,&receipts,&p,b,c)?;
+        if let Some(target)=sink.take(){
+            *target=edited;
+            return Ok(Value::Null);
+        }
         let sizes=|key:&str|readback[key].as_array().map_or(0,Vec::len);
         let view=readback["nodes"].as_array().ok_or("E_SHAPE: actual reopened scene graph")?;
         b.reserve(u64::try_from(view.len())?.checked_mul(384).ok_or("E_LIMIT: retained editable graph view")?)?;

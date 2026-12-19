@@ -15,6 +15,11 @@ use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_codec_view_camera_glb.rs"]pub(crate) mod view_camera_glb;
 
 #[path="owned_codec_glb_edit.rs"]mod imported_glb_edit;
+pub(crate) use imported_glb_edit::revise_native_bytes;
+pub(crate) fn pack_glb(doc:&Value,bin:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    if bin.len()%4!=0{return Err("E_ALIGNMENT: unpadded GLB binary".into());}
+    material_glb::serialize(doc,bin,&[],b,c)
+}
 pub(crate) fn edit_original_glb(raw:&Value,digest:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     imported_glb_edit::revise(raw,digest,request,policy,b,c)
 }
@@ -908,7 +913,7 @@ fn bind_inline_component_materials(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Res
     Ok(Some(bound))
 }
 
-fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+pub(crate) fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     glb_with_material_policy(mesh,&Value::Null,b,c)
 }
 fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
