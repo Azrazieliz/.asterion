@@ -11,6 +11,7 @@ use std::{
 };
 
 mod geometry;
+mod picture;
 
 pub(crate) fn run(
     tool: &str,
@@ -21,6 +22,8 @@ pub(crate) fn run(
 ) -> Result<String> {
     let source = Sources { k: knowledge, originals, edition, budget: RenderBudget::default() };
     match tool {
+        "E01" => picture::create(&source, true, output),
+        "E02" => picture::create(&source, false, output),
         "E03" => {
             let bytes = geometry::create(&source)?;
             // Reject invalid accessors, unresolved texture URIs, unsupported

@@ -34,7 +34,7 @@ pub(super) fn create(src: &Sources<'_>) -> Result<Vec<u8>> {
     let image = k.get("texture").or_else(|| k.get("image"));
     let default = json!(0);
     let image = image.or_else(|| (profile.is_none() && depth.is_none() && src.originals.len()==1).then_some(&default));
-    let texture = image.map(|id| src.raster(id)).transpose()?;
+    let mut texture = image.map(|id| src.raster(id)).transpose()?;
     let height = number(surface, "heightMeters", 1., 1e-6, 1e6)? as f32;
     let shape = if let Some(rows) = profile {
         if depth.is_some() { return Err("E_CONFLICT: choose a rotational profile or a relief".into()); }
@@ -49,6 +49,7 @@ pub(super) fn create(src: &Sources<'_>) -> Result<Vec<u8>> {
             .ok_or("E_INPUT: E03 needs topology, a radial profile, a depth image or an editable model")?;
         Surface::relief(field,height,surface,src)?
     };
+    if let Some(map) = &mut texture { picture::condition(src,map)?; }
     shape.pack(texture.as_ref(),surface,src,&mut budget,&cancel)
 }
 
