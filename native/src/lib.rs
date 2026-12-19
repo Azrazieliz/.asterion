@@ -28,6 +28,7 @@ mod visual_field;
 mod visual_lift;
 mod visual_landmarks;
 mod knowledge_media;
+mod knowledge_learning;
 mod knowledge_visual;
 mod knowledge_proportions;
 mod knowledge_audio;
