@@ -12,6 +12,8 @@ use std::{
 
 mod geometry;
 mod picture;
+mod movie;
+mod soundtrack;
 
 pub(crate) fn run(
     tool: &str,
@@ -34,6 +36,7 @@ pub(crate) fn run(
             file.sync_all()?;
             Ok("asset.glb".into())
         }
+        "E04" => movie::create(&source, output),
         _ => Err("E_TYPE: unknown visual Executable".into()),
     }
 }

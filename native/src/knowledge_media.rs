@@ -294,6 +294,23 @@ fn compose(rows:&[&Value],b:&mut Budget<'_>)->Result<(Motion,f64)>{
     Ok((law,strength))
 }
 
+// A streamed scene can evaluate poses directly rather than retaining
+// every picture and warping completed frames. Share the same K06 conflict
+// checks and measured phase, with no manufactured poses for unknown cells.
+pub(crate) fn scene_motion(rows:&[&Value],b:&mut Budget<'_>)->Result<(u32,Vec<[f64;3]>)>{
+    let (law,gain)=compose(rows,b)?;
+    let mut keys=vec![[0.;3]];
+    let mut x=0.;let mut y=0.;
+    for (i,frame) in law.tracks.iter().enumerate(){
+        b.charge(128,0)?;
+        let n=frame.iter().flatten().count() as f64;
+        for delta in frame.iter().flatten(){x+=gain*delta[0]/n;y+=gain*delta[1]/n;}
+        let linear=(i+1) as f64/law.tracks.len() as f64;
+        keys.push([linear*(1.-gain)+gain*law.phase[i+1],x,y]);
+    }
+    Ok((law.fps,keys))
+}
+
 #[path="knowledge_motion_window.rs"]mod window;
 pub(crate) use window::{animation_plate,retime_window};
 
