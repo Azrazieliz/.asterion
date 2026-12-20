@@ -18,4 +18,8 @@ assert 'replace-rect-keep-outside-rgba/1' in task
 assert '"sha256":origin["sha256"]' in task
 assert 'path' not in task.split('const FIELDS',1)[1].split('];',1)[0]
 assert 'mask' not in task.split('const FIELDS',1)[1].split('];',1)[0]
+assert 'if id==canvas_task::MASK{return self.canvas_task_mask(b)}' in session
+assert 'edit["maskSha256"].as_str()!=Some(sha)' in task
+assert 'width.checked_mul(height)!=Some(bytes)' in task
+assert 'replace-mask-keep-outside-rgba/1' in task
 print("Authorized Canvas edit read uses the exact signed profile and ordered embedded original.")

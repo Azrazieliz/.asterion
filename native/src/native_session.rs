@@ -1313,6 +1313,7 @@ impl NativeSession {
     pub fn resource_info_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Value>{
         if id==identification_route::TASK_SOURCE{return self.identification_task(true,b)}
         if id==canvas_task::ORIGINAL{return self.canvas_task_original(b)}
+        if id==canvas_task::MASK{return self.canvas_task_mask(b)}
         if self.artifacts.contains_key(id){let info=&self.generated.get(id).ok_or("E_INCOMPLETE: generated resource")?["payload"];
             let extent=crate::native_program::value_bytes(info,b.limits.memory_bytes,0)?;b.charge(extent.div_ceil(64)+1,0)?;return Ok(info.clone());}
         if self.output_only{return Err("E_PERMISSION: retained output view does not grant source-file reads".into());}
