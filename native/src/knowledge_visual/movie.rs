@@ -20,13 +20,15 @@ fn duration(row:&Value) -> Result<Option<f64>> {
     let Some(value)=row.get("durationMs").or_else(||row.get("durationSeconds")).or_else(||row.get("duration")) else {
         return Ok(None);
     };
-    let seconds=if value.is_object() {
+    let magnitude=if value.is_object() {
         let (n,d)=owned_codec::rational(value)?;
         n as f64/d as f64
     } else {
-        let n=value.as_f64().ok_or("E_CLOCK: numeric duration")?;
-        if row.get("durationMs").is_some(){n/1000.}else{n}
+        value.as_f64().ok_or("E_CLOCK: numeric duration")?
     };
+    // The field declares the unit; a fraction changes its representation,
+    // not its unit. Both the video and soundtrack derive their clock here.
+    let seconds=if row.get("durationMs").is_some(){magnitude/1000.}else{magnitude};
     if !seconds.is_finite()||seconds<=0. {return Err("E_CLOCK: positive frame duration".into());}
     Ok(Some(seconds))
 }
@@ -245,4 +247,50 @@ pub(super) fn create(src:&Sources<'_>,out:&Path) -> Result<String> {
     index.flush()?;
     index.get_ref().sync_all()?;
     Ok("animation.mov".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authored_rational_milliseconds_share_the_movie_and_audio_clock() {
+        let originals=tempfile::tempdir().unwrap();
+        let out=tempfile::tempdir().unwrap();
+        let a=originals.path().join("first.png");
+        let b=originals.path().join("second.png");
+        let audio=originals.path().join("source.wav");
+        RgbaImage::from_pixel(8,8,image::Rgba([255,0,0,255])).save(&a).unwrap();
+        RgbaImage::from_pixel(8,8,image::Rgba([0,0,255,255])).save(&b).unwrap();
+        let mut wav=hound::WavWriter::create(&audio,hound::WavSpec {
+            channels:1,sample_rate:48_000,bits_per_sample:16,
+            sample_format:hound::SampleFormat::Int,
+        }).unwrap();
+        for i in 0..6000 {wav.write_sample((i%100) as i16).unwrap();}
+        wav.finalize().unwrap();
+        let knowledge=json!({
+            "durationSeconds":{"numerator":1,"denominator":8},
+            "frames":[
+                {"image":0,"durationMs":{"numerator":125,"denominator":2}},
+                {"image":1,"durationMs":62.5}
+            ],
+            "audio":{"index":2}
+        });
+        let name=crate::knowledge_visual::run("E04",&knowledge,&[a,b,audio],out.path(),&json!({})).unwrap();
+        let movie=std::fs::read(out.path().join(name)).unwrap();
+        let index=std::fs::read(out.path().join("animation.index")).unwrap();
+        let u32_at=|i:usize|u32::from_be_bytes(index[i..i+4].try_into().unwrap());
+        let u64_at=|i:usize|u64::from_be_bytes(index[i..i+8].try_into().unwrap());
+        assert_eq!(&index[..8],INDEX);
+        assert_eq!(u32_at(16),2);
+        assert_eq!(u64_at(20),125_000);
+        assert_eq!((u32_at(36),u32_at(40)),(6000,48_000));
+        assert_eq!((u32_at(56),u32_at(72)),(62_500,62_500));
+        let audio_at=usize::try_from(u64_at(28)).unwrap();
+        assert!(audio_at+6000*4<=movie.len());
+        for frame_at in [44,60] {
+            let pos=usize::try_from(u64_at(frame_at)).unwrap();
+            assert_eq!(&movie[pos..pos+8],b"\x89PNG\r\n\x1a\n");
+        }
+    }
 }

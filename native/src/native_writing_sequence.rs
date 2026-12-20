@@ -19,6 +19,32 @@ fn excerpt(s:&str,n:usize,opening:bool)->&str{
         &s[k..]
     }
 }
+// Keep exact byte-anchored prefixes/suffixes, including outer whitespace.
+// A candidate window needs at least one complete non-whitespace scalar;
+// enlarge only to that boundary, never cut Unicode or move the anchor.
+fn continuity_excerpt(s:&str,n:usize,opening:bool)->&str{
+    if n>=s.len(){return s}
+    let trimmed=if opening{s.trim_start()}else{s.trim_end()};
+    let visible=if opening{trimmed.chars().next()}else{trimmed.chars().next_back()};
+    let minimum=s.len()-trimmed.len()+visible.map_or(0,char::len_utf8);
+    excerpt(s,n.max(minimum),opening)
+}
+
+fn earlier_context(brief:&str,memory:&[(u64,&str,&str)],keep:usize,b:&mut Budget<'_>)->Result<(String,Vec<Value>)>{
+    if memory.is_empty(){return Ok((brief.to_owned(),Vec::new()))}
+    let mut prefix=format!("{brief}\nEarlier passages:");
+    let mut observed=Vec::new();
+    for (ordinal,source,digest) in memory{
+        b.charge(source.len() as u64,0)?;
+        let passage=continuity_excerpt(source,keep,false);
+        if passage.trim().is_empty(){return Err("E_CAPACITY: no room for all chosen Writing passages".into())}
+        prefix.push_str(&format!("\nSection {ordinal}:\n{passage}"));
+        observed.push(json!({"section":ordinal,"sourceSha256":digest,"bytes":passage.len(),
+            "excerptSha256":format!("{:x}",Sha256::digest(passage.as_bytes()))}));
+    }
+    Ok((prefix,observed))
+}
+
 // Observed current-document literals, not retrieved world knowledge. The
 // previous and opening passages keep their existing separate responsibilities.
 fn ordered_memory<'a>(q:&'a Value,b:&mut Budget<'_>)->Result<Vec<(u64,&'a str,&'a str)>>{
@@ -44,7 +70,7 @@ fn ordered_memory<'a>(q:&'a Value,b:&mut Budget<'_>)->Result<Vec<(u64,&'a str,&'
 }
 impl NativeSession{
     // Keep the complete owner's brief, directions, and replacement target.
-    // Only the two explicitly identified continuity excerpts may contract.
+    // Only the explicitly identified continuity excerpts may contract.
     fn writing_capture(&self,q:&Value,b:&mut Budget<'_>)->Result<(String,[usize;3],Vec<Value>)>{
         let brief=text(q,"brief")?;
         let mode=text(q,"mode")?;
@@ -81,37 +107,27 @@ impl NativeSession{
         // revised, its directive and the owner's brief are never truncated.
         let mut keep=opening.len().max(previous.len()).max(revised.map_or(0,|(change,_)|change.len()))
             .max(memory.iter().map(|(_,source,_)|source.len()).max().unwrap_or(0));
+        // Try all chosen passages intact before the existing contraction
+        // schedule. This preserves an approved detail when the signed
+        // tokenizer has space, even with multiple earlier passages.
+        let mut try_all=memory.len()>1;
         while keep!=0{
             let workload=[opening.len(),previous.len(),brief.len(),direction.len(),
                 revised.map_or(0,|(change,_)|change.len()),revised.map_or(0,|(_,draft)|draft.len())]
                 .into_iter().try_fold(0u64,|used,n|used.checked_add(n as u64).ok_or("E_LIMIT: Writing context"))?;
             b.charge(workload,0)?;
-            let start=excerpt(opening,keep,true);
-            let end=excerpt(previous,keep,false);
-            if start.trim().is_empty()||end.trim().is_empty(){break}
-            let mut observed=Vec::new();
-            let prefix=if memory.is_empty(){brief.to_owned()}else{
-                let mut prefix=format!("{brief}\nEarlier passages:");
-                for (ordinal,source,digest) in &memory{
-                    b.charge(source.len() as u64,0)?;
-                    let keep_each=keep/memory.len();
-                    let passage=excerpt(source,keep_each,false);
-                    if passage.trim().is_empty(){return Err("E_CAPACITY: no room for all chosen Writing passages".into())}
-                    prefix.push_str(&format!("\nSection {ordinal}:\n{passage}"));
-                    observed.push(json!({"section":ordinal,"sourceSha256":digest,"bytes":passage.len(),
-                        "excerptSha256":format!("{:x}",Sha256::digest(passage.as_bytes()))}));
-                }
-                prefix
-            };
+            let start=continuity_excerpt(opening,keep,true);
+            let end=continuity_excerpt(previous,keep,false);
+            let keep_each=if try_all{keep}else{keep.checked_div(memory.len()).unwrap_or(keep)};
+            let (prefix,observed)=earlier_context(brief,&memory,keep_each,b)?;
             let (capture,change_len)=if let Some((change,draft))=revised{
-                let carry=excerpt(change,keep,false);
-                if carry.trim().is_empty(){break}
+                let carry=continuity_excerpt(change,keep,false);
                 (format!("{prefix}\nOpening:\n{start}\nPrevious:\n{end}\nRevised source section:\n{carry}\nRevise: {direction}\nSection:\n{draft}"),carry.len())
             }else if opening==previous&&start==end{
                 (format!("{prefix}\nPrevious:\n{end}\nContinue: {direction}"),0)
             }else{(format!("{prefix}\nOpening:\n{start}\nLast:\n{end}\nContinue: {direction}"),0)};
             if fit(&capture,b)?{return Ok((capture,[start.len(),end.len(),change_len],observed))}
-            keep/=2;
+            if try_all{try_all=false;}else{keep/=2;}
         }
         if revised.is_some(){return Err("E_CAPACITY: the complete section and its revised continuity do not fit".into());}
         Err("E_CAPACITY: no room for both continuity excerpts and the full new direction".into())
@@ -166,5 +182,37 @@ mod tests{
         assert_eq!(excerpt("là",2,true),"l");
         assert_eq!(excerpt("là",2,false),"à");
         assert_eq!(excerpt("abc",5,true),"abc");
+    }
+
+    #[test]
+    fn exact_anchor_keeps_unicode_and_significant_text_with_outer_whitespace(){
+        assert_eq!(continuity_excerpt("  日続",1,true),"  日");
+        assert_eq!(continuity_excerpt("前日  ",1,false),"日  ");
+        assert_eq!(continuity_excerpt("é\u{3000}",1,false),"é\u{3000}");
+        assert_eq!(continuity_excerpt("前日  ",100,false),"前日  ");
+    }
+
+    #[test]
+    fn earlier_context_retains_full_evidence_when_it_fits_and_exact_suffix_when_it_does_not()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits::signed_construction(),&cancel);
+        let passages=["first fact: café  ","second fact: 日本  "];
+        let digests=passages.map(|s|format!("{:x}",Sha256::digest(s.as_bytes())));
+        let rows=[(2,passages[0],digests[0].as_str()),(3,passages[1],digests[1].as_str())];
+        let (full,receipts)=earlier_context("Keep all witnesses.",&rows,passages.iter().map(|s|s.len()).max().unwrap(),&mut budget)?;
+        assert!(passages.iter().all(|source|full.contains(source)));
+        for (i,pin) in receipts.iter().enumerate(){
+            assert_eq!(pin["bytes"],passages[i].len());
+            assert_eq!(pin["excerptSha256"],digests[i]);
+        }
+        let (narrow,receipts)=earlier_context("Keep all witnesses.",&rows,1,&mut budget)?;
+        for (i,pin) in receipts.iter().enumerate(){
+            let bytes=usize::try_from(pin["bytes"].as_u64().unwrap())?;
+            let suffix=&passages[i][passages[i].len()-bytes..];
+            assert!(!suffix.trim().is_empty()&&narrow.contains(suffix));
+            assert_eq!(pin["sourceSha256"],digests[i]);
+            assert_eq!(pin["excerptSha256"],format!("{:x}",Sha256::digest(suffix.as_bytes())));
+        }
+        Ok(())
     }
 }
