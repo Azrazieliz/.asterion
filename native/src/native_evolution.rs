@@ -329,8 +329,45 @@ pub(crate) fn request_standalone(q:&Value,cancel:&AtomicBool)->Result<Value>{
 fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate::host::WireEffect>)->Result<Value>{
     report(q,cancel,limits,effect,None)
 }
+fn validate_phone_review_outcome(q:&Value)->Result<()>{
+    let request=q.as_object().ok_or("E_TYPE: retained private phone review request")?;
+    let fields=["operation","allocation","target","ledger","evaluatorNamespace","trustedKeys","budget"];
+    if q["operation"]!="phoneReviewOutcome"||fields.iter().any(|name|!request.contains_key(*name))||
+        request.keys().any(|name|!fields.contains(&name.as_str())&&!matches!(name.as_str(),"revokedKeys"|"minimumEpochs")){
+        return Err("E_PERMISSION: only an exact read-only phone review outcome request is allowed".into());
+    }
+    decode_hex::<32>(operative::field(q,"allocation")?)?;
+    let target=q["target"].as_object().ok_or("E_TYPE: retained phone review target")?;
+    let pins=["candidate","baseline","candidateSha256","baselineSha256"];
+    if target.len()!=pins.len()+1||!target.contains_key("namespace"){
+        return Err("E_SCOPE: exact retained phone review target fields required".into());
+    }
+    for field in pins{decode_hex::<32>(operative::field(&q["target"],field)?)?;}
+    NamespaceId::from_str(operative::field(&q["target"],"namespace")?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn creator_outcome_read_cannot_carry_observation_or_signing_fields()->Result<()>{
+    let mut request=json!({"operation":"phoneReviewOutcome","allocation":"1".repeat(64),"ledger":"private-ledger",
+        "evaluatorNamespace":"123e4567-e89b-42d3-a456-426614174000","trustedKeys":{},"budget":{},
+        "target":{"namespace":"123e4567-e89b-42d3-a456-426614174001","candidate":"2".repeat(64),
+            "baseline":"3".repeat(64),"candidateSha256":"4".repeat(64),"baselineSha256":"5".repeat(64)}});
+    validate_phone_review_outcome(&request)?;
+    for key in ["signingKeyFile","evaluationGrant","executionAuthorized","sealedRequest","cases","reviewControl"]{
+        request[key]=Value::Null;
+        assert!(validate_phone_review_outcome(&request).is_err());
+        request.as_object_mut().unwrap().remove(key);
+    }
+    request["target"]["candidateFile"]=json!("foreign");
+    assert!(validate_phone_review_outcome(&request).is_err());
+    Ok(())
+}
+
 pub(crate) fn phone_review(q:&Value,cancel:std::sync::Arc<AtomicBool>,parent:&mut Budget<'_>)->Result<Value>{
-    if q["operation"]!="phoneReview"{return Err("E_PERMISSION: private observation operation required".into())}
+    if q["operation"]=="phoneReviewOutcome"{validate_phone_review_outcome(q)?;}
+    else if q["operation"]!="phoneReview"{return Err("E_PERMISSION: private observation operation required".into())}
     // Only the independent host port can open this immutable grant.
     // Account the reads, digest and structural parser before the report.
     let restored=if q.get("sealedRequest").is_some(){
@@ -347,13 +384,17 @@ pub(crate) fn phone_review(q:&Value,cancel:std::sync::Arc<AtomicBool>,parent:&mu
 fn report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate::host::WireEffect>,
     private:Option<std::sync::Arc<AtomicBool>>)->Result<Value>{
     let operation=operative::field(q,"operation")?;
+    if operation=="phoneReviewOutcome"&&private.is_none(){
+        return Err("E_PERMISSION: retained phone review requires the private host port".into());
+    }
     let mut budget=Budget::new(limits,cancel);
     let request_bytes=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?;
     if request_bytes>budget.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: independent evaluation request memory".into());}
     budget.limits.memory_bytes-=request_bytes;
     if operation=="allocation"&&!Path::new(operative::field(q,"ledger")?).exists(){return Ok(json!({"found":false,"budget":budget.receipt()}));}
     crate::host::report_completed_operation(q,effect,&mut budget,|budget|{
-        let authority=Authority::open(q,!matches!(operation,"inspect"|"review"|"allocation"|"competenceProfile"|"diagnosis"|"independentOutcome"),budget)?;
+        let authority=Authority::open(q,!matches!(operation,"inspect"|"review"|"allocation"|"competenceProfile"|"diagnosis"|
+            "independentOutcome"|"phoneReviewOutcome"),budget)?;
         authority.exclusive(||{
         let(mut state,parent)=authority.load(budget)?;
         match operation{
@@ -457,6 +498,26 @@ fn report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate::host::W
             "independentOutcome"=>{
                 let allocation=state.allocations.get(operative::field(q,"allocation")?).ok_or("E_EVALUATION: allocation missing")?;
                 delivery(&authority,allocation,budget)
+            }
+            "phoneReviewOutcome"=>{
+                // A failed JNI delivery may be recovered without a signing
+                // key, observation, additional allowance or release decision.
+                let id=operative::field(q,"allocation")?;
+                let allocation=state.allocations.get(id).ok_or("E_EVALUATION: retained allocation missing")?;
+                let contract=allocation.competence.as_ref().ok_or("E_SCOPE: no retained competence contract")?;
+                let target=&q["target"];
+                if contract.profile!="E09"||contract.activation!="whole_revision"||allocation.initial_comparison.is_some()||
+                    target["namespace"]!=allocation.namespace||target["candidate"]!=allocation.candidate||
+                    target["baseline"]!=allocation.baseline||target["candidateSha256"]!=contract.candidate_sha256||
+                    target["baselineSha256"]!=contract.baseline_sha256{
+                    return Err("E_SCOPE: independently reviewed Creator and its exact predecessor required".into());
+                }
+                match allocation.state.as_str(){
+                    "reviewed"=>delivery(&authority,allocation,budget),
+                    "allocated"|"exposed"|"consumed"=>Ok(json!({"schema":"asterion.phone-review-outcome-status/1",
+                        "state":"pending","allocation":id})),
+                    _=>Err("E_PERMISSION: this allocation cannot deliver a retained outcome".into())
+                }
             }
             "competenceProfile"=>{
                 let allocation=state.allocations.get(operative::field(q,"allocation")?).ok_or("E_EVALUATION: allocation missing")?;
