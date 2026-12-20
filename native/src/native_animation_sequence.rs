@@ -15,6 +15,14 @@ fn positive(v:&Value)->Result<usize>{
 fn product(axes:&[usize])->Result<usize>{
     Ok(axes.iter().try_fold(1usize,|x,&y|x.checked_mul(y)).ok_or("E_LIMIT: Animation window extent")?)
 }
+/// The movie pass indexes already retained PNGs and audio; it does not
+/// allocate the renderer's full latent/frame workspace.
+fn movie_index_reserve(frames:usize, signed_limit:u64)->Result<u64>{
+    let bytes=product(&[frames,512])?.checked_add(65536).ok_or("E_LIMIT: animation sample metadata")?;
+    let bytes=u64::try_from(bytes)?;
+    if bytes>signed_limit{return Err("E_RESOURCE_EXHAUSTED: Animation movie sample index".into())}
+    Ok(bytes)
+}
 fn finite(v:&Value)->Result<f64>{
     v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: non-finite Animation sample".into())
 }
@@ -131,8 +139,9 @@ impl NativeSession{
         let rate=positive(&q["rate"])?;
         if fps>65535||rate>65535{return Err("E_CLOCK: unsupported video or audio scale".into())}
         let n=lengths.len();
-        let memory=product(&[n,512])?.checked_add(65536).ok_or("E_LIMIT: animation sample metadata")?;
-        let _owned=self.reserve_external(u64::try_from(memory)?)?;
+        let memory=movie_index_reserve(n,b.limits.memory_bytes)?;
+        let _owned=self.reserve_external(memory)?;
+        result["workspaceBytes"]=json!(memory);
         let duration=u64::from(u32::try_from(n)?);
         let samples=u32::try_from((duration*rate as u64).div_ceil(fps as u64))?;
         let mut header=movie_header()?;
@@ -231,11 +240,13 @@ impl NativeSession{
         let slots_bytes=product(&[slots,width,192])?;
         let reserve=product(&[samples,192])?.checked_add(product(&[latents,256])?)
             .and_then(|n|n.checked_add(slots_bytes)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Animation scratch")? as u64;
-        if reserve>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Animation tensor scratch".into())}
-        let _held=self.reserve_external(reserve)?;
         let mut result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
+        // Authority, revision and the trained workspace were checked above.
+        // Do not hold generation scratch while saving completed samples.
         if q["mode"]=="movie"{return self.animation_movie(q,w,h,result,b)}
+        if reserve>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Animation tensor scratch".into())}
+        let _held=self.reserve_external(reserve)?;
         if q["mode"]=="inspect"{b.output(&result)?;return Ok(result)}
         let (_trajectory,reserve)=if (q["mode"]=="project"||q["mode"]=="surface")&&
             (q.get("cameraKeys").is_some()||q.get("focus").is_some()){
@@ -430,5 +441,16 @@ impl NativeSession{
         result["orderedRgba"]=json!(encode(emitted));
         result["sha256"]=json!(format!("{:x}",Sha256::digest(emitted)));
         b.output(&result)?;Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod movie_budget_tests {
+    use super::*;
+    #[test]
+    fn movie_index_does_not_require_memory_for_rendering_retained_frames(){
+        assert_eq!(movie_index_reserve(160,512*160+65536).unwrap(),147456);
+        assert!(movie_index_reserve(160,147455).is_err());
+        assert!(movie_index_reserve(usize::MAX,u64::MAX).is_err());
     }
 }
