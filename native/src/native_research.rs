@@ -749,7 +749,10 @@ impl NativeSession{
                 if row["lifecycle"]=="retired"{return Err("E_PERMISSION: retired series".into());}
                 reference=label(row,"canonicalName",2048)?;code
             }else if mode=="add-series"{operative::digest("research-series-scope",&json!({"reference":reference,"locale":locale}))?}
-            else{return Err("E_TYPE: research mode".into());};
+            else if mode=="character-subject"{
+                if q.get("series").is_some(){return Err("E_SCOPE: Character subject is not a series selector".into());}
+                operative::digest("research-character-subject-scope",&json!({"reference":reference,"locale":locale}))?
+            }else{return Err("E_TYPE: research mode".into());};
             json!({"id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,"sequence":0,
                 "phase":"investigating","objective":{"reference":reference,"locale":locale,"mode":mode,"seriesScope":series_scope},
                 "pending":null,"proposal":null,"proposalDigest":null,"decisions":{},"decisionBindings":{},"staleSelections":[],"withdrawnSelections":[],"identityChoices":{},"placementDecision":null,"submission":null,"admission":null,
@@ -800,10 +803,13 @@ impl NativeSession{
         if op=="hostPreflight"{return self.research_host_preflight(&c,&s,&q["proof"],b);}
         if op=="receiptDigest"{return self.research_receipt_digest(&c,&s,&q["result"],b);}
         if op=="canonicalHostPreflight"{return self.research_canonical_preflight(&c,&s,&q["proof"],b);}
+        if s["objective"]["mode"]=="character-subject"&&(!c["webOriginalCapture"].is_object()||!c["nexusOriginalCapture"].is_null()){
+            return Err("E_PERMISSION: Character subject research requires exact authorized HTTPS-only sources".into());
+        }
         if op=="canonicalReceiptDigest"{return self.research_canonical_digest(&c,&s,&q["receipt"],b);}
         match op.as_str(){
             "canonicalHandoff"=>self.research_canonical_handoff(&c,&mut s,&q["receipt"],b)?,
-            "start"=>{if q["mode"]!=s["objective"]["mode"]||q["locale"]!=s["objective"]["locale"]||(q["mode"]=="add-series"&&q["reference"]!=s["objective"]["reference"])||(q["mode"]=="update-characters"&&q["series"]!=s["objective"]["seriesScope"]){return Err("E_CONFLICT: research run already belongs to another request".into());}},
+            "start"=>{if (q["mode"]=="character-subject"&&q.get("series").is_some())||q["mode"]!=s["objective"]["mode"]||q["locale"]!=s["objective"]["locale"]||(matches!(q["mode"].as_str(),Some("add-series"|"character-subject"))&&q["reference"]!=s["objective"]["reference"])||(q["mode"]=="update-characters"&&q["series"]!=s["objective"]["seriesScope"]){return Err("E_CONFLICT: research run already belongs to another request".into());}},
             "advance"=>{if s["phase"]=="submitted"{self.research_learn(&c,&s,b,&cancel)?;s["phase"]=json!("approved");}else{self.research_advance(&c,&mut s,b,&cancel)?;}},
             "handoff"=>self.research_handoff(&c,&mut s,&q["receipt"],b,&cancel)?,
             "review"=>{if !matches!(s["phase"].as_str(),Some("investigating"|"review"))||s["proposal"].is_null()||s["recoveryRequiresReplan"]==true{return Err("E_STATE: no actual research proposal to review".into());}

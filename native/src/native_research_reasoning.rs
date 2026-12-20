@@ -142,6 +142,18 @@ fn same_attributed_identity(member:&Edge<'_>,portrait:&Edge<'_>)->bool{
     member.source==portrait.source&&member.right["kind"]=="local-source-mention"&&
         portrait.left["kind"]=="local-source-mention"&&member.right["anchor"].is_object()&&member.right["anchor"]==portrait.left["anchor"]
 }
+// Honor a Character name only as a research objective. A roster member
+// needs an asserted series membership plus that exact spelling or an alias
+// linked by the same pinned identity or original mention, not a title hit.
+fn requested_member(member:&Edge<'_>,aliases:&[&Edge<'_>],wanted:&str,b:&mut Budget<'_>)->Result<bool>{
+    if member.contested||member.role!="roster"{return Ok(false);}
+    if normalize(member.right_label)==wanted{return Ok(true);}
+    for alias in aliases{
+        b.branch()?;
+        if !alias.contested&&alias.role=="alias"&&normalize(alias.right_label)==wanted&&same_attributed_identity(member,alias){return Ok(true);}
+    }
+    Ok(false)
+}
 fn add_goal(goals:&mut Vec<Value>,seen:&mut BTreeSet<String>,subject:&str,role:&str,kind:&str,policy:&Value,b:&mut Budget<'_>)->Result<()>{
     add_scoped_goal(goals,seen,subject,role,kind,None,policy,b)
 }
@@ -329,7 +341,9 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     if input["operation"]=="learn"{return learn(policy,input,b);}
     if input["operation"]!="plan"{return Err("E_TYPE: research reasoning operation".into());}
     let objective=&input["objective"];
-    let reference=label(&objective["reference"]).ok_or("E_TYPE: exact series research reference")?;
+    let reference=label(&objective["reference"]).ok_or("E_TYPE: exact research reference")?;
+    let subject=objective["mode"]=="character-subject";
+    let wanted=if subject{normalize(reference)}else{String::new()};
     let evidence=&input["reconciliation"];
     let empty=Vec::new();
     let (claims,comparisons)=if evidence.is_null(){(empty.as_slice(),empty.as_slice())}else{
@@ -340,25 +354,42 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     };
     let edges=edge_scope(policy,claims,comparisons,b)?;
     let mut roots=Vec::new();
-    for e in &edges{
-        b.charge(1,0)?;
-        if !e.contested&&matches!(e.role,"title"|"alias")&&normalize(e.right_label)==normalize(reference){roots.push(e.left);}
-        if !e.contested&&e.role=="roster"&&normalize(e.left_label)==normalize(reference){roots.push(e.left);}
+    let mut matching_members=BTreeSet::<usize>::new();
+    if subject{
+        let aliases=edges.iter().filter(|e|!e.contested&&e.role=="alias"&&normalize(e.right_label)==wanted)
+            .collect::<Vec<_>>();
+        for (index,e) in edges.iter().enumerate(){
+            b.branch()?;
+            if requested_member(e,&aliases,&wanted,b)?{roots.push(e.left);matching_members.insert(index);}
+        }
+    }else{
+        for e in &edges{
+            b.charge(1,0)?;
+            if !e.contested&&matches!(e.role,"title"|"alias")&&normalize(e.right_label)==normalize(reference){roots.push(e.left);}
+            if !e.contested&&e.role=="roster"&&normalize(e.left_label)==normalize(reference){roots.push(e.left);}
+        }
     }
     // A pinned canonical selector is an identity constraint, not a title
     // resemblance. An explicit source assertion can propose a match only.
-    let matches_root=|v:&Value,name:&str|normalize(name)==normalize(reference)||roots.iter().any(|r|same(r,v));
-    let mut series=BTreeMap::<String,Value>::new();let mut names=BTreeSet::from([reference.to_owned()]);
+    let matches_root=|v:&Value,name:&str|(!subject&&normalize(name)==normalize(reference))||roots.iter().any(|r|same(r,v));
+    let mut series=BTreeMap::<String,Value>::new();
+    let mut names=if subject{BTreeSet::new()}else{BTreeSet::from([reference.to_owned()])};
     let mut related=BTreeMap::<String,Value>::new();let mut roster=BTreeMap::<String,Vec<&Edge<'_>>>::new();
     let mut unresolved=Vec::new();
-    for e in &edges{
+    for (index,e) in edges.iter().enumerate(){
         b.branch()?;
         if matches_root(e.left,e.left_label){
             if e.contested{unresolved.push(graph_evidence(e));continue;}
             if matches!(e.role,"title"|"alias"){names.insert(e.right_label.to_owned());}
             if e.role=="roster"{
                 let name=e.right_label;
-                let key=identity(e.right).unwrap_or_else(||format!("provisional:{}",normalize(name)));
+                let member=identity(e.right).unwrap_or_else(||format!("provisional:{}",normalize(name)));
+                let key=if subject{
+                    if !matching_members.contains(&index){continue;}
+                    names.insert(e.left_label.to_owned());
+                    let series=identity(e.left).unwrap_or_else(||format!("provisional:{}",normalize(e.left_label)));
+                    digest("research-subject-member-scope",&json!({"series":series,"member":member}),b)?
+                }else{member};
                 roster.entry(key).or_default().push(e);
             }else if matches!(e.role,"franchise"|"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"continuity"){
                 let item=graph_evidence(e);let key=digest("research-series-relation",&item,b)?;related.insert(key,item);
@@ -373,9 +404,17 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     }
     if roster.len()>maximum_candidates{return Err("E_RESOURCE_EXHAUSTED: roster candidate population exceeds admitted batch".into());}
     let mut candidates=Vec::new();let mut goals=Vec::new();let mut seen_goals=BTreeSet::new();
-    for role in ["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster"]{
-        if !series.values().any(|e|e["role"]==role)||unresolved.iter().any(|e|e["role"]==role){
-            add_goal(&mut goals,&mut seen_goals,reference,role,"text",policy,b)?;
+    if subject{
+        for role in ["roster","alias","identity","portraitAttribution"]{
+            if policy["queryPhrases"].get(role).is_some(){
+                add_goal(&mut goals,&mut seen_goals,reference,role,"text",policy,b)?;
+            }
+        }
+    }else{
+        for role in ["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster"]{
+            if !series.values().any(|e|e["role"]==role)||unresolved.iter().any(|e|e["role"]==role){
+                add_goal(&mut goals,&mut seen_goals,reference,role,"text",policy,b)?;
+            }
         }
     }
     let preferences=&input["preferences"];
@@ -384,6 +423,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     for (group,members) in roster{
         b.branch()?;
         let name=members[0].right_label;
+        let query_subject=if subject{format!("{} {name}",members[0].left_label)}else{format!("{reference} {name}")};
         let key=digest("research-provisional-character",&json!({"series":objective["seriesScope"],"member":group}),b)?;
         let mut aliases=BTreeSet::new();let mut affiliations=BTreeSet::new();let mut continuities=BTreeSet::new();let mut classes=BTreeSet::new();
         let mut portrait_attributions=Vec::new();let mut portrait_conflicts=Vec::new();
@@ -430,12 +470,12 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         }
         for (role,missing) in [("alias",aliases.is_empty()),("affiliation",affiliations.is_empty()),("classification",classes.len()!=1),
             ("continuity",continuities.is_empty()),("transformation",transforms.is_empty()),("identity",pinned_ids.len()!=1)]{
-            if missing||conflicts.iter().any(|r|r["role"]==role){add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),role,"text",policy,b)?;}
+            if missing||conflicts.iter().any(|r|r["role"]==role){add_goal(&mut goals,&mut seen_goals,&query_subject,role,"text",policy,b)?;}
         }
         if (portrait_attributions.is_empty()||!portrait_conflicts.is_empty())&&policy["queryPhrases"].get("portraitAttribution").is_some(){
-            add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portraitAttribution","text",policy,b)?;
+            add_goal(&mut goals,&mut seen_goals,&query_subject,"portraitAttribution","text",policy,b)?;
         }
-        add_scoped_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portrait","image",Some(&key),policy,b)?;
+        add_scoped_goal(&mut goals,&mut seen_goals,&query_subject,"portrait","image",Some(&key),policy,b)?;
         let existing=catalog.get(&key).cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
         let identity_confidence=if pinned_ids.len()==1&&conflicts.is_empty()&&lineages.len()>=2{"supported-independent-pins"}else if source_pins.len()>1&&conflicts.is_empty(){"provisional-cross-source"}else{"unresolved"};
         let portraits=input["portraits"].get(&key).cloned().unwrap_or(json!([]));
@@ -607,6 +647,27 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
 #[cfg(test)]
 mod future_research_exact_shared_portrait{
     use super::*;
+    #[test]fn subject_names_only_admit_grounded_roster_members_or_bound_aliases(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:1<<20,work:1<<20,..Default::default()},&cancel);
+        let series=json!({"kind":"exact-literal","value":"Test Series"});
+        let person=json!({"kind":"local-source-mention","anchor":{"literal":"The Knight","startScalar":10}});
+        let same_label_wrong_anchor=json!({"kind":"local-source-mention","anchor":{"literal":"The Knight","startScalar":99}});
+        let wanted=json!({"kind":"exact-literal","value":"Knight Alias"});
+        let claim=json!({});
+        let member=Edge{role:"roster",left:&series,right:&person,left_label:"Test Series",right_label:"The Knight",
+            claim:&claim,source:"first work",contested:false};
+        let alias=Edge{role:"alias",left:&person,right:&wanted,left_label:"The Knight",right_label:"Knight Alias",
+            claim:&claim,source:"first work",contested:false};
+        let unrelated=Edge{left:&same_label_wrong_anchor,..alias.clone()};
+        let other_work=Edge{source:"different work",..alias.clone()};
+        assert!(requested_member(&member,&[],"the knight",&mut b).unwrap());
+        assert!(requested_member(&member,&[&alias],"knight alias",&mut b).unwrap());
+        assert!(!requested_member(&member,&[&unrelated],"knight alias",&mut b).unwrap());
+        assert!(!requested_member(&member,&[&other_work],"knight alias",&mut b).unwrap());
+        assert!(!requested_member(&Edge{contested:true,..member.clone()},&[&alias],"knight alias",&mut b).unwrap());
+        assert!(!requested_member(&Edge{role:"title",..member},&[&alias],"knight alias",&mut b).unwrap());
+    }
     #[test]fn provisional_overlap_is_normalized_and_rebound_when_a_peer_changes(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
         let mut b=Budget::new(operative::Limits{memory_bytes:1<<20,work:1<<20,..Default::default()},&cancel);
