@@ -49,7 +49,7 @@ impl Motion{
 // unrelated point that later crosses the same screen cell. Missing matches
 // terminate that trajectory. A selected, repeated source endpoint and
 // an exactly closed, full-span trajectory are both required for a cycle.
-fn drivers(frames:&[Vec<u8>],grid:&[Vec<Option<[f64;2]>>],fps:u32,closed:bool,regions:u16,b:&mut Budget<'_>)->Result<Value>{
+fn drivers(frames:&[impl AsRef<[u8]>],grid:&[Vec<Option<[f64;2]>>],fps:u32,closed:bool,regions:u16,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({});
     for k in 0..16{
         if regions&(1u16<<k)==0{continue}
@@ -62,7 +62,7 @@ fn drivers(frames:&[Vec<u8>],grid:&[Vec<Option<[f64;2]>>],fps:u32,closed:bool,re
             // Reuse the exact reciprocal observation, including an unknown
             // result, when the tracked patch still samples its grid centre.
             let measured=if [x,y]==origin{grid[i][k as usize].map(|v|v.map(|x|x*32.))}
-                else{motion_match::reciprocal(&pair[0],&pair[1],x,y,b)?.map(|v|v.0)};
+                else{motion_match::reciprocal(pair[0].as_ref(),pair[1].as_ref(),x,y,b)?.map(|v|v.0)};
             let Some(step)=measured else{break};
             for axis in 0..2{point[axis]+=step[axis];}
             if point.iter().any(|v|!(2.0..=29.0).contains(v)){break}
@@ -101,9 +101,9 @@ fn path_driver(target:&str,origin:[i32;2],path:&[[f64;2]],fps:u32,closed:bool)->
     driver
 }
 
-pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+pub(crate) fn observe(frames:&[impl AsRef<[u8]>],fps:u32,endpoint_identity:bool,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     let mut tracks=Vec::new();let mut phase=vec![0.];let mut total=0.;
-    if regions==0||frames.len()<4||frames.iter().any(|v|v.len()!=4096){return Err("E_SHAPE: motion projections".into())}
+    if regions==0||frames.len()<4||frames.iter().any(|v|v.as_ref().len()!=4096){return Err("E_SHAPE: motion projections".into())}
     let mut coordination=Vec::new();
     let mut speeds=Vec::new();let mut uncertain=Vec::new();
     for pair in frames.windows(2){
@@ -111,7 +111,7 @@ pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,regions:u
         let mut vectors=Vec::new();let mut energy=0.;let mut count=0;let mut supported=0;
         for k in 0..16{
             let (x,y)=(4+8*(k%4),4+8*(k/4));
-            let measured=motion_match::reciprocal(&pair[0],&pair[1],x,y,b)?;
+            let measured=motion_match::reciprocal(pair[0].as_ref(),pair[1].as_ref(),x,y,b)?;
             if measured.is_some(){supported+=1;}
             // Source coverage is checked before masking. An omitted region
             // is unknown to the transfer, never a zero velocity constraint.
@@ -132,7 +132,8 @@ pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,regions:u
     for v in &mut phase{*v/=total;}
     let mut m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1),cycle:None};m.validate()?;
     let events=events::describe(&m,b)?;
-    let closed=endpoint_identity&&frames.first()==frames.last();
+    let closed=endpoint_identity&&frames.first().zip(frames.last())
+        .is_some_and(|(first,last)|first.as_ref()==last.as_ref());
     let tracks=drivers(frames,&m.tracks,fps,closed,regions,b)?;
     let rows=tracks.as_object().ok_or("E_INTEGRITY: observed motion drivers")?;
     let cyclic=rows.values().filter(|r|r["basis"]=="observed-periodic-hermite").count();
@@ -145,6 +146,70 @@ pub(crate) fn observe(frames:&[Vec<u8>],fps:u32,endpoint_identity:bool,regions:u
         "coordination":coordination,"clockHz":fps,"frame":"normalised screen","scope":"regional clocks and complete screen paths, no inferred anatomical correspondences"},
         "independentQuality":"unevaluated"});
     Ok((m,report))
+}
+
+#[cfg(test)]
+mod borrowed_motion_regression{
+    use super::*;
+    use crate::{operative::Limits,owned_codec};
+    use std::sync::atomic::{AtomicBool,Ordering};
+
+    fn frame(shift:i32)->Vec<u8>{
+        let mut pixels=Vec::new();
+        for y in 0..32i32{for x in 0..32i32{
+            let i=((x-shift+4)+(y+4)*64)as u32;
+            let z=i.wrapping_mul(0x9e3779b9).rotate_left(17);
+            let z=(z^(z>>16)).wrapping_mul(0x7feb352d);
+            let [r,g,b,_]=z.to_le_bytes();pixels.extend_from_slice(&[r,g,b,255]);
+        }}
+        pixels
+    }
+
+    #[test]
+    fn exact_mask_clock_endpoint_and_apng_round_trip_from_borrowed_views()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100_000_000,..Limits::default()},&cancel);
+        let moving=[0,1,2,1,0].map(frame);
+        let views=moving.each_ref().map(Vec::as_slice);
+        let (law,report)=observe(&views,12,true,0x0660,&mut b)?;
+        assert_eq!(law.tracks[0][5],Some([1./32.,0.]));
+        assert_eq!(law.tracks[0][0],None);
+        assert_eq!(report["motion"]["clockHz"],12);
+        assert_eq!(report["motion"]["regionMask"],0x0660);
+        assert_eq!(report["motion"]["cycle"]["sameSourceEndpoint"],true);
+        assert_eq!(report["motion"]["cycle"]["playedFrames"],4);
+        let (_,open)=observe(&views,12,false,0x0660,&mut b)?;
+        assert_eq!(open["motion"]["cycle"]["sameSourceEndpoint"],false);
+        assert_eq!(open["motion"]["cycle"]["playedFrames"],5);
+        let duration=json!(vec![json!({"numerator":1,"denominator":12});4]);
+        let result=owned_codec::animation_borrowed(views[..4].iter().copied(),32,32,&duration,0,||b.check())?;
+        let mut reference=owned_codec::apng::begin(32,32,4,0,true)?;
+        for (i,pixels) in views[..4].iter().enumerate(){owned_codec::apng::frame(&mut reference,i,pixels,32,32,[1,12])?;}
+        owned_codec::apng::end(&mut reference)?;
+        assert_eq!(result,reference);
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_during_borrowed_encoding_retains_no_partial_pack(){
+        let moving=[0,1,2,3].map(frame);
+        let duration=json!(vec![json!({"numerator":1,"denominator":12});4]);
+        // Before allocation, during frames, after the last frame and
+        // after IEND all refuse to hand any bytes to the pack writer.
+        for refusal in [1,3,6,7]{
+            let cancel=AtomicBool::new(false);
+            let b=Budget::new(Limits::default(),&cancel);
+            let mut checks=0;
+            let result=owned_codec::animation_borrowed(moving.iter().map(Vec::as_slice),32,32,&duration,1,||{
+                checks+=1;
+                if checks==refusal{cancel.store(true,Ordering::Release);}
+                b.check()
+            });
+            assert!(result.unwrap_err().to_string().starts_with("E_CANCELLED:"));
+            assert_eq!(checks,refusal);
+        }
+    }
+
 }
 
 // Match the activity of corresponding screen regions as well as total action.

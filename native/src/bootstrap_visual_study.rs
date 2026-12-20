@@ -12,6 +12,10 @@ struct Study {
     feature:Vec<f64>, alignment:f64,
 }
 
+impl AsRef<[u8]> for Study{
+    fn as_ref(&self)->&[u8]{&self.raw}
+}
+
 fn mean_feature(t:&Value,valid:Option<usize>,b:&mut Budget<'_>)->Result<Vec<f64>>{
     let s=t["shape"].as_array().filter(|s|s.len()==3&&s[0]==1).ok_or("E_SHAPE: E09 sequence")?;
     let dim=|i:usize|s[i].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: feature extent");
@@ -158,10 +162,10 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
         // play it twice at T and T + 1/fps, or loop an open capture.
         let closed=report["motion"]["cycle"]["sameSourceEndpoint"]==true;
         let span=rows.len()-usize::from(closed);
-        let frames=rows[..span].iter().map(|row|row.raw.clone()).collect::<Vec<_>>();
-        let durations=Value::Array(frames.iter().map(|_|json!({"numerator":1,"denominator":report["motion"]["clockHz"]})).collect());
-        b.charge((frames.len()*N*256) as u64,0)?;
-        let bytes=crate::owned_codec::animation(&frames,SIDE,SIDE,&durations,if closed{0}else{1})?;
+        let durations=Value::Array((0..span).map(|_|json!({"numerator":1,"denominator":report["motion"]["clockHz"]})).collect());
+        b.charge((span*N*256) as u64,0)?;
+        let frames=rows[..span].iter().map(|row|row.raw.as_slice());
+        let bytes=crate::owned_codec::animation_borrowed(frames,SIDE,SIDE,&durations,if closed{0}else{1},||b.check())?;
         let chunk=em.chunk(&bytes,b)?;
         roots.insert(nonempty(&chunk,"chunk")?.to_owned());
         let res=em.object("sequence","native:resource",json!({"chunks":[chunk],"size":bytes.len(),"mime":"image/apng","sha256":hash(&bytes)}),b)?;
@@ -487,7 +491,9 @@ impl NativeSession{
             let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":project(&raw,h,w)?}}),b,cancel.clone())?;
             let embedding=mean_feature(&observed["result"]["outputs"]["context"],None,b)?;
             let alignment=similarity(&intent,&embedding)?;
-            let pixels=if profile=="K02"&&!parents.is_empty()&&rows.len()%2==0{
+            // Motion consumes the exact byte projection directly. RGB
+            // floating-point colour-fit samples are not used in this role.
+            let pixels=if profile=="K06"{Vec::new()}else if profile=="K02"&&!parents.is_empty()&&rows.len()%2==0{
                 let tensor=crate::visual_transfer::apply(project(&raw,SIDE,SIDE)?,&q["parents"],b)?;
                 let values=tensor["values"].as_array().ok_or("E_TYPE: conditioned pixels")?;
                 (0..N).map(|i|std::array::from_fn(|c|(values[c*N+i].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect()
@@ -537,7 +543,7 @@ impl NativeSession{
                     .ok_or("E_RANGE: choose at least one of sixteen Motion regions")?,
             };
             let endpoint_identity=rows.first().zip(rows.last()).is_some_and(|(first,last)|first.root==last.root);
-            let (law,report)=crate::knowledge_media::observe(&rows.iter().map(|r|r.raw.clone()).collect::<Vec<_>>(),fps,endpoint_identity,regions,b)?;
+            let (law,report)=crate::knowledge_media::observe(&rows,fps,endpoint_identity,regions,b)?;
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{
         let (model,mut report)=fit(profile,&rows,b)?;

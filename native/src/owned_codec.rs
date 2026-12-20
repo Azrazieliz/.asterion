@@ -88,17 +88,27 @@ pub(crate) fn rational(value:&Value)->Result<(u64,u64)>{
 }
 #[path="owned_codec_apng.rs"]pub(crate) mod apng;
 pub(crate) fn animation(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,plays:u32)->Result<Vec<u8>>{
-    let durations=durations.as_array().filter(|d|d.len()==frames.len()).ok_or("E_TYPE: exact frame schedule")?;
-    let mut out=apng::begin(width,height,frames.len(),plays,true)?;
-    for (index,frame) in frames.iter().enumerate(){
+    animation_borrowed(frames.iter().map(Vec::as_slice),width,height,durations,plays,||Ok(()))
+}
+pub(crate) fn animation_borrowed<'a>(frames:impl ExactSizeIterator<Item=&'a[u8]>,width:usize,height:usize,
+    durations:&Value,plays:u32,mut check:impl FnMut()->Result<()>)->Result<Vec<u8>>{
+    let count=frames.len();
+    let durations=durations.as_array().filter(|d|d.len()==count).ok_or("E_TYPE: exact frame schedule")?;
+    check()?;
+    let mut out=apng::begin(width,height,count,plays,true)?;
+    for (index,frame) in frames.enumerate(){
+        check()?;
         let(n,d)=rational(&durations[index])?;
         let n=u16::try_from(n).map_err(|_|"E_RANGE: exact APNG numerator")?;
         let d=u16::try_from(d).map_err(|_|"E_RANGE: exact APNG denominator")?;
         apng::frame(&mut out,index,frame,width,height,[n,d])?;
     }
+    check()?;
     apng::end(&mut out)?;
+    check()?;
     Ok(out)
 }
+
 fn ugoira(frames:&[Vec<u8>],width:usize,height:usize,delays:&[u64])->Result<Vec<u8>>{
     if delays.len()!=frames.len(){return Err("E_TYPE: exact conventional Ugoira schedule".into());}
     let mut archive=zip::ZipWriter::new(Cursor::new(Vec::new()));let options=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
