@@ -103,6 +103,8 @@ def receipt(stage, readelf, profile, api, lock, jar, source_checkpoint=()):
     mode = os.environ.get("ASTERION_PHONE_QUALIFICATION_FIXTURES", "0")
     if mode not in ("0", "1") or (mode == "1" and profile != "phone"):
         raise SystemExit("Invalid runtime qualification mode")
+    if profile == "ndk-arm64" and {p.name for p in (stage / "jni").iterdir()} != {"arm64-v8a"}:
+        raise SystemExit("ndk-arm64 receipt requires exactly arm64-v8a")
     entries = []
     for abi in sorted((stage / "jni").iterdir()):
         libraries = {p.name for p in abi.glob("*.so")}

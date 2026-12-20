@@ -55,7 +55,7 @@ case "$profile" in
   export PATH="$JAVA_HOME/bin:$PATH"
   jar_file=${ANDROID_JAR:-"$HOME/asterion-probe-sdk/android.jar"}
   ;;
- ndk)
+ ndk|ndk-arm64)
   ndk=${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to an installed NDK}
   jar_file=${ANDROID_JAR:-${ANDROID_HOME:-}/platforms/android-35/android.jar}
   ;;
@@ -75,7 +75,7 @@ if [[ -n "$retry_stage" ]]; then
   MINGW*|MSYS*) ;;
   *) echo "A named retry stage is only supported for the Windows NDK" >&2; exit 2 ;;
  esac
- [[ "$profile" == ndk && -n "$source_expected" && "$retry_stage" =~ ^stage[.][A-Za-z0-9]{6}$ ]] || {
+ [[ ( "$profile" == ndk || "$profile" == ndk-arm64 ) && -n "$source_expected" && "$retry_stage" =~ ^stage[.][A-Za-z0-9]{6}$ ]] || {
   echo "A named retry stage requires an exact pinned runtime and a generated stage basename" >&2
   exit 2
  }
@@ -87,7 +87,10 @@ fi
 trap 'rm -rf "$stage"' EXIT
 abis=("$@")
 if (( ${#abis[@]} == 0 )); then
- if [[ "$profile" == phone ]]; then abis=(arm64-v8a); else abis=(arm64-v8a x86_64); fi
+ if [[ "$profile" == ndk ]]; then abis=(arm64-v8a x86_64); else abis=(arm64-v8a); fi
+fi
+if [[ "$profile" == ndk-arm64 && "${abis[*]}" != arm64-v8a ]]; then
+ echo "ndk-arm64 requires exactly arm64-v8a" >&2; exit 2
 fi
 api=${ASTERION_ANDROID_API:-26}
 [[ "$api" =~ ^[0-9]+$ && "$api" -ge 26 && "$api" -le 37 ]] || { echo "Unsupported Android native API" >&2; exit 2; }
