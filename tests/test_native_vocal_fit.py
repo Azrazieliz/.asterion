@@ -108,9 +108,22 @@ class VocalEvidenceBoundary(unittest.TestCase):
         rows=_partitions([row,second],19)
         self.assertEqual([item["partition"] for item in rows],["fit","fit"])
 
+    def test_invalid_construction_intent_and_missing_obligations_remain_rejected(self):
+        source=self.observed();namespace=str(uuid.uuid4())
+        for mode, obligations, reason in (
+            ("reconstruct", ("profile_valid",), "Unknown derivative or construction intent"),
+            ("reconstruction", (), "Canonical authority/grant/required obligations are mandatory"),
+        ):
+            with self.subTest(mode=mode, obligations=obligations):
+                with self.assertRaisesRegex(OwnedFault, reason) as failure:
+                    WorkItem("CH000001", "K01", mode, None, (source["root"],), namespace,
+                             "authored", obligations, {}, 19)
+                self.assertEqual(failure.exception.code, "invalid_work_item")
+
     def test_unavailable_acquisition_keeps_existing_content_without_false_completion(self):
         source=self.observed();namespace=str(uuid.uuid4())
-        item=WorkItem("CH000001","K01","reconstruct",None,(source["root"],),namespace,"authored",(),{},19)
+        item=WorkItem("CH000001", "K01", "reconstruction", None, (source["root"],), namespace,
+                      "authored", ("profile_valid",), {}, 19)
         voice={"samples":["previous-attributed-sample"],"mechanisms":[],"state":"partial"}
         actual=acquire_character_voice(SimpleNamespace(vocal_acquirer=None),None,voice,{},item,[source],None,Budget(1<<20,100_000,1<<20))
         self.assertEqual(actual["samples"],voice["samples"])
