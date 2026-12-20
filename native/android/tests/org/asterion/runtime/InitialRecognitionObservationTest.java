@@ -56,6 +56,16 @@ public final class InitialRecognitionObservationTest {
         check(replies.size() == recorded.size() - phase - 1);
     }
 
+    private static void sourceExtent(InitialRecognitionObservation.Pin pin, List<String> recorded,
+                                     long bytes) throws Exception {
+        JSONObject replay = new JSONObject(recorded.get(1));
+        body(replay).getJSONObject("source").put("size", bytes);
+        List<String> replies = new ArrayList<>(recorded);
+        replies.set(1, replay.toString());
+        InitialRecognitionObservation observation = pin.load(request -> replies.remove(0));
+        check(observation.size == bytes && replies.isEmpty());
+    }
+
     public static void main(String[] args) throws Exception {
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
         JSONObject result = new JSONObject(reader.readLine()), presentation = new JSONObject(reader.readLine());
@@ -78,6 +88,12 @@ public final class InitialRecognitionObservationTest {
         check(data.sha.equals(state.getJSONObject("source").getString("sha256")));
         JSONArray raw = state.getJSONObject("observations").getJSONObject("mask_logits").getJSONArray("values");
         for (int i = 0; i < data.masks.length; i++) check(data.masks[i] == (float)raw.getDouble(i));
+
+        // A metadata-only readback must preserve the admitted size without
+        // imposing the old edition's cap or allocating original-sized buffers.
+        sourceExtent(pin, recorded, 1L << 19);
+        sourceExtent(pin, recorded, (1L << 31) + 71);
+        sourceExtent(pin, recorded, Long.MAX_VALUE);
 
         // Construction, copied or switched handle, host/dependency output,
         // ambiguous results, stale presentation and publication must all fail.
@@ -117,7 +133,9 @@ public final class InitialRecognitionObservationTest {
         rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("identification").remove("probability"));
         rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("identification").put("probability", .9));
         rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("source").put("sha256", "incomplete"));
-        rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("source").put("size", 1 << 19));
+        rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("source").put("size", 0));
+        rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("source").put("size", -1));
+        rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("source").put("size", 87.5));
         rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("source").put("size", "87"));
         rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("observations").remove("knownness"));
         rejectDelivery(pin, recorded, 1, r -> body(r).getJSONObject("observations").getJSONObject("boxes")

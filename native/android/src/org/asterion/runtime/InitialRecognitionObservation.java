@@ -206,7 +206,8 @@ final class InitialRecognitionObservation {
         }
     }
 
-    final int queries, width, height, size;
+    final int queries, width, height;
+    final long size;
     final String role, sha, mime;
     final float[] masks, depth, depthVariance, boxes, variance, knownness, classes, landmarks, features;
 
@@ -236,7 +237,12 @@ final class InitialRecognitionObservation {
         require(objectOf(text(source, "namespace"), text(source, "object")));
         digest(source, "revision");
         sha = digest(source, "sha256");
-        size = extent(source.get("size"), (1 << 19) - 1);
+        // This is retained source metadata, not permission to read the
+        // original. The native producer enforced its signed input ceiling.
+        Object sourceSize = source.get("size");
+        require((sourceSize instanceof Integer || sourceSize instanceof Long) &&
+                ((Number)sourceSize).longValue() > 0);
+        size = ((Number)sourceSize).longValue();
         mime = text(source, "mime");
         require(Arrays.asList("image/png", "image/jpeg", "image/webp").contains(mime));
         Fields fields = new Fields(state.getJSONObject("observations"));
