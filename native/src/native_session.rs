@@ -36,6 +36,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="owned_image_resource.rs"]mod image_resource;
 #[path="native_raster_survey.rs"]mod raster_survey;
 #[path="native_canvas.rs"]mod canvas;
+#[path="native_canvas_task.rs"]mod canvas_task;
 #[path="native_animation_sequence.rs"]mod animation_sequence;
 #[path="native_sound_sequence.rs"]mod sound_sequence;
 #[path="native_sound_riff.rs"]mod sound_riff;
@@ -1311,6 +1312,7 @@ impl NativeSession {
     }
     pub fn resource_info_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Value>{
         if id==identification_route::TASK_SOURCE{return self.identification_task(true,b)}
+        if id==canvas_task::ORIGINAL{return self.canvas_task_original(b)}
         if self.artifacts.contains_key(id){let info=&self.generated.get(id).ok_or("E_INCOMPLETE: generated resource")?["payload"];
             let extent=crate::native_program::value_bytes(info,b.limits.memory_bytes,0)?;b.charge(extent.div_ceil(64)+1,0)?;return Ok(info.clone());}
         if self.output_only{return Err("E_PERMISSION: retained output view does not grant source-file reads".into());}

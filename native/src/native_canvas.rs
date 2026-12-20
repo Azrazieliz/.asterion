@@ -81,6 +81,10 @@ impl NativeSession{
         Ok(p["payload"].take())
     }
     pub(super) fn canvas(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q["mode"]=="signed-edit"{
+            if q["expected"]!=self.source.revision(){return Err("E_STALE: selected Canvas Knowledge revision changed".into())}
+            return self.canvas_task(operative::field(q,"tool")?,b);
+        }
         let manifest=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!manifest.dependencies.is_empty()||
