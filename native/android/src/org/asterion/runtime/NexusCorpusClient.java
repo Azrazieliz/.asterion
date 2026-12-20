@@ -596,16 +596,48 @@ public final class NexusCorpusClient implements Closeable {
                 require(receipt.get(key).equals(actual.get(key)),"E_STALE: research original changed "+key);
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: research original revalidation",error);}
     }
+    private JSONObject originalRequest(JSONObject snapshot,JSONObject asset,String purpose)throws Exception{
+        return scoped(snapshot).put("assetId",asset.getString("assetId")).put("assetRevision",asset.getString("assetRevision"))
+            .put("originalSha256",asset.getString("originalSha256")).put("purpose",purpose);
+    }
+
+    /** Recheck the retained observed witness without opening another file or
+     * moving the immutable snapshot's read lease. */
+    private synchronized void checkObservedOriginal(JSONObject snapshot,JSONObject receipt,JSONObject observed)throws IOException{
+        try{
+            JSONObject current=call("original",originalRequest(snapshot,receipt,receipt.getString("purpose"))
+                .put("observedSource",observed)).getJSONObject("original");
+            requireObservedOriginalGrant(current,observed);
+            for(String key:new String[]{"uri","assetId","assetRevision","metadataRevision","originalSha256","mime","originalBytes","purpose","expiresAtEpochMs"})
+                require(receipt.get(key).equals(current.get(key)),"E_STALE: observed cloud original changed "+key);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: observed cloud read revalidation",error);}
+    }
+
+    private static void requireObservedOriginalGrant(JSONObject grant,JSONObject observed)throws Exception{
+        requireObservedOriginalGrant(grant,observed,Uri.parse(grant.getString("uri")).getPathSegments());
+    }
+    static void requireObservedOriginalGrant(JSONObject grant,JSONObject observed,List<String> path)throws Exception{
+        String inventory=observed.getString("inventoryId"),revision=observed.getString("sourceRevision");
+        require(canonicalJson(observed).equals(canonicalJson(grant.opt("observedSource"))),
+            "E_STALE: observed cloud binding missing or replaced");
+        require(path.size()==8&&"original".equals(path.get(0))&&"library_read".equals(path.get(3))&&
+            inventory.equals(path.get(5))&&revision.equals(path.get(6)),
+            "E_PERMISSION: original descriptor is not bound to the exact observed cloud witness");
+    }
+
     public final class Original implements Closeable {
         private final ParcelFileDescriptor descriptor;public final JSONObject receipt;private boolean finished;
-        private final JSONObject researchSnapshot;
-        private Original(ParcelFileDescriptor descriptor,JSONObject receipt,JSONObject researchSnapshot){
+        private final JSONObject researchSnapshot,observedSnapshot,observedSource;
+        private Original(ParcelFileDescriptor descriptor,JSONObject receipt,JSONObject researchSnapshot,
+                JSONObject observedSnapshot,JSONObject observedSource){
             this.descriptor=descriptor;this.receipt=receipt;this.researchSnapshot=researchSnapshot;
+            this.observedSnapshot=observedSnapshot;this.observedSource=observedSource;
         }
         public int descriptor()throws IOException {require(!finished,"E_STATE: original descriptor closed");return descriptor.getFd();}
         public void checkLive()throws IOException {try{checkProvider(Uri.parse(receipt.getString("uri")));
             require(!finished&&receipt.getLong("expiresAtEpochMs")>System.currentTimeMillis()&&!Thread.currentThread().isInterrupted(),"E_EXPIRED: original read grant expired or cancelled");
             if(researchSnapshot!=null)checkResearchOriginal(researchSnapshot,receipt);
+            if(observedSnapshot!=null)checkObservedOriginal(observedSnapshot,receipt,observedSource);
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: original read grant",error);}}
         /** Imports only this working sample into a temporary native evidence
          * closure. The corpus catalog never accumulates duplicate media. */
@@ -624,11 +656,24 @@ public final class NexusCorpusClient implements Closeable {
         @Override public void close()throws IOException {if(!finished){finished=true;descriptor.close();}}
     }
     public synchronized Original original(JSONObject snapshot,JSONObject asset,String purpose,CancellationSignal cancelled)throws IOException {
+        return openOriginal(snapshot,asset,purpose,cancelled,null);
+    }
+
+    /** Only the native observed acquisition handoff uses this stricter read
+     * request. Ordinary Library and external corpus transports do not. */
+    synchronized Original observedCloudOriginal(JSONObject snapshot,JSONObject asset,JSONObject observed,CancellationSignal cancelled)throws IOException{
+        requireEmbedded();
+        require(observed!=null,"E_PERMISSION: verified observed cloud witness required");
+        return openOriginal(snapshot,asset,"library_read",cancelled,observed);
+    }
+
+    private Original openOriginal(JSONObject snapshot,JSONObject asset,String purpose,CancellationSignal cancelled,JSONObject observed)throws IOException{
         try{validateAsset(asset);boolean allowed=false;JSONArray purposes=snapshot.getJSONArray("purposes");
             for(int i=0;i<purposes.length();i++)allowed|=purpose.equals(purposes.getString(i));require(allowed,"E_PERMISSION: original purpose is outside snapshot grant");
-            JSONObject reply=call("original",scoped(snapshot).put("assetId",asset.getString("assetId")).put("assetRevision",asset.getString("assetRevision"))
-                .put("originalSha256",asset.getString("originalSha256")).put("purpose",purpose));
-            JSONObject grant=reply.getJSONObject("original");for(String key:new String[]{"assetId","assetRevision","metadataRevision","originalSha256","mime","originalBytes"})
+            JSONObject request=originalRequest(snapshot,asset,purpose);
+            if(observed!=null)request.put("observedSource",observed);
+            JSONObject grant=call("original",request).getJSONObject("original");
+            if(observed!=null)requireObservedOriginalGrant(grant,observed);for(String key:new String[]{"assetId","assetRevision","metadataRevision","originalSha256","mime","originalBytes"})
                 require(asset.get(key).equals(grant.get(key)),"E_STALE: original grant retargeted "+key);
             require(grant.getLong("expiresAtEpochMs")<=snapshot.getLong("expiresAtEpochMs")&&grant.getLong("expiresAtEpochMs")>System.currentTimeMillis()&&
                 purpose.equals(grant.getString("purpose")),"E_PERMISSION: original read grant extent");
@@ -646,7 +691,12 @@ public final class NexusCorpusClient implements Closeable {
                     require("groups".equals(key)?actual instanceof JSONArray:actual instanceof JSONObject,"E_TYPE: actual Nexus "+key);
                     receipt.put(key,actual instanceof JSONArray?new JSONArray(actual.toString()):new JSONObject(actual.toString()));
                 }
-                Original original=new Original(descriptor,receipt,embedded&&snapshot.has("researchAuthorization")?copy(snapshot):null);original.checkLive();return original;
+                // Host-only tightening; the upstream signed acquisition
+                // receipt and native byte verification keep their exact ABI.
+                receipt.remove("observedSource");
+                Original original=new Original(descriptor,receipt,embedded&&snapshot.has("researchAuthorization")?copy(snapshot):null,
+                    observed==null?null:copy(snapshot),observed==null?null:copy(observed));
+                original.checkLive();return original;
             }catch(Exception error){descriptor.close();throw error;}
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_UNAVAILABLE: Nexus original descriptor",error);}
     }

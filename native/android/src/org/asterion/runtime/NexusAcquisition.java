@@ -329,6 +329,28 @@ public final class NexusAcquisition {
         }
         return new JSONObject().put("protocol","asterion.nexus-acquisition-index-frontier/1").put("complete",complete).put("pagesAdvanced",pages).put("indexes",observations).put("originalMediaCopied",false);
     }
+    /** Reconcile the original against its durable inventory witness before
+     * issuing a descriptor. The observed selection already sealed this row;
+     * no new search, attempt, local pin or file transfer is produced here. */
+    static JSONObject observedCloudBinding(String inventory,JSONObject asset,JSONObject reconciled)throws Exception{
+        JSONObject observed=reconciled.getJSONObject("observed"),verification=reconciled.getJSONObject("verification");
+        String assetId=asset.getString("assetId"),revision=observed.getString("sourceRevision");
+        NexusCorpusClient.digest(revision);
+        NexusCorpusClient.require(inventory.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")&&
+            "terabox".equals(asset.getJSONObject("metadata").getString("sourceKind"))&&
+            assetId.equals(observed.getString("assetId"))&&assetId.equals(verification.getString("assetId"))&&
+            revision.equals(verification.getString("sourceRevision"))&&"READY".equals(verification.getString("state"))&&
+            asset.getString("originalSha256").equals(verification.getString("originalSha256"))&&
+            asset.getString("assetRevision").equals(reconciled.getJSONObject("verifiedAsset").getString("assetRevision"))&&
+            asset.getString("metadataRevision").equals(reconciled.getJSONObject("verifiedAsset").getString("metadataRevision")),
+            "E_STALE: native acquisition original differs from the verified observed cloud witness");
+        Object modified=observed.opt("modified");
+        NexusCorpusClient.require((modified instanceof Integer||modified instanceof Long)&&
+            ((Number)modified).longValue()>0&&((Number)modified).longValue()<=Long.MAX_VALUE/1000L,
+            "E_INCOMPLETE: observed TeraBox original has no exact revision clock");
+        return new JSONObject().put("inventoryId",inventory).put("sourceRevision",revision);
+    }
+
     /** Automatically called for an authorized nativeAcquisition/advance. All
      * changes remain private source/index/acquisition checkpoints until the
      * existing independent candidate publication path accepts the result. */
@@ -391,7 +413,16 @@ public final class NexusAcquisition {
                     "E_PERMISSION: source pin or actual byte grant changed");
                 String transport=source.optString("transportPurpose","train_owned_candidate");
                 NexusCorpusClient.require(transport.equals(client.isEmbedded()?"library_read":"train_owned_candidate"),"E_PERMISSION: source window cannot change the actual provider read purpose");
-                NexusCorpusClient.Original original=client.original(pin,asset,transport,signal);opened.add(original);original.checkLive();
+                NexusCorpusClient.Original original;
+                if(selected!=null&&"terabox".equals(asset.getJSONObject("metadata").getString("sourceKind"))){
+                    String inventory=selected.getString("inventoryId");
+                    JSONObject witness=observedCloudBinding(inventory,asset,
+                        store.reconcileObservedOriginal(inventory,asset.getString("assetId"),id));
+                    NexusCorpusClient.require(client.isEmbedded()&&"library_read".equals(transport),
+                        "E_PERMISSION: exact observed cloud original requires the embedded Library source");
+                    original=client.observedCloudOriginal(pin,asset,witness,signal);
+                }else original=client.original(pin,asset,transport,signal);
+                opened.add(original);original.checkLive();
                 JSONObject bind=new JSONObject().put("operation","bind-original").put("job",job).put("key",key)
                     .put("path","/proc/self/fd/"+original.descriptor()).put("sourceReceipt",original.receipt);
                 if(!reuseFrom.isEmpty())bind.put("reuseFromJob",reuseFrom);
