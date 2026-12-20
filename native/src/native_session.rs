@@ -38,6 +38,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_canvas.rs"]mod canvas;
 #[path="native_animation_sequence.rs"]mod animation_sequence;
 #[path="native_sound_sequence.rs"]mod sound_sequence;
+#[path="native_sound_riff.rs"]mod sound_riff;
 #[path="native_voice_phrase.rs"]mod voice_phrase;
 #[path="native_learning_origin.rs"]mod learning_origin;
 #[path="native_stereo_window.rs"]mod stereo_window;
@@ -1469,6 +1470,19 @@ impl NativeSession {
             "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),
             "nativeIdentificationEvidence" if q.get("timeline").is_some()=>self.identification_frame(&q,&mut b,cancel.clone()),
             "nativeIdentificationEvidence"=>self.identification_evidence(&q,&mut b,cancel.clone()),
+            "nativeSoundSequence" if q.get("riffWordAligned").is_some()=>{
+                if q["mode"]!="grid"||q["riffWordAligned"]!=true{
+                    return Err("E_TYPE: PCM24 word alignment applies only to the native Sound grid".into());
+                }
+                let already=b.output_bytes;
+                let mut grid=self.sound_sequence(&q,&mut b,cancel.clone())?;
+                sound_riff::align_grid(&mut grid)?;
+                // The old grid was buffered, not sent. Meter only the
+                // actual wire output, while keeping all work already charged.
+                b.output_bytes=already;
+                b.output(&grid)?;
+                Ok(grid)
+            },
             "nativeSoundSequence"=>self.sound_sequence(&q,&mut b,cancel.clone()),
             "nativeVoicePhrase"=>self.voice_phrase(&q,&mut b,cancel.clone()),
             "nativeLearningOrigin"=>self.learning_origin(&q,&mut b),
