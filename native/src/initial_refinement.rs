@@ -223,8 +223,29 @@ fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,so
     Ok(json!({"schema":schema,"changes":changes,"newLearnedParameters":0}))
 }
 
+// Before the first update the available signed parent slots determine
+// whether a paired moment restart is necessary. A continued Creator job
+// already has its own authenticated weight and moment spans. Its start
+// decision must not be remade from a parent's later storage inventory.
+fn select_restarts(profile:&Value,continued:Option<&Value>,parent:&serde_json::Map<String,Value>,
+    discover:impl FnOnce()->Result<BTreeSet<String>>)->Result<BTreeSet<String>>{
+    let Some(base)=continued.filter(|_|profile=="E09")else{return discover()};
+    let selected=base["parameters"].as_object().ok_or("E_INTEGRITY: signed Creator refinement base")?;
+    let mut restarted=BTreeSet::new();
+    for(name,start)in selected{
+        let Some(prior)=start.get("priorUpdates")else{continue};
+        let row=parent.get(name).ok_or("E_INTEGRITY: signed restart parameter not in the parent")?;
+        if prior.as_u64().is_none()||prior!=&row["step"]||start["step"]!=0||
+            start["acquisition"]["updates"]!=0||start["tensorSha256"]!=row["tensor"]["sha256"]{
+            return Err("E_INTEGRITY: signed Creator optimizer restart differs from its parent".into());
+        }
+        restarted.insert(name.clone());
+    }
+    Ok(restarted)
+}
+
 pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Checked,
-    key:Digest,target:&Work,initial:bool,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    key:Digest,target:&Work,continued:Option<&Value>,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let source=parse(parent.request,b)?;
     // Both raw parent rows were authenticated by the existing JVM P-256
     // boundary. Reading that history retains its own signed storage scope;
@@ -278,17 +299,20 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     let work=inherited.open(&source,b)?;
     // Adam moments form a pair at a specific clock. Never pair a surviving
     // old moment with a fresh one. Complete sibling parameters keep both.
-    let mut restart=BTreeSet::<String>::new();
-    for (parameter,row) in rows{for name in ["first","second"]{
-        for span in row[name]["nativeSpans"].as_array().filter(|s|!s.is_empty()).ok_or("E_INTEGRITY: original slot index")?{
-            b.charge(64,0)?;
-            match fs::symlink_metadata(span_path(&work.root,span)?){
-                Ok(meta) if meta.file_type().is_file()=>{},
-                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{restart.insert(parameter.clone());},
-                _=>return Err("E_INTEGRITY: invalid optimizer span".into())
+    let restart=select_restarts(&request["profile"],continued,rows,||{
+        let mut restart=BTreeSet::<String>::new();
+        for (parameter,row) in rows{for name in ["first","second"]{
+            for span in row[name]["nativeSpans"].as_array().filter(|s|!s.is_empty()).ok_or("E_INTEGRITY: original slot index")?{
+                b.charge(64,0)?;
+                match fs::symlink_metadata(span_path(&work.root,span)?){
+                    Ok(meta) if meta.file_type().is_file()=>{},
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{restart.insert(parameter.clone());},
+                    _=>return Err("E_INTEGRITY: invalid optimizer span".into()),
+                }
             }
-        }
-    }}
+        }}
+        Ok(restart)
+    })?;
     let absent=!restart.is_empty();
     if absent&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
         return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and a full evidence schedule".into())
@@ -328,7 +352,10 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     if absent{
         base["optimizerRestart"]=json!(if restart.len()==rows.len(){"authenticated-weights-missing-moments/1"}else{"component-moment-restart/1"});
     }
-    if !initial{return Ok((Value::Null,base));}
+    // Keep rebuilding the full signed lineage with the exact parent
+    // request/checkpoint, owner, topology and tensor/warm-slot hashes.
+    // The caller compares this to the enrolled child before opening it.
+    if continued.is_some(){return Ok((Value::Null,base));}
     if absent{
         crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;
     }else{storage::verify(&work,&source,&proof["checkpoint"],b)?;}
@@ -437,4 +464,45 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_refined0(
         #[cfg(not(target_os="android"))]{let _=env.throw_new("java/io/IOException",message);}
         std::ptr::null_mut()
     }}
+}
+
+#[cfg(test)]
+mod restart_tests{
+    use super::*;
+    fn parent()->serde_json::Map<String,Value>{
+        json!({"weight":{"step":17,"tensor":{"sha256":"a".repeat(64)}}})
+            .as_object().unwrap().clone()
+    }
+    fn reset()->Value{
+        json!({"parameters":{"weight":{"priorUpdates":17,"step":0,
+            "acquisition":{"updates":0},"tensorSha256":"a".repeat(64)}}})
+    }
+    #[test]
+    fn child_keeps_its_exact_restart_choice_after_parent_cleanup_or_restore()->Result<()>{
+        let old=parent();
+        let warm=json!({"parameters":{"weight":{"step":17,"acquisition":{"updates":17},"tensorSha256":"a".repeat(64)}}});
+        let creator=json!("E09");
+        let vanished=||Ok(BTreeSet::from(["weight".to_owned()]));
+        let restored=||Ok(BTreeSet::new());
+        assert_eq!(select_restarts(&creator,None,&old,vanished)?,BTreeSet::from(["weight".to_owned()]));
+        assert!(select_restarts(&creator,Some(&warm),&old,vanished)?.is_empty());
+        assert_eq!(select_restarts(&creator,Some(&reset()),&old,restored)?,BTreeSet::from(["weight".to_owned()]));
+        // Other profiles still take their existing selection path.
+        assert_eq!(select_restarts(&json!("E07"),Some(&warm),&old,vanished)?,BTreeSet::from(["weight".to_owned()]));
+        Ok(())
+    }
+    #[test]
+    fn restarts_cannot_change_parent_step_weight_or_starting_clock(){
+        let old=parent();
+        for(path,bad)in [("/parameters/weight/priorUpdates",json!(18)),
+            ("/parameters/weight/tensorSha256",json!("b".repeat(64))),
+            ("/parameters/weight/step",json!(1)),("/parameters/weight/acquisition/updates",json!(1))]{
+            let mut changed=reset();
+            *changed.pointer_mut(path).unwrap()=bad;
+            assert!(select_restarts(&json!("E09"),Some(&changed),&old,
+                ||panic!("continued Creator must not reread parent's optimizer inventory")).is_err());
+        }
+        assert!(select_restarts(&json!("E09"),Some(&reset()),&serde_json::Map::new(),
+            ||panic!("continued Creator must not use a substitute parent")).is_err());
+    }
 }

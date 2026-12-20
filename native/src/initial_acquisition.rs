@@ -626,9 +626,12 @@ fn advance_with_recovery(
         }
         if let Some(parent)=parent{
             if recovered.is_some()||!recovery_base.is_null(){return Err("E_PERMISSION: one exact inherited learning origin required".into())}
-            let (parameters,inheritance)=refinement::prepare(parent,&request,&checked,signer.parse()?,&work,saved.is_null(),&mut b)?;
-            if !base.is_null()&&base!=inheritance{return Err("E_STALE: refinement parent differs from the signed continued revision".into());}
             if !saved.is_null()&&base.is_null(){return Err("E_STALE: an initial job cannot become a refinement midway".into());}
+            let continued=(!saved.is_null()).then_some(&base);
+            let (parameters,inheritance)=refinement::prepare(parent,&request,&checked,signer.parse()?,&work,continued,&mut b)?;
+            if continued.is_some_and(|expected|expected!=&inheritance){
+                return Err("E_STALE: refinement parent differs from the signed continued revision".into());
+            }
             base=inheritance;
             if !parameters.is_null(){warm=Some(parameters);}
         }else if !base.is_null(){return Err("E_PERMISSION: continued refinement requires its exact authenticated parent".into());}
