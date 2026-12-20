@@ -145,14 +145,45 @@ fn same_attributed_identity(member:&Edge<'_>,portrait:&Edge<'_>)->bool{
 // Honor a Character name only as a research objective. A roster member
 // needs an asserted series membership plus that exact spelling or an alias
 // linked by the same pinned identity or original mention, not a title hit.
-fn requested_member(member:&Edge<'_>,aliases:&[&Edge<'_>],wanted:&str,b:&mut Budget<'_>)->Result<bool>{
-    if member.contested||member.role!="roster"{return Ok(false);}
-    if normalize(member.right_label)==wanted{return Ok(true);}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+enum SubjectMatch{Whole,Compound}
+fn wanted_label_fragments(wanted:&str)->BTreeSet<&str>{
+    let mut parts=BTreeSet::from([wanted]);
+    for (boundary,_) in wanted.match_indices(' '){
+        parts.insert(&wanted[..boundary]);parts.insert(&wanted[boundary+1..]);
+    }
+    parts
+}
+fn requested_member(member:&Edge<'_>,aliases:&[&Edge<'_>],wanted:&str,b:&mut Budget<'_>)->Result<Option<SubjectMatch>>{
+    if member.contested||member.role!="roster"{return Ok(None);}
+    let member_name=normalize(member.right_label);
+    if member_name==wanted{return Ok(Some(SubjectMatch::Whole));}
+    let mut names=BTreeSet::from([member_name]);
     for alias in aliases{
         b.branch()?;
-        if !alias.contested&&alias.role=="alias"&&normalize(alias.right_label)==wanted&&same_attributed_identity(member,alias){return Ok(true);}
+        if !alias.contested&&alias.role=="alias"&&same_attributed_identity(member,alias){
+            let name=normalize(alias.right_label);
+            if name==wanted{return Ok(Some(SubjectMatch::Whole));}
+            names.insert(name);
+        }
     }
-    Ok(false)
+    for (boundary,_) in wanted.match_indices(' '){
+        b.branch()?;
+        // Never shorten a label or use an arbitrary subset of its tokens.
+        let left=&wanted[..boundary];let right=&wanted[boundary+1..];
+        if left!=right&&names.contains(left)&&names.contains(right){return Ok(Some(SubjectMatch::Compound));}
+    }
+    Ok(None)
+}
+fn grounded_subject_key(member:&Edge<'_>,b:&mut Budget<'_>)->Result<String>{
+    if let Some(exact)=identity(member.right){return Ok(format!("pinned:{exact}"));}
+    digest("research-exact-subject-mention",&json!({"source":member.source,"endpoint":member.right}),b)
+}
+fn unambiguous_subject_members(matches:&[(usize,SubjectMatch,String)])->BTreeSet<usize>{
+    let unique=matches.iter().map(|(_,_,key)|key.as_str()).collect::<BTreeSet<_>>().len()==1;
+    // Keep an exact whole-name result as a provisional candidate for owner
+    // review. A compound reading has no automatic effect when ambiguous.
+    matches.iter().filter_map(|(index,kind,_)|(*kind==SubjectMatch::Whole||unique).then_some(*index)).collect()
 }
 fn add_goal(goals:&mut Vec<Value>,seen:&mut BTreeSet<String>,subject:&str,role:&str,kind:&str,policy:&Value,b:&mut Budget<'_>)->Result<()>{
     add_scoped_goal(goals,seen,subject,role,kind,None,policy,b)
@@ -354,21 +385,28 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     };
     let edges=edge_scope(policy,claims,comparisons,b)?;
     let mut roots=Vec::new();
-    let mut matching_members=BTreeSet::<usize>::new();
-    if subject{
-        let aliases=edges.iter().filter(|e|!e.contested&&e.role=="alias"&&normalize(e.right_label)==wanted)
+    let matching_members=if subject{
+        let fragments=wanted_label_fragments(&wanted);
+        let aliases=edges.iter().filter(|e|!e.contested&&e.role=="alias"&&fragments.contains(normalize(e.right_label).as_str()))
             .collect::<Vec<_>>();
+        let mut matches=Vec::new();
         for (index,e) in edges.iter().enumerate(){
             b.branch()?;
-            if requested_member(e,&aliases,&wanted,b)?{roots.push(e.left);matching_members.insert(index);}
+            if let Some(kind)=requested_member(e,&aliases,&wanted,b)?{
+                matches.push((index,kind,grounded_subject_key(e,b)?));
+            }
         }
+        let members=unambiguous_subject_members(&matches);
+        for index in &members{roots.push(edges[*index].left);}
+        members
     }else{
         for e in &edges{
             b.charge(1,0)?;
             if !e.contested&&matches!(e.role,"title"|"alias")&&normalize(e.right_label)==normalize(reference){roots.push(e.left);}
             if !e.contested&&e.role=="roster"&&normalize(e.left_label)==normalize(reference){roots.push(e.left);}
         }
-    }
+        BTreeSet::new()
+    };
     // A pinned canonical selector is an identity constraint, not a title
     // resemblance. An explicit source assertion can propose a match only.
     let matches_root=|v:&Value,name:&str|(!subject&&normalize(name)==normalize(reference))||roots.iter().any(|r|same(r,v));
@@ -661,12 +699,39 @@ mod future_research_exact_shared_portrait{
             claim:&claim,source:"first work",contested:false};
         let unrelated=Edge{left:&same_label_wrong_anchor,..alias.clone()};
         let other_work=Edge{source:"different work",..alias.clone()};
-        assert!(requested_member(&member,&[],"the knight",&mut b).unwrap());
-        assert!(requested_member(&member,&[&alias],"knight alias",&mut b).unwrap());
-        assert!(!requested_member(&member,&[&unrelated],"knight alias",&mut b).unwrap());
-        assert!(!requested_member(&member,&[&other_work],"knight alias",&mut b).unwrap());
-        assert!(!requested_member(&Edge{contested:true,..member.clone()},&[&alias],"knight alias",&mut b).unwrap());
-        assert!(!requested_member(&Edge{role:"title",..member},&[&alias],"knight alias",&mut b).unwrap());
+        assert_eq!(requested_member(&member,&[],"the knight",&mut b).unwrap(),Some(SubjectMatch::Whole));
+        assert_eq!(requested_member(&member,&[&alias],"knight alias",&mut b).unwrap(),Some(SubjectMatch::Whole));
+        assert!(requested_member(&member,&[&unrelated],"knight alias",&mut b).unwrap().is_none());
+        assert!(requested_member(&member,&[&other_work],"knight alias",&mut b).unwrap().is_none());
+        assert!(requested_member(&Edge{contested:true,..member.clone()},&[&alias],"knight alias",&mut b).unwrap().is_none());
+        assert!(requested_member(&Edge{role:"title",..member},&[&alias],"knight alias",&mut b).unwrap().is_none());
+    }
+    #[test]fn subject_alias_pairs_require_whole_attributed_labels_and_one_identity(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:1<<20,work:1<<20,..Default::default()},&cancel);
+        let series=json!({"kind":"exact-literal","value":"Test Series"});
+        let person=json!({"kind":"local-source-mention","anchor":{"literal":"Artoria Pendragon","startScalar":10}});
+        let unrelated=json!({"kind":"local-source-mention","anchor":{"literal":"Other Character","startScalar":99}});
+        let role=json!({"kind":"exact-literal","value":"Saber"});
+        let short=json!({"kind":"exact-literal","value":"Artoria"});
+        let claim=json!({});
+        let member=Edge{role:"roster",left:&series,right:&person,left_label:"Test Series",right_label:"Artoria Pendragon",
+            claim:&claim,source:"first work",contested:false};
+        let saber=Edge{role:"alias",left:&person,right:&role,left_label:"Artoria Pendragon",right_label:"Saber",
+            claim:&claim,source:"first work",contested:false};
+        let artoria=Edge{right:&short,right_label:"Artoria",..saber.clone()};
+        let wrong=Edge{left:&unrelated,..artoria.clone()};
+        assert!(requested_member(&member,&[&saber],"artoria saber",&mut b).unwrap().is_none());
+        assert!(requested_member(&member,&[&saber,&wrong],"artoria saber",&mut b).unwrap().is_none());
+        assert_eq!(requested_member(&member,&[&saber,&artoria],"artoria saber",&mut b).unwrap(),Some(SubjectMatch::Compound));
+        assert_eq!(requested_member(&member,&[&saber],"artoria pendragon saber",&mut b).unwrap(),Some(SubjectMatch::Compound));
+        let one=(0,SubjectMatch::Compound,"same pinned reference".to_owned());
+        let same=(1,SubjectMatch::Compound,"same pinned reference".to_owned());
+        let distinct=(2,SubjectMatch::Compound,"another pinned reference".to_owned());
+        let exact=(3,SubjectMatch::Whole,"another pinned reference".to_owned());
+        assert_eq!(unambiguous_subject_members(&[one.clone(),same]),BTreeSet::from([0,1]));
+        assert!(unambiguous_subject_members(&[one.clone(),distinct]).is_empty());
+        assert_eq!(unambiguous_subject_members(&[one,exact]),BTreeSet::from([3]));
     }
     #[test]fn provisional_overlap_is_normalized_and_rebound_when_a_peer_changes(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
