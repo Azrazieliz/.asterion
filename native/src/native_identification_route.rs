@@ -4,6 +4,63 @@
 use super::*;
 
 const OP:&str="produce/identification";
+
+// This is signed task data, not a K01 appearance model or an executable.
+// Keep the original in its own package; never interpret a locator supplied
+// by the file as a host path, URI, account, permission, or export to invoke.
+pub(super) const TASK_SOURCE:&str="@e08/signed-task-original";
+
+fn task_fields(data:&Value)->Result<(&str,&Value)>{
+    let f=&data["knowledgeRun"];
+    if f["schema"]!="asterion.knowledge-run/1"||f["tool"]!="E08"{
+        return Err("E_TYPE: K01 does not contain a signed E08 task".into())
+    }
+    let text=f["instruction"].as_str().or_else(||f["text"].as_str())
+        .filter(|s|!s.trim().is_empty()).ok_or("E_INCOMPLETE: signed E08 instruction required")?;
+    if let (Some(a),Some(z))=(f["instruction"].as_str(),f["text"].as_str()){
+        if a!=z{return Err("E_CONFLICT: signed E08 instructions differ".into())}
+    }
+    let originals=f["originals"].as_array().filter(|v|v.len()==1)
+        .ok_or("E_SCOPE: one embedded original is required for this Identification route")?;
+    let origin=&originals[0];
+    let hash=operative::field(origin,"sha256")?;
+    Digest::from_str(hash)?;
+    if f.get("sourceSha256").is_some_and(|s|s!=hash)||origin["bytes"].as_u64().unwrap_or(0)==0{
+        return Err("E_INTEGRITY: signed E08 original binding differs".into())
+    }
+    let chunks=origin["chunks"].as_array().filter(|v|!v.is_empty()).ok_or("E_INCOMPLETE: embedded original chunks")?;
+    let mut total=0u64;
+    for chunk in chunks{
+        if chunk.as_object().map(|m|m.len())!=Some(3)||chunk["kind"]!=6{return Err("E_TYPE: whole native chunks required".into())}
+        Digest::from_str(operative::field(chunk,"chunk")?)?;
+        total=total.checked_add(chunk["bytes"].as_u64().filter(|n|*n>0).ok_or("E_RANGE: empty chunk")?)
+            .ok_or("E_LIMIT: E08 chunk extent")?;
+    }
+    if origin["bytes"].as_u64()!=Some(total){return Err("E_INTEGRITY: incomplete embedded original".into())}
+    Ok((text,origin))
+}
+
+impl NativeSession{
+    pub(super) fn identification_task(&self,resource:bool,b:&mut Budget<'_>)->Result<Value>{
+        let m=&self.source.reader.manifest().manifest;
+        if self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            self.source.reader.preserved_sha256().is_none()||m.profile!=Some(Profile::Knowledge(1)){
+            return Err("E_PERMISSION: independently admitted exact Character Knowledge required".into())
+        }
+        let profile=m.exports.get("asterion.profile").ok_or("E_INCOMPLETE: missing signed profile")?;
+        let row=self.source.record("objects",&profile.object.to_string(),b)?.ok_or("E_INCOMPLETE: missing profile record")?;
+        if row["type"]!="asterion:profile"{return Err("E_TYPE: signed K01 profile required".into())}
+        let extent=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;
+        if extent.checked_mul(3).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: signed task descriptor".into())}
+        b.charge(extent.div_ceil(8)+1,0)?;
+        let (brief,source)=task_fields(&row["payload"]["data"])?;
+        if resource {return Ok(json!({"size":source["bytes"],"chunks":source["chunks"]}))}
+        Ok(json!({"schema":"asterion.signed-e08-input/1","namespace":self.source.namespace(),
+            "revision":self.source.revision(),"instruction":brief,"sha256":source["sha256"],
+            "bytes":source["bytes"],"resource":TASK_SOURCE}))
+    }
+}
+
 impl NativeSession{
     fn identification_contract(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
@@ -37,6 +94,10 @@ impl NativeSession{
     }
 
     pub(crate) fn identification_evidence(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q["mode"]=="signed-task" {
+            if q["expected"]!=self.source.revision(){return Err("E_STALE: selected K01 revision changed".into())}
+            return self.identification_task(false,b)
+        }
         let contract=self.identification_contract(q,b)?;
         if q["mode"]=="inspect"{return Ok(contract)}
         let original=&q["original"];
@@ -91,5 +152,24 @@ impl NativeSession{
         result["canonicalWrite"]=json!(false);
         result["qualityAccepted"]=json!(false);
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod signed_task_tests{
+    use super::*;
+    #[test] fn signed_task_requires_a_directive_and_exact_embedded_extent(){
+        let sha="ab".repeat(32);
+        let mut f=json!({"knowledgeRun":{"schema":"asterion.knowledge-run/1","tool":"E08","instruction":"Observe the selected scene.",
+            "originals":[{"sha256":sha,"bytes":3,"chunks":[{"chunk":sha,"kind":6,"bytes":3}]}]}});
+        assert_eq!(task_fields(&f).unwrap().0,"Observe the selected scene.");
+        for (path,replacement) in [("/knowledgeRun/tool",json!("E01")),("/knowledgeRun/instruction",json!("")),
+                ("/knowledgeRun/originals/0/bytes",json!(4)),("/knowledgeRun/originals/0/chunks/0/kind",json!(1))]{
+            let mut q=f.clone();*q.pointer_mut(path).unwrap()=replacement;
+            assert!(task_fields(&q).is_err());
+        }
+        f["knowledgeRun"]["sourceSha256"]=json!("cd".repeat(32));
+        assert!(task_fields(&f).is_err());
+        assert!(task_fields(&json!({"visualStudy":{"model":{"kind":"CharacterRegions"}}})).is_err());
     }
 }
