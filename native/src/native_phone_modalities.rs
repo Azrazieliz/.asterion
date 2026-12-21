@@ -182,6 +182,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_sound.rs").as_slice(),include_bytes!("native_sound_sequence.rs").as_slice(),include_bytes!("native_sound_controls.rs").as_slice(),include_bytes!("native_sound_pulse.rs").as_slice(),
         include_bytes!("knowledge_audio.rs").as_slice(),include_bytes!("knowledge_audio_stream.rs").as_slice(),
         include_bytes!("knowledge_media.rs").as_slice(),include_bytes!("knowledge_motion_window.rs").as_slice(),
+        include_bytes!("knowledge_motion_raster.rs").as_slice(),include_bytes!("knowledge_motion_match.rs").as_slice(),
         include_bytes!("knowledge_motion_warp.rs").as_slice(),include_bytes!("knowledge_motion_events.rs").as_slice(),
         include_bytes!("native_phone_drawings.rs").as_slice(),
         include_bytes!("native_phone_animation.rs").as_slice(),include_bytes!("native_animation_sequence.rs").as_slice(),

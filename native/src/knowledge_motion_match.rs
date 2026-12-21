@@ -63,6 +63,9 @@ pub(super) fn reciprocal(a:&[u8],z:&[u8],x:i32,y:i32,b:&mut Budget<'_>)->Result<
 }
 
 pub(super) fn coordination(vectors:&[Option<[f64;2]>],margins:&[Option<f64>],b:&mut Budget<'_>)->Result<Value>{
+    coordination_radius(vectors,margins,1./32.,b)
+}
+pub(super) fn coordination_radius(vectors:&[Option<[f64;2]>],margins:&[Option<f64>],radius:f64,b:&mut Budget<'_>)->Result<Value>{
     b.charge(8192,0)?;
     let drift:[f64;2]=std::array::from_fn(|i|{
         let mut v=vectors.iter().flatten().map(|p|p[i]).collect::<Vec<_>>();
@@ -80,7 +83,7 @@ pub(super) fn coordination(vectors:&[Option<[f64;2]>],margins:&[Option<f64>],b:&
             for j in 0..16usize{
                 if seen[j]||(i/4).abs_diff(j/4)+(i%4).abs_diff(j%4)!=1{continue}
                 let Some(w)=relative[j]else{continue};
-                if (v[0]-w[0]).hypot(v[1]-w[1])<=1./32.{seen[j]=true;group.push(j);}
+                if (v[0]-w[0]).hypot(v[1]-w[1])<=radius{seen[j]=true;group.push(j);}
             }
         }
         groups.push(group);

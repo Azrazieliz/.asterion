@@ -3,6 +3,7 @@
 //! speaker identity, intelligibility or correct pronunciation is inferred.
 use super::*;
 use sha2::{Sha256,Digest as _};
+#[path="native_voice_condition_proof.rs"] mod condition_proof;
 
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
@@ -36,9 +37,29 @@ impl NativeSession{
             if languages.insert(id,language).is_some(){return Err("E_AMBIGUOUS: repeated phone".into())}
             entries.push(json!({"id":id,"language":language,"symbol":operative::field(row,"symbol")?}));
         }
+        let condition=q.get("requiredVocalSource");
+        if let Some(selected)=condition{
+            condition_proof::selected(selected,&q["knowledge"])?;
+            let operation=manifest.exports.get("produce/voice").ok_or("E_INCOMPLETE: acquired Voice production")?.object.to_string();
+            let mechanism=self.source.record("mechanisms",&operation,b)?.ok_or("E_INCOMPLETE: acquired Voice mechanism")?;
+            // The owned outer controller is a creative program closure;
+            // it invokes the acquired protected acoustic operators.
+            if mechanism["payload"]["mode"]!="creative"{
+                return Err("E_INCOMPATIBLE: the acquired Voice production controller is required".into());
+            }
+            let name=operative::field(&mechanism["payload"],"program")?;
+            let program=self.source.record("objects",name,b)?.ok_or("E_INCOMPLETE: exact Voice program")?;
+            let (owner,id)=condition_proof::program(&program["payload"],rate)?;
+            if owner!=self.source.namespace(){return Err("E_SCOPE: the Voice WAV encoder must be in the exact admitted edition".into());}
+            let encoding=self.source.record("mechanisms",id,b)?.ok_or("E_INCOMPLETE: owned Voice WAV encoder")?;
+            let codec=operative::field(&encoding["payload"],"program")?;
+            let codec=self.source.record("objects",codec,b)?.ok_or("E_INCOMPLETE: owned Voice WAV codec")?;
+            condition_proof::codec(&codec,rate)?;
+        }
         if q["mode"]=="inspect"{
-            let result=json!({"revision":self.source.revision(),"sampleRate":rate,"maximumSamples":samples,
+            let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"maximumSamples":samples,
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false});
+            if condition.is_some(){result["vocalConditionReadbackPolicy"]=json!(condition_proof::POLICY);}
             b.output(&result)?;return Ok(result)
         }
         if q["mode"]!="produce"{return Err("E_TYPE: phrase mode".into())}
@@ -68,6 +89,7 @@ impl NativeSession{
         self.check_output_retention(&response["dependencies"],"export",&cancel)?;
         let result=&response["result"];
         let payload=&result["objects"][1]["payload"];
+        let conditioning=condition.map(|pin|condition_proof::receipt(pin,&q["knowledge"],&payload["knowledge"])).transpose()?;
         let timeline=&payload["timeline"];
         let end=usize::try_from(timeline["end"].as_u64().ok_or("E_INCOMPLETE: phrase clock")?)?;
         let segments=timeline["segments"].as_array().filter(|v|!v.is_empty()&&v.len()<=capacity).ok_or("E_SHAPE: phrase timeline")?;
@@ -127,6 +149,7 @@ impl NativeSession{
             "noteObservations":pitches,
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
+        if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
         if review{output["saturated"]=json!(saturated);}
         b.output(&output)?;Ok(output)
     }

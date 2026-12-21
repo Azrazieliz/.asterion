@@ -33,7 +33,7 @@ pub(crate) struct Motion{
 }
 impl Motion{
     fn validate(&self)->Result<()>{
-        if self.correspondence.is_some_and(|x|x!=1)||self.kind!="Motion"||!(1..=240).contains(&self.fps)||self.tracks.len()<3||
+        if self.correspondence.is_some_and(|x|!matches!(x,1|2))||self.kind!="Motion"||!(1..=240).contains(&self.fps)||self.tracks.len()<3||
             self.tracks.iter().any(|frame|frame.len()!=16||frame.iter().all(Option::is_none)||
                 frame.iter().flatten().flatten().any(|v|!v.is_finite()||v.abs()>0.25))||
             self.phase.len()!=self.tracks.len()+1||self.phase[0]!=0.||self.phase.last()!=Some(&1.)||
@@ -45,6 +45,16 @@ impl Motion{
 }
 #[path="knowledge_motion_events.rs"]mod events;
 #[path="knowledge_motion_match.rs"]mod motion_match;
+#[path="knowledge_motion_raster.rs"]mod motion_raster;
+pub(crate) const MOTION_RASTER_TRANSPORT:&str=motion_raster::TRANSPORT;
+pub(crate) const MOTION_RASTER_WORKSPACE:u64=motion_raster::WORKSPACE;
+pub(crate) fn observe_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
+    fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+    b.check()?;
+    let dir=motion_raster::scope(creator,stage)?;
+    motion_raster::observe(input,rasters,&dir,fps,regions,b)
+}
+
 // Follow material locations rather than integrating the velocity of an
 // unrelated point that later crosses the same screen cell. Missing matches
 // terminate that trajectory. A selected, repeated source endpoint and
@@ -77,6 +87,9 @@ fn drivers(frames:&[impl AsRef<[u8]>],grid:&[Vec<Option<[f64;2]>>],fps:u32,close
 }
 
 fn path_driver(target:&str,origin:[i32;2],path:&[[f64;2]],fps:u32,closed:bool)->Value{
+    path_driver_extent(target,origin,path,fps,closed,[32,32])
+}
+fn path_driver_extent(target:&str,origin:[i32;2],path:&[[f64;2]],fps:u32,closed:bool,extent:[i32;2])->Value{
     let last=path.len()-1;
     // A repeated image alone says nothing about a tracked patch that
     // accumulated drift. Keep it finite rather than forcing its closure.
@@ -93,7 +106,7 @@ fn path_driver(target:&str,origin:[i32;2],path:&[[f64;2]],fps:u32,closed:bool)->
     }
     let mut driver=json!({"basis":"observed-finite-hermite","frame":"normalised-screen-xy-down",
         "target":target,"effect":"displacement","units":"frame-fraction","originPixels":origin,
-        "controls":path,"slopes":slopes,"samplesPerSecond":fps,"extent":[32,32]});
+        "controls":path,"slopes":slopes,"samplesPerSecond":fps,"extent":extent});
     if cyclic{
         driver["basis"]=json!("observed-periodic-hermite");
         driver["period"]=json!([last,fps]);
@@ -253,7 +266,7 @@ fn regional_clock(source:&warp::Surface<'_>,t:usize,w:usize,h:usize,m:&Motion,b:
             clock[f]+=weight*((j-1)as f64+fpart);
         }
     }
-    let matched=if m.correspondence==Some(1){events::align(m,&trajectories,b)?}else{None};
+    let matched=if matches!(m.correspondence,Some(1|2)){events::align(m,&trajectories,b)?}else{None};
     if mass==0.{return Ok(matched.unwrap_or_default())}
     for v in &mut clock{*v/=mass;}
     if let Some(aligned)=matched{
@@ -322,12 +335,12 @@ fn compose(rows:&[&Value],b:&mut Budget<'_>)->Result<(Motion,f64)>{
         b.charge(m.tracks.len()as u64*2048,0)?;
         let ns=row["namespace"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: missing K06 namespace")?;
         if row["profile"]!="K06"||row["revision"].as_str().is_none_or(str::is_empty)||
-            !owners.insert(ns)||m.correspondence!=Some(1){
+            !owners.insert(ns)||!matches!(m.correspondence,Some(1|2)){
             return Err("E_CONFLICT: combine only distinct pinned K06 studies in the observed screen basis".into())
         }
         if let Some(law)=&mut combined{
-            if law.fps!=m.fps||law.tracks.len()!=m.tracks.len()||strength!=gain||law.cycle!=m.cycle{
-                return Err("E_CONFLICT: Motion studies need matching rates, frame counts, loop policy and transfer strength".into())
+            if law.fps!=m.fps||law.tracks.len()!=m.tracks.len()||strength!=gain||law.cycle!=m.cycle||law.correspondence!=m.correspondence{
+                return Err("E_CONFLICT: Motion studies need matching evidence versions, rates, frame counts, loop policy and transfer strength".into())
             }
             for (i,(target,source)) in law.tracks.iter_mut().zip(&m.tracks).enumerate(){
                 for (k,(dst,src)) in target.iter_mut().zip(source).enumerate(){

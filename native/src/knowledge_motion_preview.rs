@@ -126,8 +126,18 @@ fn encode(pixels:&[u8],b:&mut Budget<'_>)->Result<String>{
 pub(crate) fn motion_preview(data:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
     let key=text(q,"driver")?;
     let driver=data["motion"]["drivers"].get(key).ok_or("E_EVIDENCE: full tracked Motion path required")?;
-    if data["visualStudy"]["schema"]!="asterion.motion-phase/1"||driver["target"]!=key||
-        data["visualStudy"]["evaluation"]["motion"]["drivers"].get(key)!=Some(driver){
+    let study=&data["visualStudy"];
+    let valid=match study["schema"].as_str(){
+        Some("asterion.motion-phase/1")=>true,
+        Some(crate::knowledge_media::MOTION_RASTER_TRANSPORT)=>{
+            let witness=&study["evaluation"]["motion"]["correspondence"];
+            witness["schema"]==crate::knowledge_media::MOTION_RASTER_TRANSPORT&&witness["previewUsedAsEvidence"]==false&&
+                witness["sourceExtent"].as_array().is_some_and(|dims|dims.len()==2&&dims.iter().all(|n|
+                    n.as_u64().is_some_and(|v|(12..=1<<20).contains(&v))))&&witness["sourceExtent"]==driver["extent"]
+        }
+        _=>false,
+    };
+    if !valid||driver["target"]!=key||study["evaluation"]["motion"]["drivers"].get(key)!=Some(driver){
         return Err("E_BINDING: selected driver differs from signed observations".into())
     }
     let target=&q["target"];

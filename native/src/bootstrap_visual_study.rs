@@ -1,7 +1,7 @@
 //! Construction from whole-frame, host-observed sRGB projections. Stored
 //! SHA-256s distinguish original files from the actual studied projections.
 use super::*;
-use crate::{native_session::NativeSession,neutral::identity::Profile,operative::Snapshot,
+use crate::{native_session::NativeSession,neutral::{container::AuthorityState,identity::Profile},operative::Snapshot,
     visual_transfer::{Rgb,Transfer}};
 use std::sync::Arc;
 #[path="bootstrap_written_context.rs"]mod written_context;
@@ -169,7 +169,10 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
         let chunk=em.chunk(&bytes,b)?;
         roots.insert(nonempty(&chunk,"chunk")?.to_owned());
         let res=em.object("sequence","native:resource",json!({"chunks":[chunk],"size":bytes.len(),"mime":"image/apng","sha256":hash(&bytes)}),b)?;
-        let loop_id=em.object("loop","native:representation",json!({"title":"Observed motion","resource":res,"durations":durations,
+        let loop_title=if report["motion"]["correspondence"]["schema"]==crate::knowledge_media::MOTION_RASTER_TRANSPORT{
+            "Small motion preview (not tracking evidence)"
+        }else{"Observed motion"};
+        let loop_id=em.object("loop","native:representation",json!({"title":loop_title,"resource":res,"durations":durations,
             "periodic":closed,"sourceFrames":rows.len(),"duplicateEndpointFrame":false}),b)?;
         let id=em.object("identity","native:representation",json!({"title":brief,"purpose":brief,"mechanism":mechanism}),b)?;
         let dynamics=em.object("dynamics","native:representation",json!({"title":"Action phase","motion":report["motion"],"mechanism":mechanism}),b)?;
@@ -356,11 +359,33 @@ impl NativeSession{
         let recordings=if profile=="K05"{
             self.artist_originals.as_ref().map(|grant|crate::knowledge_audio::stream::Roster::open(grant,q,b)).transpose()?
         }else{None};
-        let compact_motion=profile=="K06"&&q["motionTransport"]=="exact-hex/1";
+        let original_motion=profile=="K06"&&q["motionTransport"]==crate::knowledge_media::MOTION_RASTER_TRANSPORT;
+        if (profile=="K06"&&q.get("motionTransport").is_some()&&q["motionTransport"]!="exact-hex/1"&&!original_motion)||
+            q.get("motionOriginalRasters").is_some()!=original_motion||q.get("motionOriginalStage").is_some()!=original_motion{
+            return Err("E_SCOPE: exact versioned Motion transport required".into());
+        }
+        if original_motion&&(self.source.reader.authority()!=AuthorityState::Authorized||
+            self.source.reader.preserved_sha256().is_none()||self.edit){
+            return Err("E_PERMISSION: current preserved read-only Creator required for original Motion".into());
+        }
+        if original_motion&&!q["predecessor"].is_null()&&
+            (q["predecessor"]["profile"]!="K06"||q["predecessor"]["namespace"]!=target.to_string()||
+             q["predecessor"]["model"]["correspondence"]!=2||
+             nonempty(&q["predecessor"],"revision")?.parse::<Digest>().is_err()){
+            return Err("E_STALE: original Motion predecessor must be the same v2 study".into());
+        }
+        let compact_motion=profile=="K06"&&(q["motionTransport"]=="exact-hex/1"||original_motion);
         let input=q["originals"].as_array().filter(|v|recordings.is_some()||
             (profile=="K06"&&v.len()>=4)||
             v.len()<=16&&profile!="K06"&&if profile=="K05"{(6..=8).contains(&v.len())&&v.len()%2==0}else if profile=="K02"{v.len()>=6&&v.len()%2==0}else{v.len()>=3})
             .ok_or("E_INCOMPLETE: three distinct examples or three ordered before/after pairs required")?;
+        if original_motion{
+            let signed_preview=["sha256","rgba","width","height"];
+            if input.iter().any(|row|!row.as_object().is_some_and(|o|
+                o.len()==signed_preview.len()&&signed_preview.iter().all(|key|o.contains_key(*key)))){
+                return Err("E_TYPE: separate Motion preview and original raster fields required".into());
+            }
+        }
         let head=|name:&str|->Result<&str>{
             let mut candidates=manifest.exports.keys().filter(|s|s.starts_with("owned/")&&s.rsplit('/').next()==Some(name));
             let selected=candidates.next().ok_or("E_UNAVAILABLE: Creator observation head")?;
@@ -384,13 +409,14 @@ impl NativeSession{
             // necessary floor; actual matches and E09 calls remain metered.
             let count=input.len()as u64;
             let work=(count-1).checked_mul(18*17*17*25*18).ok_or("E_LIMIT: Motion correspondence grant")?;
-            if work>b.limits.work.saturating_sub(b.work){return Err("E_RESOURCE_EXHAUSTED: complete Motion interval search".into())}
+            if !original_motion&&work>b.limits.work.saturating_sub(b.work){return Err("E_RESOURCE_EXHAUSTED: complete Motion interval search".into())}
             // Whole projected views, typed grid reports, overlapping
             // evidence tables, trajectory controls and APNG transport.
             // Legacy array-per-octet envelopes cost a Value per octet.
             let payload=if compact_motion{2}else{std::mem::size_of::<Value>()as u64};
             let per_frame=N as u64*(4*payload+4*8)+16*16384;
-            count.checked_mul(per_frame).and_then(|v|v.checked_add(12<<20))
+            count.checked_mul(per_frame).and_then(|v|v.checked_add(12<<20)).and_then(|v|
+                v.checked_add(if original_motion{crate::knowledge_media::MOTION_RASTER_WORKSPACE}else{0}))
                 .filter(|v|*v<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete Motion evidence workspace")?
         }else{recordings.as_ref().map(|r|r.workspace).unwrap_or(if artist{72<<20}else{24<<20})};
         let workspace=match q.get("surveys"){
@@ -487,7 +513,7 @@ impl NativeSession{
             if profile!="K06"&&(!originals.insert(root.clone())||!projections.insert(hash(&raw))){
                 return Err("E_CONFLICT: repeated original or identical visual observation".into())
             }
-            if raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: colour fitting requires opaque originals".into())}
+            if !original_motion&&raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: colour fitting requires opaque originals".into())}
             let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":project(&raw,h,w)?}}),b,cancel.clone())?;
             let embedding=mean_feature(&observed["result"]["outputs"]["context"],None,b)?;
             let alignment=similarity(&intent,&embedding)?;
@@ -543,7 +569,11 @@ impl NativeSession{
                     .ok_or("E_RANGE: choose at least one of sixteen Motion regions")?,
             };
             let endpoint_identity=rows.first().zip(rows.last()).is_some_and(|(first,last)|first.root==last.root);
-            let (law,report)=crate::knowledge_media::observe(&rows,fps,endpoint_identity,regions,b)?;
+            let (law,report)=if original_motion{
+                let descriptors=q["motionOriginalRasters"].as_array().ok_or("E_TYPE: held original Motion raster roster")?;
+                let source=self.source.reader.restart_path().ok_or("E_PERMISSION: physically held Creator Motion scope required")?;
+                crate::knowledge_media::observe_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,b)?
+            }else{crate::knowledge_media::observe(&rows,fps,endpoint_identity,regions,b)?};
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{
         let (model,mut report)=fit(profile,&rows,b)?;
@@ -792,7 +822,8 @@ impl NativeSession{
         let mechanism=nonempty(&em.ops,apply)?.to_owned();
         let (content,mut data,evidence)=if artist{artist_content(&mut em,input,brief,&report,&mechanism,&tracks,audition,b)?}
             else{image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?};
-        data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
+        data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if original_motion{crate::knowledge_media::MOTION_RASTER_TRANSPORT}
+            else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
              "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
         if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
