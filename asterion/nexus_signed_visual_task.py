@@ -1,4 +1,4 @@
-"""Offline integer/string task authoring for E01–E03 and E05–E08.
+"""Offline integer/string task authoring for E01–E03 and E05–E09.
 
 This prepares fragments for an existing owner-authorized nativeConstruct
 request, not a package, signature, admission policy, or publication. The
@@ -23,6 +23,7 @@ ROLES = {
     "E06": {"K01"},
     "E07": {"K01", "K02", "K03", "K04"},
     "E08": {"K01"},
+    "E09": {"K01", "K02", "K03", "K04", "K05", "K06"},
 }
 HEX = r"[0-9a-f]{64}"
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -63,6 +64,47 @@ def authored_line(value, ceiling=16 << 10):
         raise ValueError("A signed line cannot be trimmed or split")
 
 
+def _creator(request, namespace):
+    if type(request) is not dict:
+        raise ValueError("Exact signed Creator request required")
+    derivative = request.get("derivative")
+    if derivative not in ("K02", "K03", "K04", "K05", "K06"):
+        raise ValueError("First Character and canonical issuance need their own approval")
+    fields = {"derivative", "instruction", "originals"}
+    if derivative == "K05":
+        fields.add("artist")
+    if derivative == "K06":
+        fields.add("fps")
+    exact(request, fields)
+    instruction = request["instruction"]
+    authored(instruction)
+    if instruction.strip() != instruction or len(instruction.encode("utf-16-le")) // 2 > 4096:
+        raise ValueError("Exact compatible Creator instruction required")
+    if derivative == "K05":
+        artist = request["artist"]
+        authored_line(artist, 1024)
+        if len(artist.encode("utf-16-le")) // 2 > 256:
+            raise ValueError("Exact artist attribution exceeds its authorized format")
+    if derivative == "K06":
+        bounded_integer(request["fps"], 1, 240)
+    paired = derivative in ("K02", "K05")
+    minimum = 6 if paired else 4 if derivative == "K06" else 3
+    originals = request["originals"]
+    if type(originals) is not list or len(originals) < minimum or (paired and len(originals) % 2):
+        raise ValueError("Incomplete signed Creator evidence sequence")
+    objects, hashes = set(), set()
+    allowed_mimes = ("audio/wav",) if derivative == "K05" else ("image/png", "image/jpeg", "image/webp")
+    for item in originals:
+        exact(item, ("object", "sha256", "bytes", "mime"))
+        object_id = matches(re.escape(namespace + ":") + UUID, item["object"])
+        sha = matches(HEX, item["sha256"])
+        bounded_integer(item["bytes"], 1, 2**63 - 1)
+        if item["mime"] not in allowed_mimes or object_id in objects or sha in hashes:
+            raise ValueError("Distinct exact compatible Creator originals must be embedded")
+        objects.add(object_id)
+        hashes.add(sha)
+
+
 def _body(body):
     exact(body, ("schema", "purpose", "issuer", "epoch", "notBefore", "expiresAt",
                  "carrier", "receiver", "project", "sources", "request"))
@@ -86,7 +128,7 @@ def _body(body):
     start = positive(body["notBefore"], 0)
     positive(body["expiresAt"], start + 1)
     sources = body["sources"]
-    if type(sources) is not list or len(sources) > (0 if role in {"E03", "E05", "E08"} else 256):
+    if type(sources) is not list or len(sources) > (0 if role in {"E03", "E05", "E08", "E09"} else 256):
         raise ValueError("Unsupported signed task source roster")
     if role == "E06" and len(sources) != 1:
         raise ValueError("One exact independently retained Voice evidence file is required")
@@ -153,6 +195,8 @@ def _body(body):
         positive(original["bytes"])
         if original["mime"] not in {"image/png", "image/jpeg", "image/webp"}:
             raise ValueError("Compatible exact image original required")
+    elif role == "E09":
+        _creator(request, ns)
     else:
         exact(request, ("instruction", "width", "height", "seed"))
         if positive(request["width"], 16) * positive(request["height"], 16) > (2**31 - 1) // 4:
@@ -205,9 +249,14 @@ def export_fragment(body, proof, receiver_approval):
                  len(wire).to_bytes(8, "little") + wire).hexdigest()
     payload = json.loads(json.dumps({"body": body, "proof": proof, "receiverApproval": receiver_approval},
                                     ensure_ascii=False))
+    export = {"object": object_id, "contract": key,
+              "policy": {"method": "nexusSignedTask", "purpose": "run"}}
+    if role == "E09":
+        # These objects must already exist, or be supplied separately by the
+        # authorized carrier publisher. Preparation never creates media.
+        export["closureRoots"] = [{"id": item["object"]} for item in body["request"]["originals"]]
     return {"records": {"objects": {object_id: {"id": object_id, "kind": "Object",
                                                "type": "nexus:signed-task", "payload": payload}}},
             "chunks": [{"kind": 6, "bytes": list(wire), "expectedDigest": key,
                         "expectedSha256": sha256(wire).hexdigest()}],
-            "exports": {operation: {"object": object_id, "contract": key,
-                                    "policy": {"method": "nexusSignedTask", "purpose": "run"}}}}
+            "exports": {operation: export}}

@@ -46,6 +46,7 @@ fn compatible(n: u8, role: &str) -> bool {
         4=>matches!(role,"K01"|"K02"|"K03"|"K04"|"K06"),
         5=>role=="K05",
         6|8=>role=="K01",
+        9=>matches!(role,"K01"|"K02"|"K03"|"K04"|"K05"|"K06"),
         _=>false,
     }
 }
@@ -72,6 +73,64 @@ fn line(v:&Value,max:usize)->Result<()> {
 fn integer(v:&Value,min:u64,max:u64)->Result<()> {
     if !v.as_u64().is_some_and(|n|(min..=max).contains(&n)){
         return Err("E_SHAPE: whole signed audio clock required".into());
+    }
+    Ok(())
+}
+fn creator_originals(q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()>{
+    if !sources.is_empty(){
+        return Err("E_SCOPE: File Creator task must use only signed embedded originals".into());
+    }
+    let derivative=operative::field(q,"derivative")?;
+    let (minimum,paired)=match derivative{
+        "K02"=>{exact(q,&["derivative","instruction","originals"])?;(6,true)},
+        "K03"|"K04"=>{exact(q,&["derivative","instruction","originals"])?;(3,false)},
+        "K05"=>{
+            exact(q,&["derivative","instruction","originals","artist"])?;
+            line(&q["artist"],1024)?;
+            if operative::field(q,"artist")?.encode_utf16().count()>256{
+                return Err("E_LIMIT: exact Artist attribution".into());
+            }
+            (6,true)
+        },
+        "K06"=>{
+            exact(q,&["derivative","instruction","originals","fps"])?;
+            integer(&q["fps"],1,240)?;
+            (4,false)
+        },
+        _=>return Err("E_SCOPE: first Character and canonical issuance require their own approval".into()),
+    };
+    text(&q["instruction"],16<<10)?;
+    let instruction=operative::field(q,"instruction")?;
+    if instruction.trim()!=instruction||instruction.encode_utf16().count()>4096{
+        return Err("E_TYPE: exact compatible Creator instruction required".into());
+    }
+    let originals=q["originals"].as_array().filter(|a|a.len()>=minimum&&(!paired||a.len()%2==0))
+        .ok_or("E_SHAPE: incomplete signed Creator evidence sequence")?;
+    let mut ids=BTreeSet::new();
+    let mut fingerprints=BTreeSet::new();
+    for original in originals{
+        exact(original,&["object","sha256","bytes","mime"])?;
+        let name=operative::field(original,"object")?;
+        let id=SemanticId::from_str(name)?;
+        let hash=digest(original,"sha256")?;
+        let mime=operative::field(original,"mime")?;
+        let expected=if derivative=="K05"{mime=="audio/wav"}else{
+            matches!(mime,"image/png"|"image/jpeg"|"image/webp")
+        };
+        if id.namespace!=carrier||id.to_string()!=name||!expected||
+            !original["bytes"].as_u64().is_some_and(|n|(1..=i64::MAX as u64).contains(&n))||
+            !ids.insert(name)||!fingerprints.insert(hash){
+            return Err("E_SCOPE: distinct exact compatible Creator originals must be embedded in the task carrier".into());
+        }
+    }
+    Ok(())
+}
+fn check_resource(record:&Value,expected:&Value)->Result<()>{
+    let data=&record["payload"];
+    if record["kind"]!="Object"||record["type"]!="native:resource"||
+        data["sha256"]!=expected["sha256"]||data["mime"]!=expected["mime"]||
+        data["size"]!=expected["bytes"]||data["chunks"].as_array().is_none_or(Vec::is_empty){
+        return Err("E_INTEGRITY: signed embedded original has changed".into());
     }
     Ok(())
 }
@@ -154,6 +213,7 @@ fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
                 return Err("E_SCOPE: signed Identification requires one exact image embedded in its K01 carrier".into());
             }
         },
+        9=>creator_originals(q,sources,carrier)?,
         _=>return Err("E_SCOPE: no ordinary task contract for this tool".into()),
     }
     Ok(())
@@ -205,7 +265,7 @@ impl NativeSession {
             return Err("E_PERMISSION: current signed read-only receiver is required".into());
         }
         let receiver=&self.source.reader.manifest().manifest;
-        let Some(Profile::Executable(n @ (1..=8)))=receiver.profile else {
+        let Some(Profile::Executable(n @ (1..=9)))=receiver.profile else {
             return Err("E_SCOPE: receiver has no ordinary signed task contract".into());
         };
         let receiver_sha=self.source.reader.preserved_sha256().ok_or("E_PERMISSION: preserved receiver required")?;
@@ -274,6 +334,11 @@ impl NativeSession {
                 edge.target.kind==ChunkKind::OBJECT&&edge.scope==role&&edge.class==neutral::identity::DependencyClass::Operative){
                 return Err("E_INTEGRITY: exact task absent from signed operation closure".into());
             }
+            let creator_roots=if n==9{
+                closure.roots.iter().filter(|edge|edge.target.kind==ChunkKind::OBJECT&&
+                    edge.scope==role&&edge.class==neutral::identity::DependencyClass::Operative)
+                    .map(|edge|edge.target.digest).collect::<BTreeSet<_>>()
+            }else{BTreeSet::new()};
             drop(closure);drop(chunk);
             let record=snapshot.decode_record(ChunkKind::OBJECT,&object,hash,b)?;
             if record["kind"]!="Object"||record["type"]!="nexus:signed-task"{
@@ -305,11 +370,28 @@ impl NativeSession {
                 let original=&body["request"]["original"];
                 let source=snapshot.record("objects",operative::field(original,"object")?,b)?
                     .ok_or("E_INTEGRITY: signed Identification original is unavailable")?;
-                let data=&source["payload"];
-                if source["kind"]!="Object"||source["type"]!="native:resource"||
-                    data["sha256"]!=original["sha256"]||data["mime"]!=original["mime"]||
-                    data["size"]!=original["bytes"]||data["chunks"].as_array().is_none_or(Vec::is_empty){
-                    return Err("E_INTEGRITY: embedded Identification original has changed".into());
+                check_resource(&source,original)?;
+            }else if n==9{
+                // The selected Knowledge must commit each original to this
+                // exact operation, not merely mention a loose resource ID.
+                let originals=body["request"]["originals"].as_array().ok_or("E_TYPE: exact Creator originals")?;
+                for original in originals{
+                    b.branch()?;
+                    let name=operative::field(original,"object")?;
+                    let id=SemanticId::from_str(name)?;
+                    let hash={
+                        let cancel=b.cancellation();
+                        let store=snapshot.reader.checked(|ref_|{
+                            b.charge(ref_.raw_bytes.div_ceil(64)+1,ref_.raw_bytes)?;
+                            Ok(available/2)
+                        },cancel);
+                        index.get(&store,&id.key())?.ok_or("E_INTEGRITY: signed Creator original absent")?
+                    };
+                    if !creator_roots.contains(&hash){
+                        return Err("E_INTEGRITY: signed Creator original absent from the operation closure".into());
+                    }
+                    let source=snapshot.decode_record(ChunkKind::OBJECT,name,hash,b)?;
+                    check_resource(&source,original)?;
                 }
             }
             b.check()?;
@@ -380,6 +462,11 @@ mod tests {
     }
     fn issue(path:&Path,role:Profile,namespace:NamespaceId,key:&SigningKey,trust:&TrustedKeys,
              task:Option<(&str,&SemanticId,Value)>,resource:Option<(&SemanticId,&[u8])>)->Result<Value>{
+        let resources=resource.into_iter().map(|(id,bytes)|(id,bytes,"image/png",true)).collect::<Vec<_>>();
+        issue_with_resources(path,role,namespace,key,trust,task,&resources)
+    }
+    fn issue_with_resources(path:&Path,role:Profile,namespace:NamespaceId,key:&SigningKey,trust:&TrustedKeys,
+             task:Option<(&str,&SemanticId,Value)>,resources:&[(&SemanticId,&[u8],&str,bool)])->Result<Value>{
         let mut writer=Writer::create(path,ReadLimits::default())?;
         let genesis=writer.put(ChunkKind::AUTHORITY,&Genesis::bind(namespace,"ephemeral native task test",key)?.bytes()?)?;
         let mut manifest=RevisionManifest::new(namespace,genesis,Some(role))?;
@@ -390,16 +477,18 @@ mod tests {
             let mut table=MerkleMap{root:None}.insert(&mut writer,&id.key(),object)?;
             let mut roots=vec![Edge{target:ChunkRef{digest:object,kind:ChunkKind::OBJECT,raw_bytes:bytes.len()as u64},
                 class:DependencyClass::Operative,scope:name.into()}];
-            if let Some((original,data))=resource {
+            for &(original,data,mime,rooted) in resources {
                 let blob=writer.put(ChunkKind::NATIVE,data)?;
                 let record=json!({"id":original.to_string(),"kind":"Object","type":"native:resource",
-                    "payload":{"size":data.len(),"sha256":hex(&Sha256::digest(data)),"mime":"image/png",
+                    "payload":{"size":data.len(),"sha256":hex(&Sha256::digest(data)),"mime":mime,
                         "chunks":[{"chunk":blob.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":data.len()}]}});
                 let raw=neutral::cbor::encode(&native_value(&record)?,Default::default())?;
                 let record_hash=writer.put(ChunkKind::OBJECT,&raw)?;
                 table=table.insert(&mut writer,&original.key(),record_hash)?;
-                roots.push(Edge{target:ChunkRef{digest:record_hash,kind:ChunkKind::OBJECT,raw_bytes:raw.len()as u64},
-                    class:DependencyClass::Operative,scope:name.into()});
+                if rooted{
+                    roots.push(Edge{target:ChunkRef{digest:record_hash,kind:ChunkKind::OBJECT,raw_bytes:raw.len()as u64},
+                        class:DependencyClass::Operative,scope:name.into()});
+                }
             }
             manifest.semantic_roots.insert("objects".into(),table.root.ok_or("fixture task index")?);
             let wire=neutral::cbor::encode(&native_value(&json!({"schema":CONTRACT,"operation":name}))?,Default::default())?;
@@ -415,6 +504,79 @@ mod tests {
         let wire=std::fs::read(path)?;
         Ok(json!({"path":path,"profile":role.to_string(),"namespace":namespace.to_string(),"revision":rev.to_string(),
             "sha256":hex(&Sha256::digest(&wire)),"bytes":wire.len(),"manifestChunk":commit.manifest_digest.to_string()}))
+    }
+
+    #[test]
+    fn e09_requires_current_dual_approval_for_exact_embedded_creator_originals()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let base=dir.path().canonicalize()?;
+        let (receiver,carrier,issuer)=(NamespaceId::mint()?,NamespaceId::mint()?,NamespaceId::mint()?);
+        let (runtime,author,reviewer)=(new_signer()?,new_signer()?,new_signer()?);
+        let mut trust=TrustedKeys::default();
+        for (ns,signer) in [(receiver,&runtime),(carrier,&author),(issuer,&reviewer)]{
+            trust.keys.insert(ns,BTreeSet::from([signer.verifying_key().to_bytes()]));
+        }
+        let receiver_path=base.join("creator.asterion");
+        let e=issue(&receiver_path,Profile::Executable(9),receiver,&runtime,&trust,None,None)?;
+        let task=SemanticId::mint(carrier)?;
+        let ids=[SemanticId::mint(carrier)?,SemanticId::mint(carrier)?,SemanticId::mint(carrier)?];
+        let raw:[&[u8];3]=[b"test source one",b"test source two",b"test source three"];
+        let originals=ids.iter().zip(raw).map(|(id,bytes)|json!({
+            "object":id.to_string(),"bytes":bytes.len(),"mime":"image/png","sha256":hex(&Sha256::digest(bytes))
+        })).collect::<Vec<_>>();
+        let mut resources=ids.iter().zip(raw).map(|(id,bytes)|(id,bytes,"image/png",true)).collect::<Vec<_>>();
+        let project="776a5d34-dd0f-46a1-a833-8c515f75573c";
+        let auth=json!({"schema":SCHEMA,"purpose":"run","issuer":issuer.to_string(),"epoch":2,
+            "notBefore":10,"expiresAt":20,"carrier":{"profile":"K03","namespace":carrier.to_string(),
+                "object":task.to_string()},"receiver":{"profile":"E09","namespace":e["namespace"],
+                "revision":e["revision"],"sha256":e["sha256"]},"project":project,"sources":[],
+            "request":{"derivative":"K03","instruction":"Use these exact compositions","originals":originals}});
+        let signed=|body:&Value|->Result<Value>{Ok(json!({"body":body,
+            "proof":sign(DOMAIN,body,&reviewer)?,"receiverApproval":sign(RECEIVER_DOMAIN,body,&runtime)?}))};
+        let operation="nexus.task.e09/1";
+        let path=base.join("knowledge.asterion");
+        let pin=issue_with_resources(&path,Profile::Knowledge(3),carrier,&author,&trust,
+            Some((operation,&task,signed(&auth)?)),&resources)?;
+        let options=json!({"trustedKeys":{receiver.to_string():[hex(&runtime.verifying_key().to_bytes())],
+            carrier.to_string():[hex(&author.verifying_key().to_bytes())],
+            issuer.to_string():[hex(&reviewer.verifying_key().to_bytes())]},
+            "compute":true,"edit":false,"revision":e["revision"],"preservedBaselineSha256":e["sha256"],
+            "observedTime":15,"minimumEpochs":{issuer.to_string():2}});
+        let q=json!({"method":"nexusSignedTask","expected":e["revision"],"project":project,"carrier":pin});
+        let mut session=NativeSession::open(&receiver_path,&options)?;
+        let cancel=Arc::new(AtomicBool::new(false));
+        let result=session.request(&q,cancel.clone())?;
+        assert_eq!(result["body"],auth);
+        assert!(result["carrier"].get("path").is_none());
+
+        // Reissuing the carrier without an operative closure edge does not
+        // change its namespace or approvals, but cannot supply that input.
+        resources[1].3=false;
+        let without_root=issue_with_resources(&base.join("unrooted.asterion"),Profile::Knowledge(3),
+            carrier,&author,&trust,Some((operation,&task,signed(&auth)?)),&resources)?;
+        let mut changed=q.clone();changed["carrier"]=without_root;
+        assert!(session.request(&changed,cancel.clone()).unwrap_err().to_string().contains("operation closure"));
+        resources[1].3=true;
+
+        let mut payload=signed(&auth)?;
+        payload["receiverApproval"]=sign(DOMAIN,&auth,&runtime)?;
+        let wrong_approval=issue_with_resources(&base.join("incorrect-approval.asterion"),Profile::Knowledge(3),
+            carrier,&author,&trust,Some((operation,&task,payload)),&resources)?;
+        let mut changed=q.clone();changed["carrier"]=wrong_approval;
+        assert!(session.request(&changed,cancel.clone()).is_err());
+        let mut replaced=auth.clone();replaced["request"]["originals"][1]["sha256"]=json!("a".repeat(64));
+        let wrong_body=issue_with_resources(&base.join("wrong-original.asterion"),Profile::Knowledge(3),
+            carrier,&author,&trust,Some((operation,&task,signed(&replaced)?)),&resources)?;
+        let mut changed=q.clone();changed["carrier"]=wrong_body;
+        assert!(session.request(&changed,cancel.clone()).unwrap_err().to_string().contains("original has changed"));
+        let mut expired=options.clone();expired["observedTime"]=json!(20);
+        assert!(NativeSession::open(&receiver_path,&expired)?.request(&q,cancel.clone()).is_err());
+        for derivative in ["K01","K07","E09"]{
+            let mut r=auth["request"].clone();
+            r["derivative"]=json!(derivative);
+            assert!(typed(9,&r,&[],carrier).is_err());
+        }
+        Ok(())
     }
 
     #[test]

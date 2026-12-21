@@ -107,3 +107,47 @@ class SignedTaskAuthoring(TestCase):
         plan["request"]["revisionOf"]["file"] = "../output-0.txt"
         with self.assertRaises(ValueError):
             statement_fingerprint(plan)
+
+    def test_exact_creator_sequence_and_closure_keep_both_authorities(self):
+        plan = body()
+        plan["receiver"]["profile"] = "E09"
+        plan["carrier"]["profile"] = "K03"
+        originals = [{"object": PUBLISHER + f":12345678-5000-4000-8000-{i:012d}",
+                      "sha256": f"{i:064x}", "bytes": 369 + i, "mime": "image/png"}
+                     for i in range(1, 7)]
+        plan["request"] = {"derivative": "K03", "instruction": "Compare these authorized compositions.",
+                           "originals": originals[:3]}
+        approver, owner = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+        first, second = sign(approver, statement_fingerprint(plan)), sign(owner, receiver_fingerprint(plan))
+        fragment = export_fragment(plan, first, second)
+        export = fragment["exports"]["nexus.task.e09/1"]
+        self.assertEqual(export["closureRoots"], [{"id": item["object"]} for item in originals[:3]])
+        changed = deepcopy(plan)
+        changed["request"]["originals"].reverse()
+        with self.assertRaises(InvalidSignature):
+            owner.public_key().verify(bytes.fromhex(second["signature"]), receiver_fingerprint(changed).encode("ascii"))
+        for changes in ({"derivative": "K01"}, {"derivative": "K07"}, {"target": RECEIVER},
+                        {"originals": originals[:2]}, {"originals": originals[:2]+[originals[0]]},
+                        {"originals": originals[:2]+[dict(originals[2], sha256=originals[0]["sha256"])]},
+                        {"originals": originals[:2]+[dict(originals[2], object=ISSUER+originals[2]["object"][36:])]},
+                        {"originals": originals[:2]+[dict(originals[2], mime="audio/wav")]},
+                        {"originals": originals[:2]+[dict(originals[2], bytes=2**63)]}):
+            changed = deepcopy(plan)
+            changed["request"].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                statement_fingerprint(changed)
+        changed = deepcopy(plan)
+        changed["sources"] = [{"role": "conditioning"}]
+        with self.assertRaises(ValueError):
+            statement_fingerprint(changed)
+        for profile in ("K02", "K04", "K05", "K06"):
+            other = deepcopy(plan)
+            req = other["request"]
+            req["derivative"] = profile
+            if profile == "K05":
+                req.update(artist="Approved artist", originals=[dict(row, mime="audio/wav") for row in originals])
+            elif profile == "K06":
+                req.update(fps=24, originals=originals[:4])
+            elif profile == "K02":
+                req["originals"] = originals
+            self.assertEqual(len(statement_fingerprint(other)), 64)
