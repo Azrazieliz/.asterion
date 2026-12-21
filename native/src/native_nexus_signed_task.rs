@@ -43,7 +43,8 @@ fn compatible(n: u8, role: &str) -> bool {
         1|2|7=>matches!(role,"K01"|"K02"|"K03"|"K04"),
         3=>matches!(role,"K02"|"K03"|"K04"),
         4=>matches!(role,"K01"|"K02"|"K03"|"K04"|"K06"),
-        8=>role=="K01",
+        5=>role=="K05",
+        6|8=>role=="K01",
         _=>false,
     }
 }
@@ -57,6 +58,20 @@ fn source(v: &Value,n:u8)->Result<NamespaceId> {
 fn text(v:&Value,max:usize)->Result<()> {
     let s=v.as_str().ok_or("E_TYPE: authored signed text required")?;
     if s.trim().is_empty()||s.len()>max||s.contains('\0'){return Err("E_TYPE: bounded authored task text required".into());}
+    Ok(())
+}
+fn line(v:&Value,max:usize)->Result<()> {
+    text(v,max)?;
+    let s=v.as_str().ok_or("E_TYPE: exact signed line")?;
+    if s.trim()!=s||s.chars().any(|c|c.is_control()||matches!(c,'\u{2028}'|'\u{2029}')){
+        return Err("E_TYPE: signed line cannot be trimmed or split".into());
+    }
+    Ok(())
+}
+fn integer(v:&Value,min:u64,max:u64)->Result<()> {
+    if !v.as_u64().is_some_and(|n|(min..=max).contains(&n)){
+        return Err("E_SHAPE: whole signed audio clock required".into());
+    }
     Ok(())
 }
 fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
@@ -76,6 +91,35 @@ fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
         },
         // Animation's managed adapter validates the exact existing take shape.
         4=>{if !q.is_object(){return Err("E_TYPE: authored Animation task record".into());}},
+        5=>{
+            exact(q,&["instruction","score","bpm","beats","bars","seed"])?;
+            text(&q["instruction"],16<<10)?;line(&q["seed"],256)?;
+            if !sources.is_empty(){return Err("E_SCOPE: external Artist conditioning is not approved by this Sound task route".into());}
+            let score=q["score"].as_array().filter(|a|(1..=128).contains(&a.len()))
+                .ok_or("E_SHAPE: signed Sound score sections")?;
+            for section in score{
+                line(section,16<<10)?;
+                if section.as_str().is_some_and(|s|s.contains('|')){
+                    return Err("E_TYPE: exact fixed Sound section, not alternate notation".into());
+                }
+            }
+            integer(&q["bpm"],30,300)?;integer(&q["beats"],1,16)?;integer(&q["bars"],1,128)?;
+        },
+        6=>{
+            exact(q,&["phrases","pauseMs","seed"])?;
+            integer(&q["pauseMs"],0,5000)?;line(&q["seed"],256)?;
+            if sources.len()!=1||sources[0]["role"]!="voice-evidence"{
+                return Err("E_SCOPE: one explicit exact independently retained Voice evidence file required".into());
+            }
+            let phrases=q["phrases"].as_array().filter(|a|(1..=1024).contains(&a.len()))
+                .ok_or("E_SHAPE: explicit signed Voice phrase order")?;
+            let mut extent=phrases.len()-1;
+            for phrase in phrases{
+                line(phrase,131072)?;
+                extent+=phrase.as_str().ok_or("E_TYPE: exact Voice phrase")?.len();
+                if extent>131072{return Err("E_LIMIT: signed Voice text capacity".into());}
+            }
+        },
         7=>{
             exact(q,&["instruction","continuations"])?;
             text(&q["instruction"],16<<10)?;
@@ -145,7 +189,7 @@ impl NativeSession {
             return Err("E_PERMISSION: current signed read-only receiver is required".into());
         }
         let receiver=&self.source.reader.manifest().manifest;
-        let Some(Profile::Executable(n @ (1|2|3|4|7|8)))=receiver.profile else {
+        let Some(Profile::Executable(n @ (1..=8)))=receiver.profile else {
             return Err("E_SCOPE: receiver has no ordinary signed task contract".into());
         };
         let receiver_sha=self.source.reader.preserved_sha256().ok_or("E_PERMISSION: preserved receiver required")?;
@@ -234,7 +278,8 @@ impl NativeSession {
             for entry in entries {
                 b.branch()?;
                 exact(entry,&["role","profile","namespace","revision","sha256","bytes","manifestChunk"])?;
-                if entry["role"]!="conditioning"||!seen.insert(source(entry,n)?){
+                let role=if n==6{"voice-evidence"}else{"conditioning"};
+                if entry["role"]!=role||!seen.insert(source(entry,n)?){
                     return Err("E_SCOPE: incompatible or ambiguous signed task source".into());
                 }
             }
@@ -376,6 +421,9 @@ mod tests {
                 "name":"Ephemeral exact signed take","fps":29,"seed":"fixture-7","knowledge":[],"recall":0.25,
                 "shots":[{"id":"a0000000-0000-4000-8000-000000000102","instruction":"One held view","frames":7,
                     "from":[0,0,1,0,0,0,90],"to":[0,0,1,0,0,0,90],"ease":false}]})),
+            (5,Profile::Knowledge(5),json!({"instruction":"Compose two wind phrases",
+                "score":["One held low note","Rising response"],"bpm":84,"beats":3,"bars":2,"seed":"exact-5"})),
+            (6,Profile::Knowledge(1),json!({"phrases":["North | east.","End here."],"pauseMs":180,"seed":"exact-6"})),
             (7,Profile::Knowledge(2),json!({"instruction":"Use literal words","continuations":[]})),
             (8,Profile::Knowledge(1),json!({"instruction":"Identify the visible original",
                 "original":{"object":original.to_string(),"sha256":hex(&Sha256::digest(png)),
@@ -384,10 +432,14 @@ mod tests {
             let p=base.join(format!("receiving-{n}.asterion"));
             let e=issue(&p,Profile::Executable(n),receiver,&runtime,&trust,None,None)?;
             let task=SemanticId::mint(carrier)?;
+            let voice=NamespaceId::mint()?;
+            let scope=if n==6{json!([{"role":"voice-evidence","profile":"K01","namespace":voice.to_string(),
+                "revision":"a".repeat(64),"sha256":"b".repeat(64),"bytes":4106,"manifestChunk":"c".repeat(64)}])}
+                else{json!([])};
             let auth=json!({"schema":SCHEMA,"purpose":"run","issuer":issuer.to_string(),"epoch":2,
                 "notBefore":10,"expiresAt":20,"carrier":{"profile":profile.to_string(),"namespace":carrier.to_string(),
                     "object":task.to_string()},"receiver":{"profile":e["profile"],"namespace":e["namespace"],
-                    "revision":e["revision"],"sha256":e["sha256"]},"project":"","sources":[],"request":wire});
+                    "revision":e["revision"],"sha256":e["sha256"]}, "project":"","sources":scope,"request":wire});
             let proof=sign(DOMAIN,&auth,&reviewer)?;
             let approval=sign(RECEIVER_DOMAIN,&auth,&runtime)?;
             let options=json!({"trustedKeys":{receiver.to_string():[hex(&runtime.verifying_key().to_bytes())],
@@ -409,7 +461,22 @@ mod tests {
             assert_eq!(approved["taskDigest"],operative::digest(DOMAIN,&auth)?);
             assert_eq!(approved["carrier"]["sha256"],pin["sha256"]);
             assert!(approved["carrier"].get("path").is_none());
-            if n==4{println!("NEXUS_RECOVERED_E04_READBACK {approved}");}
+            if matches!(n,4..=6){println!("NEXUS_RECOVERED_E{n:02}_READBACK {approved}");}
+            if matches!(n,5|6){
+                let mut bad=wire.clone();
+                bad.as_object_mut().unwrap().remove("seed");
+                assert!(typed(n,&bad,auth["sources"].as_array().unwrap(),carrier).is_err());
+                if n==5 {
+                    let mut bad=wire.clone();bad["bpm"]=json!(84.5);
+                    assert!(typed(n,&bad,&[],carrier).is_err());
+                    let mut bad=wire.clone();bad["score"]=json!(["One | second"]);
+                    assert!(typed(n,&bad,&[],carrier).is_err());
+                }else {
+                    assert!(typed(n,&wire,&[],carrier).is_err());
+                    let mut bad=wire.clone();bad["phrases"]=json!(["One\nsecond"]);
+                    assert!(typed(n,&bad,auth["sources"].as_array().unwrap(),carrier).is_err());
+                }
+            }
 
             for (negative,payload) in [
                 ("no-owner",json!({"body":auth,"proof":proof})),
