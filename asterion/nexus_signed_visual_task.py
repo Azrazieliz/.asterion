@@ -1,0 +1,162 @@
+"""Offline integer/string task authoring for E01, E02, E03, E07 and E08.
+
+This prepares fragments for an existing owner-authorized nativeConstruct
+request, not a package, signature, admission policy, or publication. The
+independent issuer and actual current receiver owner sign different domain
+fingerprints of the same body. The separate carrier publisher commits the
+record/export. Native still verifies the actual live role, trust and bytes.
+"""
+from hashlib import sha256
+import json
+import re
+from unicodedata import normalize
+
+DOMAIN = b"nexus-signed-task/1"
+RECEIVER_DOMAIN = b"nexus-receiver-task-approval/1"
+SCHEMA = "nexus.signed-task/1"
+PIN = {"profile", "namespace", "revision", "sha256", "bytes", "manifestChunk"}
+ROLES = {
+    "E01": {"K01", "K02", "K03", "K04"},
+    "E02": {"K01", "K02", "K03", "K04"},
+    "E03": {"K02", "K03", "K04"},
+    "E07": {"K01", "K02", "K03", "K04"},
+    "E08": {"K01"},
+}
+HEX = r"[0-9a-f]{64}"
+UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+U64 = 2**64 - 1
+
+
+def exact(value, fields):
+    if type(value) is not dict or set(value) != set(fields):
+        raise ValueError("Exact signed task fields required")
+
+
+def matches(pattern, value):
+    if type(value) is not str or not re.fullmatch(pattern, value):
+        raise ValueError("Canonical signed task identity required")
+    return value
+
+
+def positive(value, lower=1):
+    if type(value) is not int or not lower <= value <= U64:
+        raise ValueError("Exact signed task integer required")
+    return value
+
+
+def authored(value, ceiling=16 << 10):
+    if (type(value) is not str or not value.strip() or "\0" in value or
+            normalize("NFC", value) != value or len(value.encode("utf-8")) > ceiling):
+        raise ValueError("Bounded exact authored task text required")
+
+
+def _body(body):
+    exact(body, ("schema", "purpose", "issuer", "epoch", "notBefore", "expiresAt",
+                 "carrier", "receiver", "project", "sources", "request"))
+    carrier, receiver, request = (body[name] for name in ("carrier", "receiver", "request"))
+    exact(carrier, ("profile", "namespace", "object"))
+    exact(receiver, ("profile", "namespace", "revision", "sha256"))
+    role = receiver["profile"]
+    ns = matches(UUID, carrier["namespace"])
+    target = matches(UUID, receiver["namespace"])
+    issuer = matches(UUID, body["issuer"])
+    matches(re.escape(ns + ":") + UUID, carrier["object"])
+    if len({ns, target, issuer}) != 3:
+        raise ValueError("Task carrier, tool and independent approver must differ")
+    if body["schema"] != SCHEMA or body["purpose"] != "run" or carrier["profile"] not in ROLES.get(role, set()):
+        raise ValueError("Unsupported signed task scope")
+    for field in ("revision", "sha256"):
+        matches(HEX, receiver[field])
+    if body["project"] != "":
+        matches(UUID, body["project"])
+    positive(body["epoch"], 0)
+    start = positive(body["notBefore"], 0)
+    positive(body["expiresAt"], start + 1)
+    sources = body["sources"]
+    if type(sources) is not list or len(sources) > (0 if role in {"E03", "E08"} else 256):
+        raise ValueError("Unsupported signed task source roster")
+    seen = {ns, target}
+    for source in sources:
+        exact(source, PIN | {"role"})
+        source_ns = matches(UUID, source["namespace"])
+        if source["role"] != "conditioning" or source["profile"] not in ROLES[role] or source_ns in seen:
+            raise ValueError("Ambiguous or incompatible source")
+        seen.add(source_ns)
+        positive(source["bytes"])
+        for field in ("revision", "sha256", "manifestChunk"):
+            matches(HEX, source[field])
+    if role == "E03":
+        exact(request, ("instruction", "construction"))
+        authored(request["construction"])
+    elif role == "E07":
+        exact(request, ("instruction", "continuations"))
+        if type(request["continuations"]) is not list:
+            raise ValueError("Exact continuation array required")
+        for text in request["continuations"]:
+            authored(text)
+    elif role == "E08":
+        exact(request, ("instruction", "original"))
+        original = request["original"]
+        exact(original, ("object", "sha256", "bytes", "mime"))
+        matches(re.escape(ns + ":") + UUID, original["object"])
+        matches(HEX, original["sha256"])
+        positive(original["bytes"])
+        if original["mime"] not in {"image/png", "image/jpeg", "image/webp"}:
+            raise ValueError("Compatible exact image original required")
+    else:
+        exact(request, ("instruction", "width", "height", "seed"))
+        if positive(request["width"], 16) * positive(request["height"], 16) > (2**31 - 1) // 4:
+            raise ValueError("Image dimensions exceed the existing RGBA address boundary")
+        authored(request["seed"], 256)
+    authored(request["instruction"])
+    return role
+
+
+def _fingerprint(body, domain):
+    _body(body)
+    data = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(data) > 160 << 10:
+        raise ValueError("Signed task statement too large")
+    return sha256(b"ASTERION/request/v1\0" + len(domain).to_bytes(8, "little") + domain +
+                  len(data).to_bytes(8, "little") + data).hexdigest()
+
+
+def statement_fingerprint(body):
+    """The independent approval signs this lower-case ASCII digest."""
+    return _fingerprint(body, DOMAIN)
+
+
+def receiver_fingerprint(body):
+    """The current receiver owner countersigns this distinct ASCII digest."""
+    return _fingerprint(body, RECEIVER_DOMAIN)
+
+
+def export_fragment(body, proof, receiver_approval):
+    """Return one exact record, typed contract and export for nativeConstruct."""
+    role = _body(body)
+    statement_fingerprint(body)
+    for evidence in (proof, receiver_approval):
+        exact(evidence, ("publicKey", "signature"))
+        matches(HEX, evidence["publicKey"])
+        matches(r"[0-9a-f]{128}", evidence["signature"])
+    if proof["publicKey"] == receiver_approval["publicKey"]:
+        raise ValueError("Independent and receiver approvals cannot use the same key")
+    operation = f"nexus.task.{role.lower()}/1"
+    object_id = body["carrier"]["object"]
+    # Fixed deterministic CBOR map with text keys ordered by encoded length.
+    def encoded(value):
+        raw = value.encode("ascii")
+        return (bytes([0x60 + len(raw)]) if len(raw) < 24 else bytes([0x78, len(raw)])) + raw
+
+    wire = b"\xa2" + encoded("schema") + encoded("nexus.signed-task-export/1") + encoded("operation") + encoded(operation)
+    domain = b"chunk/v1/" + (6).to_bytes(2, "little")
+    key = sha256(b"ASTERION\0SHA256\0" + len(domain).to_bytes(8, "little") + domain +
+                 len(wire).to_bytes(8, "little") + wire).hexdigest()
+    payload = json.loads(json.dumps({"body": body, "proof": proof, "receiverApproval": receiver_approval},
+                                    ensure_ascii=False))
+    return {"records": {"objects": {object_id: {"id": object_id, "kind": "Object",
+                                               "type": "nexus:signed-task", "payload": payload}}},
+            "chunks": [{"kind": 6, "bytes": list(wire), "expectedDigest": key,
+                        "expectedSha256": sha256(wire).hexdigest()}],
+            "exports": {operation: {"object": object_id, "contract": key,
+                                    "policy": {"method": "nexusSignedTask", "purpose": "run"}}}}

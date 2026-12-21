@@ -1,0 +1,467 @@
+//! Host-only ordinary tasks. Trust in a Knowledge publisher authorizes opening
+//! the package, not running an instruction on another tool. Both an independent
+//! issuer and the actual current receiver owner must sign the exact statement.
+use super::*;
+use neutral::closure::Closure;
+
+const DOMAIN: &str = "nexus-signed-task/1";
+const RECEIVER_DOMAIN: &str = "nexus-receiver-task-approval/1";
+const SCHEMA: &str = "nexus.signed-task/1";
+const CONTRACT: &str = "nexus.signed-task-export/1";
+const MAX_RECORD: u64 = 256 << 10;
+const PIN: &[&str] = &["profile", "namespace", "revision", "sha256", "bytes", "manifestChunk"];
+
+fn exact(value: &Value, fields: &[&str]) -> Result<()> {
+    if !value.as_object().is_some_and(|v| v.len() == fields.len() &&
+        fields.iter().all(|field| v.contains_key(*field))) {
+        return Err("E_TYPE: exact signed task fields required".into());
+    }
+    Ok(())
+}
+fn digest(value: &Value, key: &str) -> Result<Digest> {
+    let v = operative::field(value, key)?;
+    let parsed = Digest::from_str(v)?;
+    if parsed.to_string() != v { return Err("E_TYPE: canonical signed task digest".into()); }
+    Ok(parsed)
+}
+fn namespace(value: &Value, key: &str) -> Result<NamespaceId> {
+    let v = operative::field(value, key)?;
+    let parsed = NamespaceId::from_str(v)?;
+    if parsed.to_string() != v { return Err("E_TYPE: canonical signed task namespace".into()); }
+    Ok(parsed)
+}
+fn project(value: &Value) -> Result<&str> {
+    let s = value.as_str().ok_or("E_TYPE: exact signed task project")?;
+    if !s.is_empty() && (s.len()!=36 || !s.bytes().enumerate().all(|(i,c)|
+        if matches!(i,8|13|18|23) { c==b'-' } else { c.is_ascii_digit()||matches!(c,b'a'..=b'f') })) {
+        return Err("E_TYPE: canonical signed task project".into());
+    }
+    Ok(s)
+}
+fn compatible(n: u8, role: &str) -> bool {
+    match n {
+        1|2|7=>matches!(role,"K01"|"K02"|"K03"|"K04"),
+        3=>matches!(role,"K02"|"K03"|"K04"),
+        4=>matches!(role,"K01"|"K02"|"K03"|"K04"|"K06"),
+        8=>role=="K01",
+        _=>false,
+    }
+}
+fn source(v: &Value,n:u8)->Result<NamespaceId> {
+    if !compatible(n,operative::field(v,"profile")?)||!v["bytes"].as_u64().is_some_and(|n|n>0){
+        return Err("E_SCOPE: exact compatible Knowledge source required".into());
+    }
+    for field in ["revision","sha256","manifestChunk"]{digest(v,field)?;}
+    namespace(v,"namespace")
+}
+fn text(v:&Value,max:usize)->Result<()> {
+    let s=v.as_str().ok_or("E_TYPE: authored signed text required")?;
+    if s.trim().is_empty()||s.len()>max||s.contains('\0'){return Err("E_TYPE: bounded authored task text required".into());}
+    Ok(())
+}
+fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
+    match n{
+        1|2=>{
+            exact(q,&["instruction","width","height","seed"])?;
+            text(&q["instruction"],16<<10)?;text(&q["seed"],256)?;
+            let dimension=|key:&str|q[key].as_u64().filter(|n|*n>=16).ok_or("E_SHAPE: image task dimensions");
+            if dimension("width")?.checked_mul(dimension("height")?).is_none_or(|n|n>i32::MAX as u64/4){
+                return Err("E_SHAPE: image task exceeds RGBA addressing".into());
+            }
+        },
+        3=>{
+            exact(q,&["instruction","construction"])?;
+            text(&q["instruction"],16<<10)?;text(&q["construction"],16<<10)?;
+            if sources.len()>6{return Err("E_SCOPE: signed Geometry operator capacity".into());}
+        },
+        // Animation's managed adapter validates the exact existing take shape.
+        4=>{if !q.is_object(){return Err("E_TYPE: authored Animation task record".into());}},
+        7=>{
+            exact(q,&["instruction","continuations"])?;
+            text(&q["instruction"],16<<10)?;
+            for item in q["continuations"].as_array().ok_or("E_TYPE: exact continuation order")?{text(item,16<<10)?;}
+        },
+        8=>{
+            exact(q,&["instruction","original"])?;text(&q["instruction"],16<<10)?;
+            let original=&q["original"];
+            exact(original,&["object","sha256","bytes","mime"])?;
+            let name=operative::field(original,"object")?;
+            let id=SemanticId::from_str(name)?;
+            digest(original,"sha256")?;
+            if !sources.is_empty()||id.namespace!=carrier||id.to_string()!=name||
+                !original["bytes"].as_u64().is_some_and(|n|n>0)||
+                !matches!(original["mime"].as_str(),Some("image/png"|"image/jpeg"|"image/webp")){
+                return Err("E_SCOPE: signed Identification requires one exact image embedded in its K01 carrier".into());
+            }
+        },
+        _=>return Err("E_SCOPE: no ordinary task contract for this tool".into()),
+    }
+    Ok(())
+}
+fn authorizations(s:&NativeSession,carrier:&PackageSnapshot,body:&Value,payload:&Value,b:&mut Budget<'_>)->Result<String>{
+    let issuer=namespace(body,"issuer")?;
+    let publisher=carrier.reader.manifest().manifest.namespace;
+    let receiver=s.source.reader.manifest().manifest.namespace;
+    let proof=&payload["proof"];
+    let receiver_proof=&payload["receiverApproval"];
+    for proof in [proof,receiver_proof]{exact(proof,&["publicKey","signature"])?;}
+    let key=decode_hex::<32>(operative::field(proof,"publicKey")?)?;
+    let owner_key=decode_hex::<32>(operative::field(receiver_proof,"publicKey")?)?;
+    let epoch=body["epoch"].as_u64().ok_or("E_TYPE: signed task issuer epoch")?;
+    let start=body["notBefore"].as_u64().ok_or("E_TYPE: task validity start")?;
+    let end=body["expiresAt"].as_u64().ok_or("E_TYPE: task validity end")?;
+    let receiver_signatures=&s.source.reader.manifest().signatures;
+    if issuer==publisher||issuer==receiver||key==owner_key||
+        s.trust.keys.get(&publisher).is_some_and(|keys|keys.contains(&key))||
+        s.trust.keys.get(&receiver).is_some_and(|keys|keys.contains(&key))||
+        receiver_signatures.iter().any(|signer|signer.key==key)||
+        carrier.reader.manifest().signatures.iter().any(|signer|signer.key==key)||
+        epoch<s.trust.minimum_epoch.get(&issuer).copied().unwrap_or_default()||!(start<=s.now&&s.now<end){
+        return Err("E_AUTHORITY: independent current task issuer required".into());
+    }
+    if !receiver_signatures.iter().any(|signer|signer.key==owner_key){
+        return Err("E_AUTHORITY: exact task lacks its receiver owner's countersignature".into());
+    }
+    b.charge(6_400_000,0)?;
+    let statement=verify_statement(&s.trust,&issuer.to_string(),DOMAIN,body,proof)?;
+    b.charge(6_400_000,0)?;
+    verify_statement(&s.trust,s.source.namespace(),RECEIVER_DOMAIN,body,receiver_proof)?;
+    Ok(statement)
+}
+struct Admitted {
+    carrier:PackageSnapshot,
+    response:Value,
+}
+impl NativeSession {
+    pub(super) fn nexus_signed_task(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        self.admit_signed_task(q,b).map(|admitted|admitted.response)
+    }
+
+    fn admit_signed_task(&self,q:&Value,b:&mut Budget<'_>)->Result<Admitted>{
+        let fields=q.as_object().ok_or("E_TYPE: signed task host request")?;
+        if fields.keys().any(|k|!matches!(k.as_str(),"method"|"expected"|"project"|"carrier"|"budget"))||
+            q["method"]!="nexusSignedTask"||!self.compute||self.edit||self.output_only||
+            self.source.reader.authority()!=AuthorityState::Authorized||q["expected"]!=self.source.revision(){
+            return Err("E_PERMISSION: current signed read-only receiver is required".into());
+        }
+        let receiver=&self.source.reader.manifest().manifest;
+        let Some(Profile::Executable(n @ (1|2|3|4|7|8)))=receiver.profile else {
+            return Err("E_SCOPE: receiver has no ordinary signed task contract".into());
+        };
+        let receiver_sha=self.source.reader.preserved_sha256().ok_or("E_PERMISSION: preserved receiver required")?;
+        let project_id=project(&q["project"])?;
+        let carrier=&q["carrier"];
+        exact(carrier,&["path","profile","namespace","revision","sha256","bytes","manifestChunk"])?;
+        let carrier_ns=source(carrier,n)?;
+        if carrier_ns==receiver.namespace{return Err("E_SCOPE: task Knowledge and receiver are distinct".into());}
+        let carrier_role=operative::field(carrier,"profile")?;
+        let path=Path::new(operative::field(carrier,"path")?);
+        if !path.is_absolute()||path.canonicalize()?.as_path()!=path||!std::fs::symlink_metadata(path)?.is_file(){
+            return Err("E_PATH: held private task Knowledge file required".into());
+        }
+        let memory=self.available_memory()?.min(b.limits.memory_bytes);
+        let opening=memory/2;
+        let revision=digest(carrier,"revision")?;let sha=digest(carrier,"sha256")?;
+        let reader=b.with_memory_cap(opening,|b|
+            crate::native_open::reader_preserved(path,edit::read_limits(opening)?,revision,sha,&self.trust,b))?;
+        let manifest=&reader.manifest().manifest;
+        if manifest.namespace!=carrier_ns||manifest.profile!=Some(Profile::parse(carrier_role)?)||
+            reader.commit().manifest_digest!=digest(carrier,"manifestChunk")?||
+            reader.recovery().physical_bytes!=carrier["bytes"].as_u64().ok_or("E_TYPE: carrier extent")?{
+            return Err("E_BINDING: exact signed task Knowledge changed".into());
+        }
+        let role=format!("nexus.task.e{n:02}/1");
+        let export=manifest.exports.get(&role).cloned().ok_or("E_UNAVAILABLE: no approved task export for this tool")?;
+        let object=export.object.to_string();
+        let contract=neutral::cbor::encode(&native_value(&json!({"schema":CONTRACT,"operation":role}))?,Default::default())?;
+        if export.contract!=Digest::chunk(ChunkKind::NATIVE,&contract)||
+            export.policy!=native_value(&json!({"method":"nexusSignedTask","purpose":"run"}))?{
+            return Err("E_BINDING: signed task export contract changed".into());
+        }
+        let available=memory.checked_sub(reader.resident_bytes()?).filter(|m|*m>=65536)
+            .ok_or("E_RESOURCE_EXHAUSTED: signed task residency")?;
+        let snapshot=PackageSnapshot::new(Arc::new(reader));
+        let response=b.with_memory_cap(available,|b|{
+            let contract_ref=snapshot.reader.reference(export.contract)?;
+            if contract_ref.kind!=ChunkKind::NATIVE||contract_ref.raw_bytes!=contract.len()as u64 {
+                return Err("E_INTEGRITY: signed task contract bytes are unavailable".into());
+            }
+            b.charge(contract_ref.raw_bytes.saturating_mul(16),contract_ref.raw_bytes)?;
+            let chunk=snapshot.reader.get_bounded(contract_ref.digest,available/2,b.cancellation())?;
+            contract_ref.verify(&chunk)?;
+            if chunk.bytes!=contract{return Err("E_INTEGRITY: signed task contract bytes changed".into());}
+            let reference=snapshot.reader.reference(export.closure)?;
+            let index=snapshot.index("objects");
+            let hash={
+                let cancel=b.cancellation();
+                let maximum=usize::try_from(b.limits.work.saturating_sub(b.work))?;
+                let store=snapshot.reader.checked(|ref_|{
+                    b.charge(ref_.raw_bytes.div_ceil(64)+1,ref_.raw_bytes)?;
+                    Ok(available/2)
+                },cancel);
+                snapshot.reader.verify_semantic_index("objects",&store,maximum,usize::try_from(available/2)?,cancel)?;
+                index.get(&store,&export.object.key())?.ok_or("E_INTEGRITY: task absent from committed semantic index")?
+            };
+            if reference.kind!=ChunkKind::CLOSURE||reference.raw_bytes>MAX_RECORD||reference.raw_bytes>available/8||
+                snapshot.reader.reference(hash)?.raw_bytes>MAX_RECORD{
+                return Err("E_RESOURCE_EXHAUSTED: bounded signed task/closure".into());
+            }
+            b.charge(reference.raw_bytes.saturating_mul(16),reference.raw_bytes)?;
+            let chunk=snapshot.reader.get_bounded(reference.digest,available/2,b.cancellation())?;
+            reference.verify(&chunk)?;
+            let closure=Closure::from_bytes_bounded(&chunk.bytes,available/2)?;
+            if closure.operation!=role||!closure.roots.iter().any(|edge|edge.target.digest==hash&&
+                edge.target.kind==ChunkKind::OBJECT&&edge.scope==role&&edge.class==neutral::identity::DependencyClass::Operative){
+                return Err("E_INTEGRITY: exact task absent from signed operation closure".into());
+            }
+            drop(closure);drop(chunk);
+            let record=snapshot.decode_record(ChunkKind::OBJECT,&object,hash,b)?;
+            if record["kind"]!="Object"||record["type"]!="nexus:signed-task"{
+                return Err("E_TYPE: ordinary signed task object required".into());
+            }
+            let payload=&record["payload"];let body=&payload["body"];
+            b.charge(crate::native_program::value_bytes(payload,available/8,0)?.saturating_mul(16),0)?;
+            exact(payload,&["body","proof","receiverApproval"])?;
+            exact(body,&["schema","purpose","issuer","epoch","notBefore","expiresAt","carrier","receiver","project","sources","request"])?;
+            if body["schema"]!=SCHEMA||body["purpose"]!="run"||body["project"]!=project_id||
+                body["carrier"]!=json!({"profile":carrier_role,"namespace":snapshot.namespace(),"object":object})||
+                body["receiver"]!=json!({"profile":format!("E{n:02}"),"namespace":self.source.namespace(),
+                    "revision":self.source.revision(),"sha256":receiver_sha.to_string()}){
+                return Err("E_BINDING: signed task is not approved for this exact receiver, project and Knowledge".into());
+            }
+            let entries=body["sources"].as_array().filter(|a|a.len()<=256).ok_or("E_TYPE: exact source order")?;
+            let mut seen=BTreeSet::from([carrier_ns,receiver.namespace]);
+            for entry in entries {
+                b.branch()?;
+                exact(entry,&["role","profile","namespace","revision","sha256","bytes","manifestChunk"])?;
+                if entry["role"]!="conditioning"||!seen.insert(source(entry,n)?){
+                    return Err("E_SCOPE: incompatible or ambiguous signed task source".into());
+                }
+            }
+            typed(n,&body["request"],entries,carrier_ns)?;
+            let fingerprint=authorizations(self,&snapshot,body,payload,b)?;
+            if n==8 {
+                let original=&body["request"]["original"];
+                let source=snapshot.record("objects",operative::field(original,"object")?,b)?
+                    .ok_or("E_INTEGRITY: signed Identification original is unavailable")?;
+                let data=&source["payload"];
+                if source["kind"]!="Object"||source["type"]!="native:resource"||
+                    data["sha256"]!=original["sha256"]||data["mime"]!=original["mime"]||
+                    data["size"]!=original["bytes"]||data["chunks"].as_array().is_none_or(Vec::is_empty){
+                    return Err("E_INTEGRITY: embedded Identification original has changed".into());
+                }
+            }
+            b.check()?;
+            let pin=Value::Object(PIN.iter().map(|name|((*name).into(),carrier[*name].clone())).collect());
+            let response=json!({"schema":"nexus.signed-task-readback/1","carrier":pin,
+                "task":object,"taskDigest":fingerprint,"body":body});
+            b.output(&response)?;
+            Ok(response)
+        })?;
+        Ok(Admitted{carrier:snapshot,response})
+    }
+
+    /// The signed task supplies both exact native Geometry instructions.
+    /// No edit, interchange, extra learned operator or seed is inferred.
+    pub(super) fn run_nexus_signed_geometry(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(3))||
+            !q.as_object().is_some_and(|p|p.keys().all(|k|matches!(k.as_str(),
+                "method"|"expected"|"project"|"carrier"|"taskDigest"|"budget"))){
+            return Err("E_SCOPE: exact signed Geometry task".into());
+        }
+        let expected=digest(q,"taskDigest")?;
+        let read=json!({"method":"nexusSignedTask","expected":q["expected"],"project":q["project"],"carrier":q["carrier"]});
+        let Admitted{carrier,response}=self.admit_signed_task(&read,b)?;
+        drop(carrier);
+        if response["taskDigest"]!=expected.to_string()||
+            !response["body"]["sources"].as_array().is_some_and(Vec::is_empty){
+            return Err("E_SCOPE: signed Geometry task changed or needs authenticated construction sources".into());
+        }
+        let request=&response["body"]["request"];
+        let identity=json!({"schema":"nexus.retained-signed-task/1","task":response["task"],
+            "taskDigest":response["taskDigest"],"carrier":response["carrier"],"receiver":response["body"]["receiver"],
+            "project":response["body"]["project"],"issuer":response["body"]["issuer"],"sources":response["body"]["sources"]});
+        let copy=crate::native_program::value_bytes(&response,b.limits.memory_bytes,0)?;
+        let working=b.limits.memory_bytes.checked_sub(copy.checked_mul(4).ok_or("E_LIMIT: retained Geometry task")?)
+            .ok_or("E_RESOURCE_EXHAUSTED: signed Geometry instructions")?;
+        let production=json!({"method":"nativeMeasuredGeometry","profile":"E03","expected":q["expected"],
+            "producerSha256":response["body"]["receiver"]["sha256"],"namespace":self.source.namespace(),
+            "rules":[],"case":{"brief":request["instruction"],"argument":request["construction"]}});
+        let mut result=b.with_memory_cap(working,|b| self.measured_geometry(&production,b,cancel))?;
+        b.check()?;
+        let now=if self.live_clock{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()}else{self.now};
+        if !response["body"]["expiresAt"].as_u64().is_some_and(|end|now<end){
+            return Err("E_AUTHORITY: signed Geometry approval expired before output delivery".into());
+        }
+        b.output(&identity)?;
+        result["signedTask"]=identity;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neutral::{closure::Edge,identity::{DependencyClass,Export,Genesis,RevisionManifest}};
+    use ed25519_dalek::{Signer,SigningKey};
+    use sha2::{Digest as HashDigest,Sha256};
+
+    fn new_signer()->Result<SigningKey>{
+        let mut bytes=[0u8;32];
+        getrandom::fill(&mut bytes).map_err(|error|format!("fixture entropy: {error}"))?;
+        Ok(SigningKey::from_bytes(&bytes))
+    }
+    fn hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
+    fn sign(domain:&str,body:&Value,key:&SigningKey)->Result<Value>{
+        let digest=operative::digest(domain,body)?;
+        Ok(json!({"publicKey":hex(&key.verifying_key().to_bytes()),
+            "signature":hex(&key.sign(digest.as_bytes()).to_bytes())}))
+    }
+    fn issue(path:&Path,role:Profile,namespace:NamespaceId,key:&SigningKey,trust:&TrustedKeys,
+             task:Option<(&str,&SemanticId,Value)>,resource:Option<(&SemanticId,&[u8])>)->Result<Value>{
+        let mut writer=Writer::create(path,ReadLimits::default())?;
+        let genesis=writer.put(ChunkKind::AUTHORITY,&Genesis::bind(namespace,"ephemeral native task test",key)?.bytes()?)?;
+        let mut manifest=RevisionManifest::new(namespace,genesis,Some(role))?;
+        if let Some((name,id,payload))=task {
+            let record=json!({"id":id.to_string(),"kind":"Object","type":"nexus:signed-task","payload":payload});
+            let bytes=neutral::cbor::encode(&native_value(&record)?,Default::default())?;
+            let object=writer.put(ChunkKind::OBJECT,&bytes)?;
+            let mut table=MerkleMap{root:None}.insert(&mut writer,&id.key(),object)?;
+            let mut roots=vec![Edge{target:ChunkRef{digest:object,kind:ChunkKind::OBJECT,raw_bytes:bytes.len()as u64},
+                class:DependencyClass::Operative,scope:name.into()}];
+            if let Some((original,data))=resource {
+                let blob=writer.put(ChunkKind::NATIVE,data)?;
+                let record=json!({"id":original.to_string(),"kind":"Object","type":"native:resource",
+                    "payload":{"size":data.len(),"sha256":hex(&Sha256::digest(data)),"mime":"image/png",
+                        "chunks":[{"chunk":blob.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":data.len()}]}});
+                let raw=neutral::cbor::encode(&native_value(&record)?,Default::default())?;
+                let record_hash=writer.put(ChunkKind::OBJECT,&raw)?;
+                table=table.insert(&mut writer,&original.key(),record_hash)?;
+                roots.push(Edge{target:ChunkRef{digest:record_hash,kind:ChunkKind::OBJECT,raw_bytes:raw.len()as u64},
+                    class:DependencyClass::Operative,scope:name.into()});
+            }
+            manifest.semantic_roots.insert("objects".into(),table.root.ok_or("fixture task index")?);
+            let wire=neutral::cbor::encode(&native_value(&json!({"schema":CONTRACT,"operation":name}))?,Default::default())?;
+            let contract=writer.put(ChunkKind::NATIVE,&wire)?;
+            let closure=writer.put(ChunkKind::CLOSURE,&Closure{operation:name.into(),roots}.bytes()?)?;
+            let policy=native_value(&json!({"method":"nexusSignedTask","purpose":"run"}))?;
+            manifest.exports.insert(name.into(),Export{object:id.clone(),contract,closure,policy});
+        }
+        let rev=manifest.digest()?;
+        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,1),key)?;
+        let commit=writer.commit(signed,|m|trust.authorize(m),&AtomicBool::new(false))?;
+        drop(writer);
+        let wire=std::fs::read(path)?;
+        Ok(json!({"path":path,"profile":role.to_string(),"namespace":namespace.to_string(),"revision":rev.to_string(),
+            "sha256":hex(&Sha256::digest(&wire)),"bytes":wire.len(),"manifestChunk":commit.manifest_digest.to_string()}))
+    }
+
+    #[test]
+    fn exact_dual_approval_reopens_real_signed_carriers_and_original()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let base=dir.path().canonicalize()?;
+        let (receiver,carrier,issuer)=(NamespaceId::mint()?,NamespaceId::mint()?,NamespaceId::mint()?);
+        let (runtime,author,reviewer)=(new_signer()?,new_signer()?,new_signer()?);
+        let mut trust=TrustedKeys::default();
+        for (ns,signer) in [(receiver,&runtime),(carrier,&author),(issuer,&reviewer)]{
+            trust.keys.insert(ns,BTreeSet::from([signer.verifying_key().to_bytes()]));
+        }
+        let original=SemanticId::mint(carrier)?;
+        let png=decode_hex::<68>("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082")?;
+        for (n,profile,wire) in [
+            (1,Profile::Knowledge(2),json!({"instruction":"Anime façade","width":120,"height":80,"seed":"781"})),
+            (2,Profile::Knowledge(2),json!({"instruction":"Daylight facade","width":120,"height":80,"seed":"781"})),
+            (3,Profile::Knowledge(2),json!({"instruction":"Build the figure","construction":"One articulated surface"})),
+            (4,Profile::Knowledge(6),json!({"project":"","sequence":"a0000000-0000-4000-8000-000000000101",
+                "name":"Ephemeral exact signed take","fps":29,"seed":"fixture-7","knowledge":[],"recall":0.25,
+                "shots":[{"id":"a0000000-0000-4000-8000-000000000102","instruction":"One held view","frames":7,
+                    "from":[0,0,1,0,0,0,90],"to":[0,0,1,0,0,0,90],"ease":false}]})),
+            (7,Profile::Knowledge(2),json!({"instruction":"Use literal words","continuations":[]})),
+            (8,Profile::Knowledge(1),json!({"instruction":"Identify the visible original",
+                "original":{"object":original.to_string(),"sha256":hex(&Sha256::digest(png)),
+                    "bytes":png.len(),"mime":"image/png"}})),
+        ] {
+            let p=base.join(format!("receiving-{n}.asterion"));
+            let e=issue(&p,Profile::Executable(n),receiver,&runtime,&trust,None,None)?;
+            let task=SemanticId::mint(carrier)?;
+            let auth=json!({"schema":SCHEMA,"purpose":"run","issuer":issuer.to_string(),"epoch":2,
+                "notBefore":10,"expiresAt":20,"carrier":{"profile":profile.to_string(),"namespace":carrier.to_string(),
+                    "object":task.to_string()},"receiver":{"profile":e["profile"],"namespace":e["namespace"],
+                    "revision":e["revision"],"sha256":e["sha256"]},"project":"","sources":[],"request":wire});
+            let proof=sign(DOMAIN,&auth,&reviewer)?;
+            let approval=sign(RECEIVER_DOMAIN,&auth,&runtime)?;
+            let options=json!({"trustedKeys":{receiver.to_string():[hex(&runtime.verifying_key().to_bytes())],
+                    carrier.to_string():[hex(&author.verifying_key().to_bytes())],
+                    issuer.to_string():[hex(&reviewer.verifying_key().to_bytes())]},
+                "compute":true,"edit":false,"revision":e["revision"],"preservedBaselineSha256":e["sha256"],
+                "observedTime":15,"minimumEpochs":{issuer.to_string():2}});
+            let path=base.join(format!("task-{n}.asterion"));
+            let name=format!("nexus.task.e{n:02}/1");
+            let resource=(n==8).then_some((&original,png.as_slice()));
+            let pin=issue(&path,profile,carrier,&author,&trust,Some((&name,&task,
+                json!({"body":auth,"proof":proof,"receiverApproval":approval}))),resource)?;
+            let q=json!({"method":"nexusSignedTask","expected":e["revision"],"project":"","carrier":pin});
+            let mut session=NativeSession::open(&p,&options)?;
+            let cancel=Arc::new(AtomicBool::new(false));
+            let approved=session.request(&q,cancel.clone())?;
+            assert_eq!(approved["body"],auth);
+            assert_eq!(approved["task"],task.to_string());
+            assert_eq!(approved["taskDigest"],operative::digest(DOMAIN,&auth)?);
+            assert_eq!(approved["carrier"]["sha256"],pin["sha256"]);
+            assert!(approved["carrier"].get("path").is_none());
+            if n==4{println!("NEXUS_RECOVERED_E04_READBACK {approved}");}
+
+            for (negative,payload) in [
+                ("no-owner",json!({"body":auth,"proof":proof})),
+                ("wrong-owner",json!({"body":auth,"proof":proof,"receiverApproval":sign(RECEIVER_DOMAIN,&auth,&author)?})),
+                ("wrong-domain",json!({"body":auth,"proof":proof,"receiverApproval":sign(DOMAIN,&auth,&runtime)?})),
+            ] {
+                let file=base.join(format!("{negative}-{n}.asterion"));
+                let bad=issue(&file,profile,carrier,&author,&trust,Some((&name,&task,payload)),resource)?;
+                let mut changed=q.clone();changed["carrier"]=bad;
+                assert!(session.request(&changed,cancel.clone()).is_err());
+            }
+            let mut wrong=q.clone();wrong["carrier"]["manifestChunk"]=json!("0".repeat(64));
+            assert!(session.request(&wrong,cancel.clone()).is_err());
+            let mut wrong=q.clone();wrong["project"]=json!("776a5d34-dd0f-46a1-a833-8c515f75573c");
+            assert!(session.request(&wrong,cancel.clone()).is_err());
+            let mut overlaid=q.clone();overlaid["request"]=wire.clone();
+            assert!(session.request(&overlaid,cancel.clone()).is_err());
+            let mut revoked=options.clone();
+            revoked["revokedKeys"]=json!([hex(&reviewer.verifying_key().to_bytes())]);
+            assert!(NativeSession::open(&p,&revoked)?.request(&q,cancel.clone()).is_err());
+            let mut epoch=options.clone();epoch["minimumEpochs"][issuer.to_string()]=json!(3);
+            assert!(NativeSession::open(&p,&epoch)?.request(&q,cancel.clone()).is_err());
+            let mut expired=options.clone();expired["observedTime"]=json!(20);
+            assert!(NativeSession::open(&p,&expired)?.request(&q,cancel.clone()).is_err());
+            let reference=base.join(format!("reference-{n}.asterion"));
+            let bad=issue(&reference,profile,carrier,&author,&trust,None,None)?;
+            let mut changed=q.clone();changed["carrier"]=bad;
+            assert!(session.request(&changed,cancel.clone()).err().unwrap().to_string().contains("no approved task export"));
+
+            if n==8 {
+                let mut budget=Budget::new(Limits{work:100_000_000,..Limits::default()},cancel.as_ref());
+                let held=session.admit_signed_task(&q,&mut budget)?;
+                let obj=held.carrier.record("objects",&original.to_string(),&mut budget)?.ok_or("fixture original")?;
+                let chunk=ChunkRef::from_value(&native_value(&obj["payload"]["chunks"][0])?)?;
+                let original_bytes=held.carrier.reader.get(chunk.digest)?;
+                chunk.verify(&original_bytes)?;
+                assert_eq!(original_bytes.bytes,png);
+                for (field,alternate,error) in [
+                    ("object",json!(SemanticId::mint(issuer)?.to_string()),"one exact image"),
+                    ("sha256",json!("0".repeat(64)),"original has changed"),
+                ] {
+                    let mut modified=auth.clone();modified["request"]["original"][field]=alternate;
+                    let wrong=base.join(format!("wrong-original-{field}.asterion"));
+                    let replacement=issue(&wrong,profile,carrier,&author,&trust,Some((&name,&task,json!({"body":modified,
+                        "proof":sign(DOMAIN,&modified,&reviewer)?,"receiverApproval":sign(RECEIVER_DOMAIN,&modified,&runtime)?}))),resource)?;
+                    let mut changed=q.clone();changed["carrier"]=replacement;
+                    assert!(session.request(&changed,cancel.clone()).err().unwrap().to_string().contains(error));
+                }
+            }
+            cancel.store(true,Ordering::Release);
+            assert!(session.request(&q,cancel).is_err());
+        }
+        Ok(())
+    }
+}

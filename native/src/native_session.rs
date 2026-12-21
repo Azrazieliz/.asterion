@@ -36,6 +36,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="owned_image_resource.rs"]mod image_resource;
 #[path="native_raster_survey.rs"]mod raster_survey;
 #[path="native_canvas.rs"]mod canvas;
+#[path="native_nexus_signed_task.rs"]mod nexus_signed_task;
 #[path="native_animation_sequence.rs"]mod animation_sequence;
 #[path="native_sound_sequence.rs"]mod sound_sequence;
 #[path="native_sound_riff.rs"]mod sound_riff;
@@ -1465,6 +1466,8 @@ impl NativeSession {
                 crate::knowledge_appearance::regional_comparison(&q,&mut b)
             }
             "nativeRasterSurvey"=>self.raster_survey(&q,&mut b),
+            "nexusSignedTask"=>self.nexus_signed_task(&q,&mut b),
+            "nexusRunSignedGeometry"=>self.run_nexus_signed_geometry(&q,&mut b,cancel.clone()),
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeAnimationSequence"=>self.animation_sequence(&q,&mut b,cancel.clone()),
             "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),

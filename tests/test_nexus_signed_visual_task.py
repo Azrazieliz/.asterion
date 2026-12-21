@@ -1,0 +1,64 @@
+"""Offline authorization preparation; genuine independent ephemeral keys."""
+from copy import deepcopy
+from unittest import TestCase
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from asterion.nexus_signed_visual_task import export_fragment, receiver_fingerprint, statement_fingerprint
+
+PUBLISHER = "12345678-1000-4000-8000-012345678901"
+RECEIVER = "12345678-2000-4000-8000-012345678901"
+ISSUER = "12345678-3000-4000-8000-012345678901"
+OBJECT = PUBLISHER + ":12345678-4000-4000-8000-012345678901"
+
+
+def body():
+    return {"schema": "nexus.signed-task/1", "purpose": "run", "issuer": ISSUER, "epoch": 2,
+            "notBefore": 10, "expiresAt": 20, "project": "", "sources": [],
+            "carrier": {"profile": "K02", "namespace": PUBLISHER, "object": OBJECT},
+            "receiver": {"profile": "E02", "namespace": RECEIVER, "revision": "1"*64, "sha256": "2"*64},
+            "request": {"instruction": "Anime façade", "width": 120, "height": 80, "seed": "781"}}
+
+
+def sign(key, fingerprint):
+    return {"publicKey": key.public_key().public_bytes_raw().hex(),
+            "signature": key.sign(fingerprint.encode("ascii")).hex()}
+
+
+class SignedTaskAuthoring(TestCase):
+    def test_exact_domain_separation_and_native_contract_vector(self):
+        plan = body()
+        author, owner = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+        statement, receiver = statement_fingerprint(plan), receiver_fingerprint(plan)
+        first, second = sign(author, statement), sign(owner, receiver)
+        self.assertEqual(statement, "d23c5b37be614ce2df67c4ffbf1e990c079111c050e477aafa2309027bfb3e7d")
+        fragment = export_fragment(plan, first, second)
+        self.assertEqual(fragment["chunks"][0]["expectedDigest"],
+                         "8b58223a4af528f6d8b3f0555de9d46ad36eecc004ba05aa68d0547fb173e6bf")
+        self.assertEqual(fragment["records"]["objects"][OBJECT]["payload"]["receiverApproval"], second)
+        owner.public_key().verify(bytes.fromhex(second["signature"]), receiver.encode("ascii"))
+        with self.assertRaises(InvalidSignature):
+            owner.public_key().verify(bytes.fromhex(second["signature"]), statement.encode("ascii"))
+        with self.assertRaises(ValueError):
+            export_fragment(plan, first, first)
+        plan["request"]["width"] = 121
+        with self.assertRaises(InvalidSignature):
+            author.public_key().verify(bytes.fromhex(first["signature"]), statement_fingerprint(plan).encode("ascii"))
+
+    def test_foreign_e08_original_and_unadmitted_extra_input_refused(self):
+        plan = body()
+        plan["receiver"]["profile"] = "E08"
+        plan["carrier"]["profile"] = "K01"
+        plan["request"] = {"instruction": "Identify the observed original", "original": {
+            "object": PUBLISHER + ":12345678-5000-4000-8000-012345678901",
+            "bytes": 68, "sha256": "3"*64, "mime": "image/png"}}
+        self.assertEqual(len(statement_fingerprint(plan)), 64)
+        forged = deepcopy(plan)
+        forged["request"]["original"]["object"] = ISSUER + ":12345678-5000-4000-8000-012345678901"
+        with self.assertRaises(ValueError):
+            statement_fingerprint(forged)
+        for field, value in (("file", "/untrusted"), ("mime", "application/octet-stream"), ("bytes", 0)):
+            forged = deepcopy(plan)
+            forged["request"]["original"][field] = value
+            with self.assertRaises(ValueError):
+                statement_fingerprint(forged)
