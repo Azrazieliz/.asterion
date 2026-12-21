@@ -120,7 +120,8 @@ template<class T> struct HostAllocator{
         if(count>SIZE_MAX/sizeof(T))throw std::bad_alloc();
         if(count==0)count=1;
         auto* result=static_cast<T*>(allocate_host_block(count*sizeof(T),alignof(T)));
-        if(!result)throw std::bad_alloc();return result;
+        if(!result)throw std::bad_alloc();
+        return result;
     }
     void deallocate(T* pointer,size_t) noexcept {free_host_block(pointer);}
     template<class U> bool operator==(const HostAllocator<U>&)const noexcept{return true;}
