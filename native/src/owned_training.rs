@@ -957,6 +957,85 @@ pub(crate) mod tests{
         assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&next)).unwrap_err().to_string().starts_with("E_PENDING"));
     }
     #[test]
+    fn construction_window_resumes_over_twenty_one_exact_original_receipts()->Result<()>{
+        const COUNT:u64=21;
+        let cancelled=AtomicBool::new(false);
+        let (program,graphs,mut input)=acquisition_fixture(4);
+        input["recipe"]["steps"]=json!(COUNT);
+        let rows=(0..COUNT).map(|ordinal|->Result<_>{
+            let label=format!("approved-training-fixture-{ordinal}");
+            let digest=format!("{:x}",Sha256::digest(label.as_bytes()));
+            let field=json!({"shape":[1,1],"dtype":"f32le","values":[1.5+ordinal as f64/500.0]});
+            let mut row=input["samples"][0].clone();
+            row.as_object_mut().unwrap().remove("stage");
+            row["ordinal"]=json!(ordinal);
+            row["corpus"]=json!("actual-corpus");
+            row["partition"]=json!("construction");
+            row["evidence"]=json!([digest]);
+            row["fields"]["target"]=field;
+            Ok(Arc::new(row))
+        }).collect::<Result<Vec<_>>>()?;
+        input["samples"]=json!([]);
+        // Holdout evidence is not part of this fixture's construction source.
+        let identity=json!({"namespace":"fixture-native-owner","revision":"exact-21",
+            "selection":"fixture-construction-only"});
+        let make_window=|from:u64,to:u64|{
+            SampleBatch{identity:identity.clone(),counts:BTreeMap::from([("actual-fit".to_owned(),COUNT)]),
+                rows:(from..to).map(|ordinal|(("actual-fit".to_owned(),ordinal),rows[ordinal as usize].clone())).collect()}
+        };
+        let dir=tempfile::tempdir()?;
+        let durable=dir.path().join("checkpoint.json");
+        let run=|request:&Value,window:&SampleBatch,stop:&AtomicBool|{
+            let mut budget=Budget::new(1<<26,1<<28);
+            acquire(&program,&graphs,request,&Parents,&mut budget,stop,&parse,None,Some(window))
+        };
+        let mut final_report=Value::Null;
+        let step=4usize;
+        for first in (0..COUNT).step_by(step) {
+            let last=(first+step as u64).min(COUNT);
+            let mut request=input.clone();
+            if first>0{
+                request["checkpoint"]=serde_json::from_slice(&std::fs::read(&durable)?)?;
+                assert_eq!(request["checkpoint"]["cursors"]["actual-fit"],first);
+            }
+            let window=make_window(first,last);
+            if first==16{
+                let before=std::fs::read(&durable)?;
+                cancelled.store(true,std::sync::atomic::Ordering::Relaxed);
+                assert!(run(&request,&window,&cancelled).unwrap_err().to_string().starts_with("E_CANCELLED"));
+                assert_eq!(before,std::fs::read(&durable)?);
+                cancelled.store(false,std::sync::atomic::Ordering::Relaxed);
+                let mut changed=make_window(first,last);
+                changed.identity["revision"]=json!("same-corpus-other-observation");
+                assert!(run(&request,&changed,&cancelled).unwrap_err().to_string().starts_with("E_STALE"));
+            }
+            let report=run(&request,&window,&cancelled)?;
+            assert_eq!(report["checkpoint"]["cursors"]["actual-fit"],last);
+            assert_eq!(report["last"]["sample"],last-1);
+            assert_eq!(report["last"]["evidence"],rows[(last-1)as usize]["evidence"]);
+            assert_eq!(report["complete"],last==COUNT);
+            std::fs::write(&durable,serde_json::to_vec(&report["checkpoint"])?)?;
+            final_report=report;
+        }
+        let parameter=&final_report["checkpoint"]["parameters"]["weight"];
+        assert_eq!(parameter["acquisition"]["updates"],COUNT+2);
+        let evidence=parameter["acquisition"]["evidence"].as_array().unwrap();
+        assert_eq!(evidence.len(),COUNT as usize+1);
+        assert!(rows.iter().all(|row|evidence.contains(&row["evidence"][0])));
+        assert!(evidence.contains(&json!("actual-parent")));
+        let after=parse(&parameter["tensor"],&Value::Null)?.values[0];
+        let bias=parse(&final_report["checkpoint"]["parameters"]["bias"]["tensor"],&Value::Null)?.values[0];
+        let previous_error=((2.0*0.25f32+0.1)-1.5).abs();
+        let trained_error=((2.0*after+bias)-1.5).abs();
+        assert!(trained_error<previous_error);
+        assert_ne!(after,0.25);
+        eprintln!("21 original receipts, retained cursor at 21: weight 0.25 -> {after:.6}, fixture prediction error {previous_error:.6} -> {trained_error:.6}");
+        assert_eq!(final_report["accepted"],false);
+        assert_eq!(final_report["canonicalWrite"],false);
+        Ok(())
+    }
+
+    #[test]
     fn exact_stage_aliases_can_share_bytes_but_not_retarget_their_corpus_or_partition(){
         let c=AtomicBool::new(false);let(program,graphs,mut input)=acquisition_fixture(4);
         let mut second=input["recipe"]["stages"][0].clone();second["name"]=json!("second-fit");

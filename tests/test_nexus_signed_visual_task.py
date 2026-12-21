@@ -62,3 +62,48 @@ class SignedTaskAuthoring(TestCase):
             forged["request"]["original"][field] = value
             with self.assertRaises(ValueError):
                 statement_fingerprint(forged)
+
+    def test_exact_sound_and_voice_reject_alternate_or_unreviewed_inputs(self):
+        plan = body()
+        plan["receiver"]["profile"], plan["carrier"]["profile"] = "E05", "K05"
+        plan["request"] = {"instruction": "Render the exact score", "score": ["C4 E4", "G4"],
+                           "bpm": 120, "beats": 4, "bars": 2, "seed": "881"}
+        before = statement_fingerprint(plan)
+        revised = deepcopy(plan)
+        revised["request"]["score"].reverse()
+        self.assertNotEqual(before, statement_fingerprint(revised))
+        for field, value in (("bars", 0), ("bpm", 120.5), ("score", ["C4|E4"]), ("seed", " 881")):
+            revised = deepcopy(plan)
+            revised["request"][field] = value
+            with self.assertRaises(ValueError):
+                statement_fingerprint(revised)
+        plan["receiver"]["profile"], plan["carrier"]["profile"] = "E06", "K01"
+        plan["request"] = {"phrases": ["Say this exactly.", "Then say this."], "pauseMs": 0, "seed": "12"}
+        plan["sources"] = [{"role": "voice-evidence", "profile": "K01",
+                            "namespace": "12345678-7000-4000-8000-012345678901", "revision": "3"*64,
+                            "sha256": "4"*64, "bytes": 4096, "manifestChunk": "5"*64}]
+        self.assertEqual(len(statement_fingerprint(plan)), 64)
+        for key in ("role", "namespace"):
+            revised = deepcopy(plan)
+            revised["sources"][0][key] = "conditioning" if key == "role" else PUBLISHER
+            with self.assertRaises(ValueError):
+                statement_fingerprint(revised)
+        plan["request"]["phrases"][0] += "\nDo not split this"
+        with self.assertRaises(ValueError):
+            statement_fingerprint(plan)
+
+    def test_exact_writing_correction_does_not_author_a_mixed_task_or_path(self):
+        plan = body()
+        plan["receiver"]["profile"] = "E07"
+        plan["request"] = {"instruction": "Revise the approved passage.", "section": 2, "revisionOf": {
+            "id": "12345678-7000-4000-8000-012345678901", "file": "output-0.txt",
+            "bytes": 9007199254740993, "sha256": "7"*64}}
+        self.assertEqual(len(statement_fingerprint(plan)), 64)
+        for field, value in (("section", 0), ("continuations", [])):
+            revised = deepcopy(plan)
+            revised["request"][field] = value
+            with self.assertRaises(ValueError):
+                statement_fingerprint(revised)
+        plan["request"]["revisionOf"]["file"] = "../output-0.txt"
+        with self.assertRaises(ValueError):
+            statement_fingerprint(plan)

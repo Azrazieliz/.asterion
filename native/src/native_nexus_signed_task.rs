@@ -30,12 +30,13 @@ fn namespace(value: &Value, key: &str) -> Result<NamespaceId> {
     if parsed.to_string() != v { return Err("E_TYPE: canonical signed task namespace".into()); }
     Ok(parsed)
 }
+fn uuid_shape(s:&str)->bool{
+    s.len()==36&&s.bytes().enumerate().all(|(i,c)|
+        if matches!(i,8|13|18|23){c==b'-'}else{c.is_ascii_digit()||matches!(c,b'a'..=b'f')})
+}
 fn project(value: &Value) -> Result<&str> {
     let s = value.as_str().ok_or("E_TYPE: exact signed task project")?;
-    if !s.is_empty() && (s.len()!=36 || !s.bytes().enumerate().all(|(i,c)|
-        if matches!(i,8|13|18|23) { c==b'-' } else { c.is_ascii_digit()||matches!(c,b'a'..=b'f') })) {
-        return Err("E_TYPE: canonical signed task project".into());
-    }
+    if !s.is_empty()&&!uuid_shape(s){return Err("E_TYPE: canonical signed task project".into());}
     Ok(s)
 }
 fn compatible(n: u8, role: &str) -> bool {
@@ -121,9 +122,24 @@ fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
             }
         },
         7=>{
-            exact(q,&["instruction","continuations"])?;
-            text(&q["instruction"],16<<10)?;
-            for item in q["continuations"].as_array().ok_or("E_TYPE: exact continuation order")?{text(item,16<<10)?;}
+            if q.get("revisionOf").is_some()||q.get("section").is_some(){
+                // The verified request can name only the exact saved E07
+                // output locator and one passage, never a path or a draft.
+                exact(q,&["instruction","revisionOf","section"])?;
+                text(&q["instruction"],16<<10)?;
+                let prior=&q["revisionOf"];
+                exact(prior,&["id","file","bytes","sha256"])?;
+                if !uuid_shape(operative::field(prior,"id")?)||prior["file"]!="output-0.txt"||
+                    !prior["bytes"].as_u64().is_some_and(|n|(1..=i64::MAX as u64).contains(&n))||
+                    !q["section"].as_u64().is_some_and(|n|(1..=i32::MAX as u64).contains(&n)){
+                    return Err("E_SCOPE: exact retained Writing output and one section are required".into());
+                }
+                digest(prior,"sha256")?;
+            }else{
+                exact(q,&["instruction","continuations"])?;
+                text(&q["instruction"],16<<10)?;
+                for item in q["continuations"].as_array().ok_or("E_TYPE: exact continuation order")?{text(item,16<<10)?;}
+            }
         },
         8=>{
             exact(q,&["instruction","original"])?;text(&q["instruction"],16<<10)?;
@@ -402,6 +418,31 @@ mod tests {
     }
 
     #[test]
+    fn exact_e07_revision_shape_rejects_missing_or_substituted_prior_passage()->Result<()>{
+        let owner=NamespaceId::mint()?;
+        let exact=json!({"instruction":"Correct one passage","section":2,
+            "revisionOf":{"id":"a0000000-0000-3000-8000-000000000103","file":"output-0.txt",
+                "bytes":9007199254740993u64,"sha256":"f".repeat(64)}});
+        assert!(typed(7,&exact,&[],owner).is_ok());
+        assert!(typed(7,&json!({"instruction":"Compose as before","continuations":[]}),&[],owner).is_ok());
+        for (field,bad) in [("id",json!("../latest")),("file",json!("../output-0.txt")),
+            ("file",json!("output-1.txt")),("bytes",json!(0)),("bytes",json!(i64::MAX as u64+1)),
+            ("bytes",json!("9")),("sha256",json!("f".repeat(63)))]{
+            let mut changed=exact.clone();changed["revisionOf"][field]=bad;
+            assert!(typed(7,&changed,&[],owner).is_err());
+        }
+        for section in [json!(0),json!(2.5),json!(i32::MAX as u64+1),json!("2"),Value::Null]{
+            let mut changed=exact.clone();changed["section"]=section;
+            assert!(typed(7,&changed,&[],owner).is_err());
+        }
+        let mut missing=exact.clone();missing.as_object_mut().unwrap().remove("revisionOf");
+        assert!(typed(7,&missing,&[],owner).is_err());
+        let mut mixed=exact.clone();mixed["continuations"]=json!([]);
+        assert!(typed(7,&mixed,&[],owner).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn exact_dual_approval_reopens_real_signed_carriers_and_original()->Result<()>{
         let dir=tempfile::tempdir()?;
         let base=dir.path().canonicalize()?;
@@ -462,6 +503,30 @@ mod tests {
             assert_eq!(approved["carrier"]["sha256"],pin["sha256"]);
             assert!(approved["carrier"].get("path").is_none());
             if matches!(n,4..=6){println!("NEXUS_RECOVERED_E{n:02}_READBACK {approved}");}
+            if n==7{
+                let mut correction=auth.clone();
+                correction["request"]=json!({"instruction":"Keep every other passage intact.","section":2,
+                    "revisionOf":{"id":"a0000000-0000-3000-8000-000000000103","file":"output-0.txt",
+                    "bytes":9007199254740993u64,"sha256":"f".repeat(64)}});
+                let trial=base.join("task-7-revision.asterion");
+                let proof=sign(DOMAIN,&correction,&reviewer)?;
+                let approval=sign(RECEIVER_DOMAIN,&correction,&runtime)?;
+                let grant=issue(&trial,profile,carrier,&author,&trust,Some((&name,&task,
+                    json!({"body":correction,"proof":proof,"receiverApproval":approval}))),None)?;
+                let request=json!({"method":"nexusSignedTask","expected":e["revision"],"project":"","carrier":grant});
+                let revised=session.request(&request,cancel.clone())?;
+                assert_eq!(revised["body"],correction);
+                println!("NEXUS_E07_REVISION_READBACK {revised}");
+                let mut illegal=correction.clone();
+                illegal["request"]["continuations"]=json!(["No new continuation under a correction"]);
+                let proof=sign(DOMAIN,&illegal,&reviewer)?;
+                let approval=sign(RECEIVER_DOMAIN,&illegal,&runtime)?;
+                let trial=base.join("task-7-mixed.asterion");
+                let grant=issue(&trial,profile,carrier,&author,&trust,Some((&name,&task,
+                    json!({"body":illegal,"proof":proof,"receiverApproval":approval}))),None)?;
+                let request=json!({"method":"nexusSignedTask","expected":e["revision"],"project":"","carrier":grant});
+                assert!(session.request(&request,cancel.clone()).is_err());
+            }
             if matches!(n,5|6){
                 let mut bad=wire.clone();
                 bad.as_object_mut().unwrap().remove("seed");

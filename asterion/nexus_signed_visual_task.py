@@ -1,4 +1,4 @@
-"""Offline integer/string task authoring for E01, E02, E03, E07 and E08.
+"""Offline integer/string task authoring for E01–E03 and E05–E08.
 
 This prepares fragments for an existing owner-authorized nativeConstruct
 request, not a package, signature, admission policy, or publication. The
@@ -9,7 +9,7 @@ record/export. Native still verifies the actual live role, trust and bytes.
 from hashlib import sha256
 import json
 import re
-from unicodedata import normalize
+from unicodedata import category, normalize
 
 DOMAIN = b"nexus-signed-task/1"
 RECEIVER_DOMAIN = b"nexus-receiver-task-approval/1"
@@ -19,6 +19,8 @@ ROLES = {
     "E01": {"K01", "K02", "K03", "K04"},
     "E02": {"K01", "K02", "K03", "K04"},
     "E03": {"K02", "K03", "K04"},
+    "E05": {"K05"},
+    "E06": {"K01"},
     "E07": {"K01", "K02", "K03", "K04"},
     "E08": {"K01"},
 }
@@ -50,6 +52,17 @@ def authored(value, ceiling=16 << 10):
         raise ValueError("Bounded exact authored task text required")
 
 
+def bounded_integer(value, lower, upper):
+    if type(value) is not int or not lower <= value <= upper:
+        raise ValueError("Exact bounded task integer required")
+
+
+def authored_line(value, ceiling=16 << 10):
+    authored(value, ceiling)
+    if value != value.strip() or any(category(c) == "Cc" or c in "\u2028\u2029" for c in value):
+        raise ValueError("A signed line cannot be trimmed or split")
+
+
 def _body(body):
     exact(body, ("schema", "purpose", "issuer", "epoch", "notBefore", "expiresAt",
                  "carrier", "receiver", "project", "sources", "request"))
@@ -73,13 +86,16 @@ def _body(body):
     start = positive(body["notBefore"], 0)
     positive(body["expiresAt"], start + 1)
     sources = body["sources"]
-    if type(sources) is not list or len(sources) > (0 if role in {"E03", "E08"} else 256):
+    if type(sources) is not list or len(sources) > (0 if role in {"E03", "E05", "E08"} else 256):
         raise ValueError("Unsupported signed task source roster")
+    if role == "E06" and len(sources) != 1:
+        raise ValueError("One exact independently retained Voice evidence file is required")
+    source_role = "voice-evidence" if role == "E06" else "conditioning"
     seen = {ns, target}
     for source in sources:
         exact(source, PIN | {"role"})
         source_ns = matches(UUID, source["namespace"])
-        if source["role"] != "conditioning" or source["profile"] not in ROLES[role] or source_ns in seen:
+        if source["role"] != source_role or source["profile"] not in ROLES[role] or source_ns in seen:
             raise ValueError("Ambiguous or incompatible source")
         seen.add(source_ns)
         positive(source["bytes"])
@@ -88,12 +104,46 @@ def _body(body):
     if role == "E03":
         exact(request, ("instruction", "construction"))
         authored(request["construction"])
+    elif role == "E05":
+        exact(request, ("instruction", "score", "bpm", "beats", "bars", "seed"))
+        bounded_integer(request["bpm"], 30, 300)
+        bounded_integer(request["beats"], 1, 16)
+        bounded_integer(request["bars"], 1, 128)
+        authored_line(request["seed"], 256)
+        if type(request["score"]) is not list or not 1 <= len(request["score"]) <= 128:
+            raise ValueError("Exact ordered Sound sections required")
+        for section in request["score"]:
+            authored_line(section)
+            if "|" in section:
+                raise ValueError("A signed section cannot add alternate notation")
+    elif role == "E06":
+        exact(request, ("phrases", "pauseMs", "seed"))
+        bounded_integer(request["pauseMs"], 0, 5000)
+        authored_line(request["seed"], 256)
+        phrases = request["phrases"]
+        if type(phrases) is not list or not 1 <= len(phrases) <= 1024:
+            raise ValueError("Exact ordered Voice phrases required")
+        for phrase in phrases:
+            authored_line(phrase, 131072)
+        if sum(len(phrase.encode("utf-8")) for phrase in phrases) + len(phrases) - 1 > 131072:
+            raise ValueError("The exact Voice text exceeds its receiver capacity")
     elif role == "E07":
-        exact(request, ("instruction", "continuations"))
-        if type(request["continuations"]) is not list:
-            raise ValueError("Exact continuation array required")
-        for text in request["continuations"]:
-            authored(text)
+        if type(request) is dict and ("revisionOf" in request or "section" in request):
+            exact(request, ("instruction", "revisionOf", "section"))
+            prior = request["revisionOf"]
+            exact(prior, ("id", "file", "bytes", "sha256"))
+            matches(UUID, prior["id"])
+            matches(HEX, prior["sha256"])
+            if prior["file"] != "output-0.txt":
+                raise ValueError("An exact retained Writing result is required")
+            bounded_integer(prior["bytes"], 1, 2**63 - 1)
+            bounded_integer(request["section"], 1, 2**31 - 1)
+        else:
+            exact(request, ("instruction", "continuations"))
+            if type(request["continuations"]) is not list:
+                raise ValueError("Exact continuation array required")
+            for text in request["continuations"]:
+                authored(text)
     elif role == "E08":
         exact(request, ("instruction", "original"))
         original = request["original"]
@@ -108,7 +158,8 @@ def _body(body):
         if positive(request["width"], 16) * positive(request["height"], 16) > (2**31 - 1) // 4:
             raise ValueError("Image dimensions exceed the existing RGBA address boundary")
         authored(request["seed"], 256)
-    authored(request["instruction"])
+    if role != "E06":
+        authored(request["instruction"])
     return role
 
 
