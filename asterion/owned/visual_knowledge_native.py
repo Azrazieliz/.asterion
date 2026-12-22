@@ -119,7 +119,9 @@ def production_theme_functions():
     return functions
 
 
-def visual_knowledge_functions(*,strict_theme=False):
+def visual_knowledge_functions(*,strict_theme=False,direct_theme=None):
+    if direct_theme not in (None,"drawing","physical-scene"):
+        raise ValueError("unsupported Theme realization medium")
     source = V("source")
     request = V("request")
     def invoke(handle, contract, inputs):
@@ -167,12 +169,23 @@ def visual_knowledge_functions(*,strict_theme=False):
         R(native=V("native"),conditioning=Call("visual.knowledge.project",V("native"),V("selection")),
           invocation=receipt(V("reply"),source,"asterion.character.correspondence/1")))
     functions["visual.knowledge.character"]={"parameters":["sources","selection"],"body":character}
+    # Only the owning version can opt into this default. An edition's
+    # renderer selects a medium; a caller does not need to name that medium
+    # or copy native construction state to make the Theme operate.
+    own_medium = G(V("solution"),"/nativeRealization",C(None))
+    theme_direct = direct(V("selection"))
+    if direct_theme is not None:
+        theme_direct = T(Both(Q("eq",G(V("selection"),"/directRealization",C(None)),C(None)),
+            Q("ne",own_medium,C(None))), Require(Both(Q("eq",own_medium,C(direct_theme)),
+            Q("eq",G(V("selection"),"/conditioningPaths",C([])),C([]))),
+            own_medium,"selected-Theme-version-needs-compatible-native-realization"),theme_direct)
     theme = L([
         ("reply",invoke(source,"asterion.theme.construct/1",R(version=G(V("selection"),"/version"),
             context=Merge(G(V("selection"),"/context",C({})),R(characterKnowledge=V("characters"))),
             seed=G(request,"/seed"),maximumBranches=G(V("selection"),"/maximumBranches"),
             maximumSolutions=G(V("selection"),"/maximumSolutions"),maximumFrontierStates=G(V("selection"),"/maximumFrontierStates")))),
-        ("result",G(V("reply"),"/result")),
+        ("result",Require(same(V("reply"),source),G(V("reply"),"/result"),
+            "exact-independent-Theme-owner-revision")),
         ("index",G(V("selection"),"/solutionIndex",C(0))),
         ("solution",At(Require(Both(Q("eq",G(V("result"),"/receiverModified"),C(False)),
             Q("eq",G(V("result"),"/version"),G(V("selection"),"/version")),
@@ -181,9 +194,11 @@ def visual_knowledge_functions(*,strict_theme=False):
         ("native",Require(Both(Q("eq",G(V("solution"),"/state"),C("native-hard-obligations-satisfied")),
             G(V("solution"),"/verification/hardValid"),G(V("solution"),"/support/valid"),
             G(V("solution"),"/authority/accepted")),G(V("solution"),"/native"),
-            "Theme-mandatory-obligations-and-independent-Character-authority"))],
-        R(native=V("native"),conditioning=Call("visual.knowledge.project",V("native"),V("selection")),
-          direct=direct(V("selection")),solutionIndex=V("index"),
+            "Theme-mandatory-obligations-and-independent-Character-authority")),
+        ("realization",theme_direct)],
+        R(native=V("native"),conditioning=Call("visual.knowledge.project",V("native"),
+              Merge(V("selection"),R(directRealization=V("realization")))),
+          direct=V("realization"),solutionIndex=V("index"),
           verification=G(V("solution"),"/verification"),authority=G(V("solution"),"/authority"),
           constructionEvidence=R(rejected=G(V("result"),"/rejected",C([])),unresolved=G(V("result"),"/unresolved",C([])),
               explored=G(V("result"),"/explored"),source=G(V("result"),"/source"),

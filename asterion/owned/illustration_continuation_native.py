@@ -30,7 +30,7 @@ def drawing_task_program(namespace,plan,operations):
         raise OwnedFault("incomplete_plan","Native drawing continuation requires its actual source decoder and conventional raster encoder")
     call=lambda name,*args:Call("drawing.task."+name,*args)
     request=call("request");captured=I("/request");context=V("taskContext");state=V("state")
-    functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"]),**visual_knowledge_functions(),**clinical_morphology_functions(namespace)}
+    functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"]),**visual_knowledge_functions(direct_theme="drawing"),**clinical_morphology_functions(namespace)}
     # Numerical helpers originally consume the ordinary request. They read
     # this same captured request when called from a durable task activation.
     if "drawing_pixel_decode" in entries:

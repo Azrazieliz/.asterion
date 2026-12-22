@@ -17,6 +17,7 @@ from .knowledge_providers import (
     theme_program_functions, resolve_theme, native_request_scope,
 )
 from .knowledge_theme_bindings import compile_native_inputs, native_input_operand
+from .knowledge_theme_camera import camera_residual
 
 
 def scene_math():
@@ -130,7 +131,7 @@ def operand(value, variable_ids):
     fail("invalid_scene_operand", "Unknown native scene operand source")
 
 
-def constraint_terms(constraint, variable_ids, *, ratio_target=None):
+def constraint_terms(constraint, variable_ids, *, ratio_target=None, frame_inset=None):
     """Compile actual semantic residuals; all quantities retain their own units."""
     get = lambda name: operand(constraint[name], variable_ids)
     kind = constraint["kind"]
@@ -197,6 +198,8 @@ def constraint_terms(constraint, variable_ids, *, ratio_target=None):
                 A("max", C(0.0), A("sub", C(window[2]), At(V("projected"), C(1)))),
                 A("max", C(0.0), A("sub", At(V("projected"), C(1)), C(window[3]))),
                 A("div", G(V("projection"), "/depthResidual"), C(constraint["minimumDepth"]))))
+    if kind in ("projected-bounds", "projected-hierarchy"):
+        return camera_residual(constraint, get, inset=frame_inset)
     if kind == "depth-order":
         return List(A("max", C(0.0), A("sub", C(finite(constraint["margin"])), A("sub", get("back"), get("front")))))
     if kind in ("viewing-angle", "eye-line"):
@@ -236,12 +239,16 @@ def constraint_terms(constraint, variable_ids, *, ratio_target=None):
     fail("unsupported_native_constraint", "Theme constraint has no implemented native residual", kind=kind)
 
 
-def compile_solver(prefix, construction, functions, *, live_ratios=None):
+def compile_solver(prefix, construction, functions, *, live_ratios=None, live_framing=None):
     """Feasibility-first bounded Gauss–Newton with guarded soft improvement.
 
     A failed or truncated local solve is explicitly unresolved. It never proves
     global infeasibility or permits a soft objective to erase a hard obligation.
     """
+    # The generic solver always uses a vector product for the normal
+    # equations, including when a receiver supplies all its own residuals.
+    if "scene.dot" not in functions:
+        functions["scene.dot"] = scene_math()["scene.dot"]
     variables = keyed(construction["variables"])
     native_inputs = compile_native_inputs(prefix, construction, functions)
     def check_operands(value):
@@ -279,13 +286,27 @@ def compile_solver(prefix, construction, functions, *, live_ratios=None):
         for component in components or [constraint]:
             if not component.get("units") or not component.get("frame") or finite(component["scale"]) <= 0 or finite(component["tolerance"]) < 0 or finite(component["weight"]) <= 0:
                 fail("invalid_theme_residual", "Constraint scale, tolerance, weight or units are absent/invalid", constraint=identity)
-        if constraint["kind"] in ("projected-point", "light-ratio") and not components:
+        if constraint["kind"] in ("projected-point", "projected-bounds", "projected-hierarchy", "light-ratio") and not components:
             fail("untyped_mixed_residual", "Projection/illumination constraints require explicit per-component units, scales and tolerances", constraint=identity)
         if constraint["kind"] == "projected-point" and (len(components) != 5 or finite(components[4]["tolerance"]) >= 1):
             fail("invalid_projection_depth_tolerance", "A projection constraint must retain its positive camera halfspace independently of screen tolerances", constraint=identity)
+        camera = {"projected-bounds": (7, (6,)), "projected-hierarchy": (5, (3, 4))}
+        if constraint["kind"] in camera:
+            count, depth = camera[constraint["kind"]]
+            if len(components) != count or any(finite(components[i]["tolerance"]) >= 1 for i in depth):
+                fail("invalid_projection_depth_tolerance", "Camera residuals require separate positive-depth verification", constraint=identity)
+            # Do not let a tolerance turn a degenerate reference footprint or
+            # an invisible point into a declared visible participant.
+            extent = (constraint["minimumSpan"] if constraint["kind"] == "projected-bounds"
+                      else [constraint["minimumReferenceArea"]])
+            offset = 4 if constraint["kind"] == "projected-bounds" else 2
+            if any(finite(components[i + offset]["tolerance"]) >= finite(value) for i, value in enumerate(extent)):
+                fail("invalid_projection_extent_tolerance", "A screen extent must stay strictly positive", constraint=identity)
         target = (At(G(V("state"), "/lightTargets"), C(live_ratios[identity]))
                   if live_ratios and identity in live_ratios else None)
-        residual = constraint_terms(constraint, names, ratio_target=target)
+        inset = (At(G(V("state"), "/frameInsets"), C(live_framing[identity]))
+                 if live_framing and identity in live_framing else None)
+        residual = constraint_terms(constraint, names, ratio_target=target, frame_inset=inset)
         parameters = At(C(components), V("index")) if components else C(constraint)
         scaled = Map(V("residual"), A("mul", A("div", V("item"), G(parameters, "/scale")), A("sqrt", G(parameters, "/weight"))))
         satisfied = Q("eq", Len(Filter(Map(V("residual"), Q("le", A("abs", V("item")), G(parameters, "/tolerance"))), V("item"))), Len(V("residual")))
@@ -467,52 +488,79 @@ def compile_authority(prefix, construction, functions):
           canonicalMutation=C(False)))}
 
 
-def _live_light_policy(rules, constraints, bindings):
-    """Late-bind only an explicitly linked, same-authority preferred light objective.
+def _live_scene_policies(rules, constraints, bindings, *, framing=True):
+    """Late-bind explicitly linked parameters from the resolved signed version.
 
-    No rule may be added, removed, reclassified or rebound by an edit. Policies
-    may narrow but not expand the originally compiled envelope. The target
-    supplied to the residual comes from the authenticated resolved version,
-    never the caller's context. All unrelated rules retain exact equality.
+    Only listed, same-authority residuals can change, inside their original
+    compiled domain. The caller cannot supply a replacement rule or scenario.
     """
-    live, targets, changed, guards = {}, [], [], []
+    live = {"ratio": {}, "frameInset": {}}
+    targets = {"ratio": [], "frameInset": []}
+    changed, guards = [], []
     actual = G(V("resolved"), "/rules")
     for identity, rule in rules.items():
         variation = rule.get("variation", {})
-        allowed = variation.get("parameters", {}).get("ratio", {})
         linked = bindings.get(identity, ())
-        if (rule.get("obligation") != "preferred" or allowed.get("mode") != "range"
-                or "ratio" not in rule.get("parameters", {}) or not linked):
+        if not linked:
             continue
-        ratio = finite(rule["parameters"]["ratio"])
         rows = [constraints.get(name, {}) for name in linked]
-        if any(row.get("kind") != "light-ratio" or row.get("obligation") != "preferred"
-               or row.get("authority") != rule.get("authority") or row.get("scope") != rule.get("scope")
-               or row.get("minimum") != ratio or row.get("maximum") != ratio for row in rows):
+        if any(row.get("obligation") != rule.get("obligation")
+               or row.get("authority") != rule.get("authority")
+               or row.get("scope") != rule.get("scope") for row in rows):
             continue
+        parameter = None
+        values = rule.get("parameters", {})
+        policies = variation.get("parameters", {})
+        if (rule.get("obligation") == "preferred" and "ratio" in values
+                and all(row.get("kind") == "light-ratio" and
+                        row.get("minimum") == row.get("maximum") == values["ratio"] for row in rows)):
+            parameter = "ratio"
+        elif (framing and rule.get("obligation") in ("mandatory", "preferred")
+                and "frameInset" in values and all(row.get("kind") == "projected-bounds"
+                and row.get("frameInset") == values["frameInset"] for row in rows)):
+            parameter = "frameInset"
+        if parameter is None or policies.get(parameter, {}).get("mode") != "range":
+            continue
+        allowed = policies[parameter]
+        lo, hi, original = finite(allowed["minimum"]), finite(allowed["maximum"]), finite(values[parameter])
+        if not lo <= original <= hi:
+            fail("invalid_Theme_live_parameter", "A live Theme parameter must start inside its authored range", rule=identity)
+        if parameter == "frameInset":
+            if not 0 <= lo <= hi < 0.5:
+                fail("invalid_Theme_frame_envelope", "A live framing inset needs a usable camera window", rule=identity)
+            # Refuse an envelope whose extreme cannot fit its own fixed
+            # minimum spans, even before any particular cast is selected.
+            for row in rows:
+                camera_residual({**row, "frameInset": hi}, lambda _: C(None))
         for name in linked:
-            if name in live:
-                fail("ambiguous_Theme_light_policy", "One preferred residual cannot follow two light authorities")
-            live[name] = identity
+            if name in live[parameter]:
+                fail("ambiguous_Theme_live_policy", "One construction residual cannot follow two rule authorities")
+            live[parameter][name] = identity
         current = At(actual, C(identity))
-        value = G(current, "/parameters/ratio")
+        value = G(current, "/parameters/" + parameter)
         def narrow(original, path):
-            low, high = (G(current, path + "/" + key) for key in ("minimum", "maximum"))
-            guards.extend([Q("ge", A("add", low, C(0.0)), C(finite(original["minimum"]))),
-                           Q("le", A("add", high, C(0.0)), C(finite(original["maximum"]))),
-                           Q("le", low, high)])
-            return Merge(C(original), R(minimum=low, maximum=high))
-        limits = narrow(allowed, "/variation/parameters/ratio")
+            low, high = (A("add", G(current, path + "/" + key), C(0.0)) for key in ("minimum", "maximum"))
+            guards.extend([Q("ge", low, C(finite(original["minimum"]))),
+                           Q("le", high, C(finite(original["maximum"]))), Q("le", low, high)])
+            # Preserve exact JSON numerics in the rule equality check.
+            return Merge(C(original), R(minimum=G(current, path + "/minimum"), maximum=G(current, path + "/maximum")))
+        limits = narrow(allowed, "/variation/parameters/" + parameter)
         outer = narrow(variation, "/variation") if variation.get("mode") == "range" else C(variation)
         guards.extend([Q("ge", A("add", value, C(0.0)), G(limits, "/minimum")),
                        Q("le", A("add", value, C(0.0)), G(limits, "/maximum"))])
-        targets.append(List(C(identity), value))
+        targets[parameter].append(List(C(identity), value))
         changed.append(List(C(identity), Merge(C(rule), R(
-            parameters=Merge(C(rule["parameters"]), R(ratio=value)),
-            variation=Merge(outer, R(parameters=Merge(C(variation["parameters"]), R(ratio=limits))))))))
+            parameters=Merge(C(values), R(**{parameter: value})),
+            variation=Merge(outer, R(parameters=Merge(C(policies), R(**{parameter: limits}))))))))
     expected = Merge(C(rules), Obj(List(*changed))) if changed else C(rules)
     equality = Q("eq", actual, expected)
-    return live, Obj(List(*targets)) if targets else C({}), Both(equality, *guards) if guards else equality
+    return live, {k: Obj(List(*v)) if v else C({}) for k, v in targets.items()}, Both(equality, *guards) if guards else equality
+
+
+def _live_light_policy(rules, constraints, bindings):
+    """Compatibility entry for independent preferred-light studies."""
+    live, targets, guard = _live_scene_policies(rules, constraints, bindings, framing=False)
+    return live["ratio"], targets["ratio"], guard
 
 
 def compile_theme_construction(theme, profile_id, *, task_operation=None):
@@ -536,10 +584,16 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
                 row = constraints[identity]
                 if row["authority"] != rule["authority"] or row["scope"] != rule["scope"] or row["obligation"] != rule["obligation"]:
                     fail("Theme_constraint_authority_mismatch", "A rule's actual native residual must retain its scope, obligation and independent authority", version=version_id, rule=rule_id, constraint=identity)
+        # A version can own actual drawable/renderable state, rather than a
+        # vaguely shaped conditioning record. The consumer still validates
+        # and renders that state against its own native media contract.
+        realization = construction.get("directRealization")
+        if realization not in (None, "drawing", "physical-scene"):
+            fail("unsupported_theme_realization", "Unknown owned Theme realization medium", version=version_id)
         prefix = "theme.scene/" + version_id
-        live_ratios, light_targets, rules_current = _live_light_policy(
+        live, targets, rules_current = _live_scene_policies(
             resolved_versions[version_id]["rules"], constraints, rule_bindings)
-        compile_solver(prefix, construction, functions, live_ratios=live_ratios)
+        compile_solver(prefix, construction, functions, live_ratios=live["ratio"], live_framing=live["frameInset"])
         slots, productions = keyed(construction["slots"]), keyed(construction["productions"])
         dependency_order(slots)
         compile_support(prefix, construction, slots, functions)
@@ -591,6 +645,8 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
             "value": Concat(G(V("search"), "/solutions"), List(Merge(V("solution"), R(
                 bindings=G(V("current"), "/bindings"), constructionTrace=G(V("current"), "/trace"),
                 lightTargets=G(V("current"), "/lightTargets", C({})),
+                **({"frameInsets": G(V("current"), "/frameInsets")} if live["frameInset"] else {}),
+                **({"nativeRealization": C(realization)} if realization else {}),
                 support=V("support"), authority=V("authorityResult")))))}))
         unresolved = Merge(V("next"), R(unresolved=Concat(G(V("search"), "/unresolved"), List(V("solution")))))
         unsupported = Merge(V("next"), R(rejected=Concat(G(V("search"), "/rejected"), List(R(
@@ -615,7 +671,8 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
         context_digest = {"op": "digest", "domain": "owned-Theme-scene-context/v1", "value": R(version=C(version_id),
             revision=G(V("themePage"), "/revision"), construction=C(construction), resolved=V("resolved"), context=I("/context"), seed=I("/seed"))}
         initial = R(frontier=List(R(native=Call(prefix + "/initial", V("resolved"), I("/context"), I("/seed")),
-            bindings=C({}), settled=C([]), trace=C([]), lightTargets=light_targets)),
+            bindings=C({}), settled=C([]), trace=C([]), lightTargets=targets["ratio"],
+            **({"frameInsets": targets["frameInset"]} if live["frameInset"] else {}))),
             solutions=C([]), unresolved=C([]), rejected=C([]), explored=C(0), resourceBound=C(False))
         if task_operation is not None:
             initial = T(Q("eq", G(V("taskContext"), "/checkpoint/stage"), C(0)), initial,

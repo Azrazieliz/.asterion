@@ -97,7 +97,7 @@ def radiance_program(namespace,plan,operations):
     required={"context","construction_labels","construction_fields","physical_scene","physical_source","source_decode","transport","physical_export"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Physical realization lacks an actual owned scene, optics or transport closure")
-    functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),**visual_knowledge_functions()}
+    functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),**visual_knowledge_functions(direct_theme="physical-scene")}
     inputs={"op":"input","path":""}
     task=plan.get("continuation_protocol")=="asterion.continuation/1"
     checkpoint_role=plan.get("checkpoint_input")

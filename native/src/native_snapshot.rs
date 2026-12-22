@@ -465,6 +465,8 @@ impl NativeSession {
         if profile == "K03" && !header_only {
             if let Some(version) = version {
                 let theme = body["data"].get("theme").or_else(|| body.get("theme")).ok_or("E_UNAVAILABLE: Theme native authority")?;
+                let complete_roster = theme["versions"].as_object().map(|v| v.len())
+                    .or_else(|| theme["versions"].as_array().map(|v| v.len())).unwrap_or(0);
                 let mut selected = None;
                 if let Some(versions) = theme["versions"].as_object() { selected = versions.get(version); }
                 if let Some(versions) = theme["versions"].as_array() {
@@ -477,8 +479,16 @@ impl NativeSession {
                 p.reserve(8192 + version.len() as u64 * 3)?;
                 let mut versions = serde_json::Map::new(); versions.insert(version.into(), selected);
                 let mut authority = serde_json::Map::new(); authority.insert("shared".into(), shared); authority.insert("versions".into(), Value::Object(versions));
+                for key in ["systems", "relations"] {
+                    if let Some(value) = theme.get(key) { authority.insert(key.into(), p.copy(value)?); }
+                }
+                // Keep scope and the original roster cardinality before
+                // resolving: a selective read must not look like a legacy
+                // single-example file and borrow the default version's cards.
                 p.snapshot["data"]["theme"] = Value::Object(authority);
-                theme_scope = json!({"sharedComplete":true,"versions":[version]});
+                theme_scope = json!({"sharedComplete":true,"versions":[version],"versionedContent":complete_roster>1});
+                p.reserve(8192)?;
+                p.put("projection", json!({"schema":"asterion.snapshot-projection/1","theme":&theme_scope}))?;
                 // Resolve with the same grant, then move the complete authored
                 // overlay into this projection. No complete source clone occurs.
                 let remaining = p.remaining()?;

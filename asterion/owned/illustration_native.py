@@ -304,7 +304,7 @@ def drawing_functions(profile,extent):
     projection_functions(functions,p)
     parameters={str(i).zfill(8):{"minimum":-1.,"maximum":1.,"step":p["finiteDifferenceStep"],"units":"1","frame":"owned-normalized-drawing-parameters",
         "initial":G(V("state"),"/parameters/"+str(i)+"/initial",C(0.))} for i in range(p["maximumVariables"])}
-    constraints={name:{"kind":"owned-residual","residual":Call("drawing.residual",V("values"),V("state"),C(hard)),
+    constraints={name:{"kind":"owned-residual","residual":{"expression":Call("drawing.residual",V("values"),V("state"),C(hard))},
         "obligation":"mandatory" if hard else "preferred","authority":"independently-owned-E01-construction","scope":"actual-current-anatomy-and-declared-drawing-obligations",
         "units":"1","frame":"individually-normalized-actual-residuals","scale":1.,"tolerance":1. if hard else 0.,"weight":1.}
         for name,hard in (("intrinsic-and-declared-hard-obligations",True),("declared-artistic-objectives",False))}
@@ -351,7 +351,7 @@ def drawing_program(namespace,plan,operations):
     from .construction_native import native_functions,condition_bindings
     from .visual_knowledge_native import visual_knowledge_bindings,visual_knowledge_functions,clinical_morphology_functions,clinical_decoder_binding
     p=drawing_profile(plan["drawing_profile"]);entries={key:operations[name] for key,name in plan["entries"].items()}
-    functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"]),**visual_knowledge_functions(),**clinical_morphology_functions(namespace)}
+    functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"]),**visual_knowledge_functions(direct_theme="drawing"),**clinical_morphology_functions(namespace)}
     if "drawing_pixel_decode" in entries:
         from .illustration_character_mark_native import character_mark_functions
         functions.update(character_mark_functions(namespace,entries,p))

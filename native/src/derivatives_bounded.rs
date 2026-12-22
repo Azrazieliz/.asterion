@@ -570,6 +570,27 @@ fn conflict(p: &mut Projection<'_, '_>, conflicts: &mut Value, field: &str, id: 
     p.push(conflicts, value)
 }
 
+fn theme_components(shared: &Value, local: &Value, kind: &str, conflicts: &mut Value,
+    p: &mut Projection<'_, '_>) -> Result<Value> {
+    let base = p.live;
+    let inherited = keyed(shared, p)?;
+    let own = keyed(local, p)?;
+    let entries = inherited.len().checked_add(own.len()).ok_or("E_LIMIT: Theme component roster")?;
+    let indexes = p.live.checked_sub(base).ok_or("E_INTERNAL: Theme component indexes")?;
+    let mut resolved = p.object()?;
+    for (id, value) in &inherited { p.put_copy(&mut resolved, id, value)?; }
+    for (id, value) in own {
+        p.budget.charge(u64::from(usize::BITS-(entries+1).leading_zeros()).max(1),0)?;
+        if let Some(previous) = inherited.get(id) {
+            if !p.equal(previous, value)? {
+                conflict(p, conflicts, kind, id, "E_SHARED_THEME_COMPONENT_SHADOW")?;
+            }
+        } else { p.put_copy(&mut resolved, id, value)?; }
+    }
+    drop(inherited); p.release(indexes)?;
+    Ok(resolved)
+}
+
 fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Result<Value> {
     let base = p.live;
     if let Some(projection) = snapshot.get("projection") {
@@ -674,8 +695,14 @@ fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Resu
             if let Some(shared) = objects.get(object_id) { if !p.equal(shared, value)? { conflict(p, &mut conflicts, "object", object_id, "E_SHARED_OBJECT_SHADOW")?; continue; } }
             p.put_copy(&mut objects, object_id, value)?;
         }
+        let shared_view = theme["versions"].as_object().map(|v| v.len())
+            .or_else(|| theme["versions"].as_array().map(|v| v.len())).unwrap_or(0) > 1
+            || snapshot["projection"]["theme"]["versionedContent"] == true;
+        if shared_view && content.get("theme.variation").is_none() {
+            put!(p, &mut content, "theme.variation", p.array()?);
+        }
         for role in ["theme.identity", "theme.representations", "theme.systems", "theme.relations", "theme.versions"] {
-            if content.get(role).is_none() {
+            if content.get(role).is_none() && (!shared_view || role == "theme.versions") {
                 if let Some(value) = snapshot["content"].get(role) { p.put_copy(&mut content, role, value)?; }
             }
             let complete=if let Some(ids)=content[role].as_array().filter(|ids|role=="theme.relations"||!ids.is_empty()){
@@ -703,14 +730,18 @@ fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Resu
                 p.push(&mut requirements, value)?;
             }
         }
+        let systems = theme_components(&theme["systems"], &version["systems"], "system", &mut conflicts, p)?;
+        let relations = theme_components(&theme["relations"], &version["relations"], "relation", &mut conflicts, p)?;
         let complete = conflicts.as_array().is_some_and(|a| a.is_empty());
         let mut out = p.object()?; let mut pin = p.object()?;
         for field in ["namespace", "revision"] { p.put_copy(&mut pin, field, &snapshot[field])?; }
         p.put(&mut out, "pin", pin)?; put!(p, &mut out, "version", p.string(id)?);
         put!(p, &mut out, "state", p.string(if complete { "resolved" } else { "conflict" })?);
         for (field, value) in [("rules", resolved), ("origins", origins), ("order", resolved_order), ("objects", objects),
-            ("content", content), ("conflicts", conflicts), ("requiredVerification", requirements)] { p.put(&mut out, field, value)?; }
+            ("content", content), ("systems", systems), ("relations", relations),
+            ("conflicts", conflicts), ("requiredVerification", requirements)] { p.put(&mut out, field, value)?; }
         put!(p, &mut out, "publication", p.string("not-committed")?);
+        for key in ["identity", "source"] { p.put_copy(&mut out, key, &version[key])?; }
         p.put_copy(&mut out, "nativeRepresentations", &version["representations"])?; p.put_copy(&mut out, "completeVersion", version)?;
         out
     };

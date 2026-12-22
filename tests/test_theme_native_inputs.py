@@ -81,19 +81,24 @@ class NativeThemeInputTests(unittest.TestCase):
         dependencies = [{"table": kind, "id": identity} for kind, records in self.assembly.records.items() for identity in records]
         dependencies.append({"table": "objects", "id": self.profile})
         self.assembly.program("regression", program, ordinary_contract("regression", "Theme-law", [], ["result"]), dependencies=dependencies)
-        self.assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": data or {}, "operations": self.assembly.operations})
+        fixture_data = {"taxonomy": {"families": {}, "terms": {}, "candidates": {}}, **(data or {})}
+        self.assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": fixture_data, "operations": self.assembly.operations})
         native = self.assembly.finish()
         exports = {**native["exports"], "asterion.profile": {"object": self.profile,
             "contract": ordinary_contract("regression", "profile", [], ["native"]), "policy": {},
             "closureRoots": [{"table": "objects", "id": self.profile}]}}
         path = self.root / "native-Theme-arithmetic.asterion"
         trust = {self.namespace: [self._public]}
-        self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
+        limits = {"work": 1_000_000_000, "read_bytes": 64 << 20, "memory_bytes": 512 << 20,
+                  "output_bytes": 64 << 20, "depth": 128, "branches": 1_000_000}
+        staged = self.library.stage_candidate({"construct": True, "edit": True,
+            "path": str(self.root / "unpublished-target.asterion"), "stagingPath": str(path), "namespace": self.namespace,
             "profile": "K07", "signingKeyFile": str(self.key), "trustedKeys": trust,
             "records": native["records"], "chunks": native["chunks"], "exports": exports,
-            "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
-        with self.library.open(path, trustedKeys=trust, compute=True) as session:
-            return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": {}})["result"]["result"]
+            "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": [], "budget": limits})
+        self.assertFalse(staged["published"])
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=limits) as session:
+            return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": {}, "budget": limits})["result"]["result"]
 
     def native_construction(self, *, status="supported", units="m", mode="object"):
         measurement = {"value": [2.0], "role": "contact-position", "nativeType": "native:point-1D",
@@ -142,12 +147,17 @@ class NativeThemeInputTests(unittest.TestCase):
         selected=lambda request:Call("construction.resolve-theme",C(request),C(False),C(binding))
         apply=lambda request,prior:Call("construction.themed-input",C(request),prior)
         attempt=lambda body:{"op":"attempt","value":body}
+        functions=production_theme_functions()
+        # This is explicitly a pure retained-input check, not a fresh foreign
+        # invocation. The sentinel fails if the retained path redispatches.
+        functions["visual.knowledge.theme"]["body"]={"op":"assert","condition":C(False),
+            "value":C(None),"code":"unexpected-fresh-theme-in-retained-check"}
         result=self.invoke(Program(R(result=R(
             noClip=apply(plain,Call("construction.resolve-theme",C(plain),C(True),C(None))),
             retained=apply(plain,selected(plain)),
             changed=attempt(selected(changed)),
             swapped=attempt(apply({"nativeConstruction":{"width":9}},C(binding))))),
-            production_theme_functions()))
+            functions))
         self.assertEqual(result["noClip"],plain)
         self.assertEqual(result["retained"]["nativeConstruction"],{"base":design,"theme":theme})
         self.assertFalse(result["changed"]["accepted"])
@@ -224,6 +234,65 @@ class NativeThemeInputTests(unittest.TestCase):
             self.assertEqual(result[case], {"valid": True, "measured": [0., 0., 0.]})
         for case in ("conflict", "lost", "expanded"):
             self.assertFalse(result[case]["valid"])
+
+    def test_projected_theme_framing_moves_camera_for_unfamiliar_geometry(self):
+        from asterion.knowledge_scene import _live_scene_policies
+
+        def vertices(x, y):
+            return [[i*x, j*y, z] for i in (-1, 1) for j in (-1, 1) for z in (0., .3)]
+
+        def camera(depth):
+            return {"vector": [{"value": [1.,0.,0.,0.]}, {"value": [0.,1.,0.,0.]},
+                {"vector": [{"value": 0.}, {"value": 0.}, {"value": 1.}, depth]}]}
+
+        def bounds(subject):
+            return {"kind": "projected-bounds", "obligation": "mandatory", "authority": self.namespace,
+                "scope": "camera-window", "components": [
+                    {"units": units, "frame": "camera", "scale": 1., "tolerance": 1e-6, "weight": 1.}
+                    for units in ["screen"]*6 + ["near-plane-ratio"]],
+                "window": [-1.,1.,-1.,1.], "minimumSpan": [.1,.1], "frameInset": .05,
+                "minimumDepth": .1, "depthSign": 1, "camera": camera({"variable": "distance"}), "vertices": subject}
+
+        original = {"obligation": "mandatory", "authority": self.namespace, "scope": "camera-window",
+                    "parameters": {"frameInset": .05},
+                    "variation": {"parameters": {"frameInset": {"mode": "range", "minimum": 0., "maximum": .3}}}}
+        constraint = bounds({"expression": G(V("context"), "/vertices")})
+        specification = {"variables": {"distance": {"units": "m", "frame": "camera",
+                "initial": C(1.), "minimum": .1, "maximum": 8., "step": 1e-5}},
+            "constraints": {"whole-subject": constraint},
+            "materialize": R(distance=At(V("values"), C(0)), vertices=G(V("context"), "/vertices")),
+            "solver": {"iterations": 10, "lineSearchSteps": 4, "damping": 1e-7, "stepTolerance": 1e-10}}
+        functions = scene_math()
+        live, targets, guard = _live_scene_policies({"keep": original}, specification["constraints"], {"keep": ["whole-subject"]})
+        compile_solver("full-subject", specification, functions, live_framing=live["frameInset"])
+        def solve(x, y, inset, cap=.3):
+            revised = deepcopy(original)
+            revised["parameters"]["frameInset"] = inset
+            revised["variation"]["parameters"]["frameInset"]["maximum"] = cap
+            return L([("resolved", C({"rules":{"keep": revised}}))],
+                R(admitted=guard, constructed=Call("full-subject/solve", R(native=C({}), frameInsets=targets["frameInset"]),
+                    C({"vertices": vertices(x, y)}))))
+        invalid = bounds({"value": vertices(.15, .12)})
+        invalid["camera"] = camera({"value": -.15})
+        report = self.invoke(Program(R(result=R(tall=solve(.26, .95, .15), wide=solve(1.3, .31, .15),
+            local=solve(1.3, .31, .05), expanded=solve(.26, .95, .15, .35),
+            behind=constraint_terms(invalid, []))), functions))
+
+        for label, inset in (("tall", .15),("wide", .15),("local", .05)):
+            self.assertTrue(report[label]["admitted"])
+            actual = report[label]["constructed"]
+            self.assertTrue(actual["verification"]["hardValid"])
+            native = actual["native"]
+            # Reproject the emitted native construction independently of the
+            # solver's residuals. Screen bounds use both faces, not a center.
+            projected = [(x/(z+native["distance"]), y/(z+native["distance"])) for x,y,z in native["vertices"]]
+            self.assertLessEqual(max(abs(v) for p in projected for v in p), 1-2*inset+1e-6)
+            self.assertGreater(native["distance"], 1.)
+            self.assertGreaterEqual(min(z+native["distance"] for _,_,z in native["vertices"]), .1)
+        self.assertGreater(report["wide"]["constructed"]["native"]["distance"],
+                           report["local"]["constructed"]["native"]["distance"])
+        self.assertFalse(report["expanded"]["admitted"])
+        self.assertGreater(report["behind"][6], 1.)
 
     def test_native_2D_window_and_semantic_distinction_are_actual_predicates(self):
         functions = scene_math()

@@ -36,6 +36,7 @@ use sha2::{Digest,Sha256};
 #[path="native_intervention_discovery.rs"]mod intervention_discovery;
 #[path="native_intervention_learning.rs"]mod intervention_learning;
 #[path="native_semantic_memory.rs"]pub(crate) mod semantic_memory;
+#[path="scene_projected_footprint.rs"]mod projected_footprint;
 type Bindings=BTreeMap<String,Value>;
 /// A child scope owns only the bindings it introduces. Its immutable lexical
 /// parent and borrowed values remain charged in their original live roots.
@@ -271,7 +272,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|"statistics.row-correlation"|"statistics.row-path"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"geometry.projected-footprint"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
                     "image.recognition-relations"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"semantic.reason"|"semantic.observe"|"semantic.compose"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -438,10 +439,71 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
         let value=match result{Ok(value)=>value,Err(error)=>{self.settle_memory_work()?;return Err(error);}};
         self.memory.reserve(value_bytes(&value,self.memory.limit,0)?)?;self.account_memory_work()?;Ok(value)
     }
+    // Keep family scratch out of the recursive dispatcher. Otherwise each
+    // literal and field lookup reserves a stack frame large enough for the
+    // most demanding media instruction, before the admitted depth is reached.
     fn eval_inner(&mut self,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
         self.budget.charge(1,0)?;
         if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: native program depth".into());}
-        let value=match name(e,"op")?{
+        let op=name(e,"op")?;
+        match op{
+            "input"|"const"|"var"|"let"|
+            "if"|"array"|"record"|"entries"|
+            "object"|"get"|"at"|"length"|
+            "keys"=>self.eval_values(op,e,scope,depth),
+            "normalize"|"digest"|"identity"=>self.eval_identity(op,e,scope,depth),
+            "random"=>self.eval_random(op,e,scope,depth),
+            "integer"|"rational"|"range"=>self.eval_integral(op,e,scope,depth),
+            "iterate"|"attempt"=>self.eval_iteration(op,e,scope,depth),
+            "map"|"filter"|"fold"|"group"=>self.eval_collection(op,e,scope,depth),
+            "concat"|"merge"|"sort"|"unique"=>self.eval_ordered(op,e,scope,depth),
+            "arithmetic"=>self.eval_arithmetic(op,e,scope,depth),
+            "geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|
+            "animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|
+            "image.protectedMask"=>self.eval_visual(op,e,scope,depth),
+            "image.latentTile"|"image.recognition-relations"|"image.compositionSignature"|"image.pairedStatistics"=>self.eval_image_analysis(op,e,scope,depth),
+            "linear.solve"|"linear.rowProjection"|"linear.assign"=>self.eval_linear(op,e,scope,depth),
+            "geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.fit-affine"|"independent.measure"=>self.eval_surface_indices(op,e,scope,depth),
+            "semantic.reason"|"semantic.observe"|"semantic.compose"|"geometry.fit-camera"|
+            "geometry.estimate-camera"|"geometry.fit-surface"|"geometry.projected-footprint"|"geometry.depth-features"|
+            "geometry.reconstruct-solid"=>self.eval_geometry_observation(op,e,scope,depth),
+            "geometry.assemble-attached-material"|"geometry.bind-render-trajectory"|"geometry.scope-surface-edit"|"geometry.complete-character-surface"|
+            "geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-color"|
+            "geometry.prepare-metered-clip-lighting"=>self.eval_geometry_construct(op,e,scope,depth),
+            "geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.acquire-ideal-mirror"|"geometry.acquire-uv-conductor"|
+            "geometry.acquire-thin-sheet"|"geometry.acquire-volume-affine"|"geometry.acquire-volume-absorption"=>self.eval_optics(op,e,scope,depth),
+            "geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.bind-character-element-rig"|
+            "geometry.extract-character-metric-equipment"|"geometry.combine-character-metric-body"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|
+            "geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"=>self.eval_character(op,e,scope,depth),
+            "geometry.verify-spatial-edit"|"media.verify-plate-coverage"|"media.observe-plate-contours"|"media.splice-animation"|
+            "geometry.observe-independent-element-links"|"media.verify-independent-element-plate"|"geometry.isolate-element"=>self.eval_geometry_edit(op,e,scope,depth),
+            "geometry.fit-skin"|"geometry.verify-skin"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-motion"|
+            "geometry.recover-depth-bearing"|"geometry.bind-radial-hinges"|"geometry.construct-axis-assembly"|"geometry.edit-original-glb"=>self.eval_rig(op,e,scope,depth),
+            "geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.prepare-surface"|
+            "geometry.verify-export"|"geometry.verify-radial-interfaces"|"geometry.ray-query"=>self.eval_verify_geometry(op,e,scope,depth),
+            "research.reason"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|
+            "intervention.mutate-aligned"|"intervention.discover"|"mechanism.induce"=>self.eval_research(op,e,scope,depth),
+            "numeric.sum"|"numeric.bound-motion-curve"|"numeric.compare-sums"=>self.eval_numeric(op,e,scope,depth),
+            "text.resolve-pronunciation"|"text.acquire-pronunciation"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|
+            "text.scan-artist-lyrics"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"|"text.align-singing"|
+            "signal.fit-nasal-branch"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"signal.fit-acoustics"|
+            "signal.fit-room-decay"=>self.eval_voice(op,e,scope,depth),
+            "statistics.row-path"|"statistics.row-correlation"|"statistics.fit-recognition-calibration"|"statistics.fit-pregraph-group-likelihood"|
+            "statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"=>self.eval_statistics(op,e,scope,depth),
+            "text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"text.realize-grammar"|
+            "text.byte-length"|"text.chars"|"text.slice"=>self.eval_language(op,e,scope,depth),
+            "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"=>self.eval_bytes(op,e,scope,depth),
+            "compare"|"and"|"or"|"not"|
+            "assert"=>self.eval_predicate(op,e,scope,depth),
+            "call"=>self.eval_function(op,e,scope,depth),
+            "match"|"rewrite"|"patch"=>self.eval_rules(op,e,scope,depth),
+            "native.query"|"native.invoke"=>self.eval_nested(op,e,scope,depth),
+            _=>return Err("E_UNSUPPORTED: file-owned native program instruction".into()),
+        }
+    }
+    #[inline(never)]
+    fn eval_values(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "input"=>self.memory.copy(self.input.pointer(e["path"].as_str().unwrap_or("")).ok_or("E_PATH: native input selection")?)?,
             "const"=>self.memory.copy(e.get("value").ok_or("E_TYPE: constant body")?)?,
             "var"=>self.memory.copy(scope.get(name(e,"name")?,self.budget)?)?,
@@ -498,6 +560,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let value=self.read_operand(&e["value"],scope,depth+1)?;
                 Value::Array(value.as_object().ok_or("E_TYPE: keys operand")?.keys().map(|k|{self.memory.slot(k)?;Ok(json!(k))}).collect::<Result<_>>()?)
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_identity(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "normalize"=>{
                 let value=self.eval(&e["value"],scope,depth+1)?;let text=value.as_str().ok_or("E_TYPE: normalized text")?;
                 let stable=self.memory.live;
@@ -528,7 +596,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 local[6]=(local[6]&15)|0x40;local[8]=(local[8]&63)|0x80;
                 json!(crate::neutral::identity::SemanticId{namespace,local}.to_string())
             }
-            "random"=>{
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_random(&mut self,_op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok({
                 let seed=self.eval(&e["seed"],scope,depth+1)?;let seed=self.canonical(&seed)?;
                 let shape=self.eval(&e["shape"],scope,depth+1)?;
                 let shape=list(&shape)?.iter().map(|n|n.as_u64().ok_or("E_TYPE: random tensor axis")).collect::<std::result::Result<Vec<_>,_>>()?;
@@ -574,7 +647,11 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 }
                 self.memory.reserve((shape.len()as u64)*VALUE_BYTES+MAP_BASE+2*MAP_ENTRY)?;
                 let mut result=serde_json::Map::new();result.insert("shape".into(),Value::Array(shape.into_iter().map(Value::from).collect()));result.insert("values".into(),Value::Array(values));Value::Object(result)
-            }
+            })
+    }
+    #[inline(never)]
+    fn eval_integral(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "integer"=>{
                 let values=self.arguments(e,scope,depth)?;
                 let args=values.iter().map(|v|v.as_i64().map(i128::from).or_else(||v.as_u64().map(i128::from)).ok_or("E_TYPE: exact integer")).collect::<std::result::Result<Vec<_>,_>>()?;
@@ -613,6 +690,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.memory.reserve(n.checked_mul(VALUE_BYTES).ok_or("E_RESOURCE_EXHAUSTED: range memory")?)?;
                 Value::Array((start..end).map(|n|json!(n)).collect())
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_iteration(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "iterate"=>{
                 let state_name=e["stateName"].as_str().unwrap_or("state");let index_name=e["indexName"].as_str().unwrap_or("iteration");
                 if state_name.is_empty()||index_name.is_empty()||state_name==index_name{return Err("E_TYPE: iterate requires distinct nonempty state/index bindings".into());}
@@ -668,6 +751,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     },
                 }Value::Object(result)
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_collection(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "map"|"filter"|"fold"=>{
                 let items=self.read_operand(&e["value"],scope,depth+1)?;let mut output=Vec::new();let mut output_heap=0u64;
                 let stable=self.memory.live;let retained_trace=self.trace_bytes;
@@ -742,6 +831,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 for(_, (key,items))in groups{self.budget.charge(1,0)?;let mut record=serde_json::Map::new();record.insert("key".into(),key);record.insert("items".into(),Value::Array(items));result.push(Value::Object(record));}
                 Value::Array(result)
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_ordered(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "concat"=>{
                 let args=self.arguments(e,scope,depth)?;
                 if args.iter().all(Value::is_string){let length=args.iter().try_fold(0usize,|sum,v|sum.checked_add(v.as_str().unwrap_or("").len()).ok_or("E_LIMIT: concatenated text"))?;
@@ -787,7 +882,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.memory.reserve((indexed.len()as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: sort result slots")?)?;
                 Value::Array(indexed.into_iter().map(|(_,_,value)|value).collect())
             }
-            "arithmetic"=>{
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_arithmetic(&mut self,_op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok({
                 let args=self.arguments(e,scope,depth)?.iter().map(numeric).collect::<Result<Vec<_>>>()?;
                 let unary=||args.first().copied().ok_or("E_TYPE: arithmetic operand");
                 let binary=||if args.len()==2{Ok((args[0],args[1]))}else{Err("E_TYPE: binary arithmetic arity")};
@@ -809,7 +909,11 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     "floor"=>libm::floor(unary()?),"ceil"=>libm::ceil(unary()?),
                     _=>return Err("E_UNSUPPORTED: arithmetic operator".into()),
                 };finite(answer)?
-            }
+            })
+    }
+    #[inline(never)]
+    fn eval_visual(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"=>{
                 let tensor=self.eval(&e["tensor"],scope,depth+1)?;
                 let models=self.read_operand(&e["models"],scope,depth+1)?;
@@ -944,6 +1048,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let mut result=json!({"shape":[1,1,h,w],"dtype":"f32le"});
                 result["values"]=Value::Array(values);result
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_image_analysis(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "image.latentTile"=>{
                 // Globally indexed bilinear projection of an actual retained
                 // overview latent. Source evaluated once; no copied full
@@ -1082,6 +1192,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 }
                 Value::Array(rows)
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_linear(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "linear.solve"=>{
                 let matrix=self.eval(&e["matrix"],scope,depth+1)?;let right=self.eval(&e["right"],scope,depth+1)?;
                 let tolerance=match e.get("pivotTolerance"){None=>1e-12,Some(v)=>numeric(v)?};
@@ -1116,6 +1232,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 json!({"columns":assignment.columns,"cost":assignment.cost,"lowerBound":assignment.lower,"upperBound":assignment.upper,
                     "exactCost":{"mantissaHex":assignment.mantissa,"binaryExponent":assignment.exponent},"tieOrder":"ascending columns with stable augmenting predecessors"})
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_surface_indices(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "geometry.same-planar-material"|"geometry.planar-ray-weights"=>{
                 let point=self.eval(&e["point"],scope,depth+1)?;
                 fn coord(value:&Value)->Result<[f64;2]>{
@@ -1168,6 +1290,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.account_memory_work()?;
                 crate::native_independent_metrics::measure(&spec,&request,self.budget)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_geometry_observation(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "semantic.reason"|"semantic.observe"|"semantic.compose"=>{
                 let state=self.eval(&e["state"],scope,depth+1)?;
                 let request=self.eval(&e["request"],scope,depth+1)?;
@@ -1203,6 +1331,15 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let result=surface_fit::fit(&asset,&cameras,&sources,&request,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            "geometry.projected-footprint"=>{
+                let camera=self.eval(&e["camera"],scope,depth+1)?;
+                let vertices=self.eval(&e["vertices"],scope,depth+1)?;
+                let sign=numeric(&self.eval(&e["depthSign"],scope,depth+1)?)?;
+                let near=numeric(&self.eval(&e["minimumDepth"],scope,depth+1)?)?;
+                self.account_memory_work()?;
+                self.memory.reserve(4096)?;
+                projected_footprint::measure(&camera,&vertices,sign,near,self.budget)?
+            }
             "geometry.depth-features"=>{
                 let sources=self.eval(&e["sources"],scope,depth+1)?;let profile=self.eval(&e["profile"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual depth perception input memory")?;
@@ -1218,6 +1355,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let result=crate::owned_poisson::reconstruct(&asset,&request,&sources,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_geometry_construct(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "geometry.assemble-attached-material"=>{
                 let scene=self.eval(&e["scene"],scope,depth+1)?;
                 let geometry=self.eval(&e["geometry"],scope,depth+1)?;
@@ -1304,6 +1447,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let result=crate::scene_asset::light_calibration::prepare(&view,&frame,&duration,&originals,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_optics(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "geometry.acquire-dielectric-slab"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;
                 let originals=self.eval(&e["sources"],scope,depth+1)?;
@@ -1367,6 +1516,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let result=crate::scene_asset::volume_acquisition::acquire(&asset,&component,&originals,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_character(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "geometry.infer-character-hull"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated character hull live memory")?;
@@ -1447,6 +1602,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let result=crate::owned_codec::observe_stereo_hinge(&request,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_geometry_edit(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "geometry.verify-spatial-edit"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact spatial edit observation live memory")?;
@@ -1498,6 +1659,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let result=crate::owned_element::isolate(&native,&owner,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_rig(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "geometry.fit-skin"|"geometry.verify-skin"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["requirements"],scope,depth+1)?;
                 let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
@@ -1559,6 +1726,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let revised=crate::owned_codec::edit_original_glb(&raw,&digest,&request,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,revised)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_verify_geometry(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "geometry.prepare-retained-surface"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;
                 let policy=self.eval(&e["policy"],scope,depth+1)?;
@@ -1630,6 +1803,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let result=crate::native_geometry::query(&triangles,&rays,leaf,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_research(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "research.reason"=>{
                 let policy=self.eval(&e["policy"],scope,depth+1)?;
                 let input=self.eval(&e["request"],scope,depth+1)?;
@@ -1698,6 +1877,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 }else{mechanism_induction::induce_search(&evidence,id,derivative,&contract,&search,budget)})?;
                 self.memory.reserve(value_bytes(&result,available,0)?)?;result
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_numeric(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "numeric.sum"=>{
                 let values=self.eval(&e["values"],scope,depth+1)?;
                 let requirements=assignment::sum_requirements(&values,None,self.budget)?;
@@ -1720,6 +1905,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.memory.reserve(requirements.memory)?;self.account_memory_work()?;self.budget.charge(requirements.work,0)?;
                 json!(assignment::compare_sums(&left,&right,&requirements,self.budget)?)
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_voice(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "text.resolve-pronunciation"|"text.acquire-pronunciation"=>{
                 let model=self.eval(&e["model"],scope,depth+1)?;
                 let acquire=e["op"]=="text.acquire-pronunciation";
@@ -1795,6 +1986,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     else{acoustic_fit::fit(&model,&observations,&policy,&mut numerical,self.budget.cancellation())};
                 self.finish_numerical(&numerical,result)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_statistics(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "statistics.row-path"=>{
                 row_path::check(e)?;
                 self.memory.reserve(4096)?;
@@ -1841,6 +2038,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     else{joint_identity_calibration::predict(&primary,&configuration,&mut numerical,self.budget.cancellation())};
                 self.finish_numerical(&numerical,result)?
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_language(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"=>{
                 let acquisition=e["op"]!="text.apply-morphology";
                 let value=self.eval(if acquisition{&e["observations"]}else{&e["morphology"]},scope,depth+1)?;
@@ -1892,6 +2095,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     self.memory.reserve((byte_end-byte_start)as u64+VALUE_BYTES)?;Value::String(text[byte_start..byte_end].to_owned())
                 }
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_bytes(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "bytes.concat"=>{
                 let arguments=if let Some(parts)=e.get("parts"){
                     if e.get("args").is_some(){return Err("E_TYPE: choose fixed native byte arguments or one ordered page collection".into());}
@@ -1965,6 +2174,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     self.memory.reserve(digest.capacity()as u64+VALUE_BYTES)?;Value::String(digest)
                 }
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_predicate(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "compare"=>{
                 let args=self.arguments(e,scope,depth)?;
                 if args.len()!=2{return Err("E_TYPE: comparison arity".into());}
@@ -1998,7 +2213,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 }
                 self.eval(&e["value"],scope,depth+1)?
             }
-            "call"=>{
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_function(&mut self,_op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok({
                 let program=self.program;
                 let function=program["functions"].get(name(e,"name")?).ok_or("E_TYPE: owned function unavailable")?;
                 let parameters=list(&function["parameters"])?;let arguments=list(&e["args"])?;
@@ -2010,7 +2230,11 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 if parameters.len()!=args.len(){return Err("E_TYPE: owned function arity".into());}
                 for(parameter,value)in parameters.iter().zip(args){let parameter=parameter.as_str().ok_or("E_TYPE: parameter name")?;self.memory.slot(parameter)?;local.values.insert(parameter.into(),value);}
                 self.eval(&function["body"],&local,depth+1)?
-            }
+            })
+    }
+    #[inline(never)]
+    fn eval_rules(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "match"=>{
                 let value=self.eval(&e["value"],scope,depth+1)?;self.memory.reserve(2*MAP_BASE+2*MAP_ENTRY)?;let mut bindings=Bindings::new();
                 let matched=pattern(&e["pattern"],&value,&mut bindings,self.budget,&mut self.memory,depth+1)?;
@@ -2045,6 +2269,12 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     replace_pointer(&mut candidate,pointer,replacement)?;
                 }candidate
             }
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
+    }
+    #[inline(never)]
+    fn eval_nested(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        Ok(match op{
             "native.query"|"native.invoke"=>{
                 if self.pure_depth>0{return Err("E_EFFECT: native call inside a pure attempt".into());}
                 let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;let maximum=self.budget.limits.work.saturating_sub(self.budget.work);
@@ -2066,8 +2296,8 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.budget.check()?;
                 self.memory.reserve(value_bytes(&value,available,0)?)?;value
             }
-            _=>return Err("E_UNSUPPORTED: file-owned native program instruction".into()),
-        };self.result(value)
+            _=>return Err("E_INTERNAL: symbolic instruction dispatch".into()),
+        })
     }
     fn rewrite_node(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope<'_>,depth:u32)->Result<(Value,bool)>{
         self.account_memory_work()?;let before=self.memory.live;let trace_before=self.trace_bytes;
