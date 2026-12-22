@@ -3716,11 +3716,12 @@ def validate_native_candidate(request, value, context):
             prior_evidence = request.get("objective", {}).get("retainedKnowledge", {}).get("evidenceRoots", ())
             knowledge["voice"] = vocal_plan(knowledge["voice"], request["identity"], roots | set(prior_evidence))
         elif profile == "K02":
-            from .knowledge_written_methodology import bind_written_source
+            from .knowledge_written_methodology import bind_written_source, ordered_leaf_operations
             bind_written_source(knowledge, request["evidence"], budget=context.budget)
+            validate_taxonomy(knowledge["taxonomy"])
             if "writtenPolicy" in knowledge:
                 compile_methodology_validation(knowledge)
-            validate_taxonomy(knowledge["taxonomy"])
+                ordered_leaf_operations(knowledge, keyed(knowledge["taxonomy"]["entries"]))
             for entry in keyed(knowledge["taxonomy"]["entries"]).values():
                 if not entry.get("fragment") or not entry.get("constructionOperations"):
                     fail("unacquired_concept", "Methodology leaf is descriptive rather than operative native construction knowledge")
@@ -4458,7 +4459,9 @@ class KnowledgeProvider:
                 core = assembly.program("methodology.prepare-fit", compile_fitted_constructor(prepared, fitting, prepared=True),
                     ordinary_contract("methodology", "prepare-fit", ["state"], prepared_outputs),
                     dependencies=[profile_id, prepared, fitting], creative=True)
-        specialist = assembly.program("methodology.specialist-construct", compile_specialist_constructor(activation, core, prepared=broad),
+        from .knowledge_written_methodology import owned_procedure_leaves
+        specialist = assembly.program("methodology.specialist-construct",
+            compile_specialist_constructor(activation, core, prepared=broad, written_leaves=owned_procedure_leaves(method)),
             ordinary_contract("methodology", "specialist-construct", ["state"],
                 ["native", "receiverModified", "concepts"] + (["preparation"] if broad else [])), creative=True,
             dependencies=[profile_id, activation, core])

@@ -346,13 +346,15 @@ def compile_concept_materialization(methodology, profile_id, operations):
     All supplied signatures are reconciled against the enrolled owned contract.
     """
     entries = keyed(methodology["taxonomy"]["entries"])
+    from .knowledge_written_methodology import ordered_leaf_operations
+    orders = ordered_leaf_operations(methodology, entries)
     functions = {}
     unavailable = R(available=C(False), binding=V("binding"), contributions=C([]),
         unavailable=C("unknown-canonical-methodology-leaf"))
     for identity, entry in reversed(sorted(entries.items())):
         chain = R(available=C(True), fragment=C(entry["fragment"]), contributions=C([]), unavailable=C(None))
         declared = entry.get("constructionBindings", {})
-        for ordinal, name in enumerate(entry["constructionOperations"]):
+        for ordinal, name in enumerate(orders.get(identity, entry["constructionOperations"])):
             if name not in operations:
                 fail("unacquired_concept", "A selected leaf requires its actual owned construction operation", leaf=identity, operation=name)
             operation, contract = operations[name]
@@ -377,7 +379,8 @@ def compile_concept_materialization(methodology, profile_id, operations):
                 kind, inputs = declaration["kind"], R(**deepcopy(supplied))
             call = {"op": "native.invoke", "request": R(operation=C(operation), revision=C("self"), inputs=inputs,
                 seed={"op": "digest", "bytes": True, "domain": "Methodology-leaf-operation-seed/v1", "value": R(
-                    seed=G(V("state"), "/seed"), slot=G(V("binding"), "/slot"), leaf=C(identity), operation=C(operation), ordinal=C(ordinal))})}
+                    seed=G(V("state"), "/seed"), slot=G(V("binding"), "/slot"), leaf=C(identity), operation=C(operation),
+                    ordinal=C(entry["constructionOperations"].index(name) if identity in orders else ordinal))})}
             value = G(V("call"), "/result" + result_path, C(None))
             valid = Q("eq", V("value"), C(True)) if kind == "validate" else Q("ne", V("value"), C(None))
             executed = L([("fragment", G(V("prior"), "/fragment")), ("leaf", C(entry)),
@@ -387,6 +390,7 @@ def compile_concept_materialization(methodology, profile_id, operations):
                     unavailable=T(V("valid"), C(None), C("owned-leaf-validator-rejected" if kind == "validate" else "owned-leaf-construction-unavailable")),
                     contributions=Concat(G(V("prior"), "/contributions"), List(R(leaf=C(identity), operation=C(operation), kind=C(kind),
                         nativeResult=G(V("call"), "/result"), resultPath=C(result_path), receipt=G(V("call"), "/receipt"),
+                        **({"writtenStep": C(name)} if "writtenPolicy" in methodology else {}),
                         available=V("valid"), canonicalWrite=C(False))))))
             chain = L([("prior", chain)], T(G(V("prior"), "/available"), executed, V("prior")))
         body = Require(Q("eq", G(V("binding"), "/native"), C(entry)), L([("materialized", chain)],
@@ -444,17 +448,33 @@ def compile_concept_materialization(methodology, profile_id, operations):
                 taxonomyUnchanged=C(True), canonicalMutation=C(False))), "current-owned-specialist-taxonomy")), functions)
 
 
-def compile_specialist_constructor(materialization, construction, *, prepared=False):
+def with_written_procedure_trace(native, materialization, leaves):
+    if not leaves:
+        return native
+    traces = {}
+    for leaf in leaves:
+        rows = Filter(G(materialization, "/contributions", C([])),
+            Q("eq", G(V("item"), "/binding/identity", C(None)), C(leaf)))
+        traces[leaf] = L([("writtenRows", rows)],
+            T(Q("eq", Len(V("writtenRows")), C(1)), L([("leaf", At(V("writtenRows"), C(0)))],
+              T(Q("eq", G(V("leaf"), "/available", C(False)), C(True)),
+                Map(G(V("leaf"), "/contributions", C([])), G(V("item"), "/writtenStep", C(None))), C(None))), C(None)))
+    return T(Q("eq", native, C(None)), C(None), Merge(native, R(writtenProcedures=R(**traces))))
+
+
+def compile_specialist_constructor(materialization, construction, *, prepared=False, written_leaves=()):
     """Compose the complete specialist call over its retained core intelligence."""
     invoke = lambda operation, inputs: {"op": "native.invoke", "request": R(operation=C(operation), revision=C("self"), inputs=inputs,
         seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
             "value": R(operation=C(operation), seed=G(I("/state"), "/seed"))})}
     construct = L([("call", invoke(construction, R(state=G(V("materialized"), "/result/state"))))],
-        R(native=T(Q("eq", G(V("call"), "/result/native", C(None)), C(None)), C(None),
-            Merge(G(V("call"), "/result/native"), R(conceptConstruction=R(
-                bindings=G(V("materialized"), "/result/state/selectedBindings"),
-                contributions=G(V("materialized"), "/result/contributions"), materializationReceipt=G(V("materialized"), "/receipt"),
-                constructionReceipt=G(V("call"), "/receipt"), taxonomyUnchanged=C(True))))),
+        R(native=with_written_procedure_trace(
+            T(Q("eq", G(V("call"), "/result/native", C(None)), C(None)), C(None),
+              Merge(G(V("call"), "/result/native"), R(conceptConstruction=R(
+                  bindings=G(V("materialized"), "/result/state/selectedBindings"),
+                  contributions=G(V("materialized"), "/result/contributions"), materializationReceipt=G(V("materialized"), "/receipt"),
+                  constructionReceipt=G(V("call"), "/receipt"), taxonomyUnchanged=C(True))))),
+            G(V("materialized"), "/result"), written_leaves),
             receiverModified=C(False), concepts=G(V("materialized"), "/result"),
             **({"preparation": G(V("call"), "/result/preparation")} if prepared else {})))
     return Program(L([("materialized", invoke(materialization, R(state=I("/state"))))],

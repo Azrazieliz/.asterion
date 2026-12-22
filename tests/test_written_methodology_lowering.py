@@ -103,6 +103,47 @@ class WrittenMethodologyLowering(unittest.TestCase):
         with self.assertRaises(OwnedFault):
             compile_written_evaluation({**first, "schema": "asterion.written-method-rules/3"})
 
+    def test_owner_document_changes_the_actual_leaf_call_order_without_examples(self):
+        from asterion.knowledge_methodology_concepts import compile_concept_materialization
+        from asterion.knowledge_written_methodology import ordered_leaf_operations, owned_procedure_leaves
+        def build(text, barrier=False):
+            entry = {"name": "surface process", "fragment": {"initial": True},
+                     "constructionOperations": ["finish", "sand"], "constructionBindings":
+                     {"finish": {"label": "finishing"}, "sand": {"label": "sanding"}}}
+            if barrier:
+                entry["constructionBindings"]["finish"]["kind"] = "validate"
+            else:
+                for step in entry["constructionBindings"].values():
+                    step.update(kind="construct", inputs={"state": C({})}, resultPath="/native")
+            entries = {"surface-prep": entry}
+            method = {"taxonomy": {"entries": entries}}
+            source = text.encode("utf-8")
+            bind_written_source(method,[{"role":"written-methodology","text":text,"mime":"text/plain",
+                                         "bytes":len(source),"sha256":sha256(source).hexdigest()}])
+            if barrier:
+                return ordered_leaf_operations(method,entries)
+            self.assertEqual(owned_procedure_leaves(method), ["surface-prep"])
+            contract = {"inputs": {"state": {}}, "outputs": {"native":{}, "receiverModified":{}}}
+            program = compile_concept_materialization(method,"profile",
+                {"finish": ("finish-operation", contract), "sand": ("sand-operation", contract)})
+            def observe(expression):
+                if expression.get("op") != "let":
+                    return []
+                row = expression["bindings"][0]
+                self.assertEqual(row["name"], "prior")
+                operation = next(p["value"]["request"]["fields"]["operation"]["value"]
+                    for p in expression["body"]["then"]["bindings"] if p["name"] == "call")
+                return [*observe(row["value"]),operation]
+            native_body = program["functions"]["methodology.leaf/surface-prep"]["body"]
+            chain = native_body["value"]["bindings"][0]["value"]
+            return observe(chain)
+        self.assertEqual(build("Sanding must come before finishing in surface process."),
+                         ["sand-operation","finish-operation"])
+        self.assertEqual(build("Sanding must come after finishing in surface process."),
+                         ["finish-operation","sand-operation"])
+        with self.assertRaises(OwnedFault):
+            build("Sanding must come before finishing in surface process.", barrier=True)
+
     def test_split_unicode_span_is_not_authored_evidence(self):
         policy = model()["writtenPolicy"]
         policy["rules"][0]["span"]["startByte"] = 11

@@ -184,6 +184,10 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
                     contributions=G(V("current"), "/conceptMaterialization/result/contributions"),
                     materializationReceipt=G(V("current"), "/conceptMaterialization/receipt"),
                     proposalReceipt=G(V("current"), "/proposalReceipt"), fitReceipts=V("fitReceipts"), taxonomyUnchanged=C(True)))))
+        from .knowledge_written_methodology import owned_procedure_leaves
+        from .knowledge_methodology_concepts import with_written_procedure_trace
+        fitted_native = with_written_procedure_trace(fitted_native,
+            G(V("current"), "/conceptMaterialization/result", C({})), owned_procedure_leaves(methodology))
         fit_step = L([("call", invoke("methodology.fit-roles-stage", G(V("current"), "/fitRequest"))),
             ("result", G(V("call"), "/result")), ("fitReceipts", fit_receipts), ("active", active)],
             T(G(V("result"), "/terminal"), L([("native", fitted_native),

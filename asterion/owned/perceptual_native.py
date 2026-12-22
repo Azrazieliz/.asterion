@@ -225,7 +225,7 @@ def streamed_measurement_functions(policy, maximum_source_bytes):
             compare("eq",get(var("measured"),"/sourceExtent"),source_extent),
             compare("eq",get(var("measured"),"/completeOriginalCoverage"),const(True)),
             compare("eq",length(get(var("measured"),"/regions")),length(var("masks"))),
-            all_(range_(length(var("masks"))),"i",compare("eq",get(at(get(var("measured"),"/regions"),var("i")),"/region"),var("i"))),
+            all_(range_(length(var("masks"))),"i",compare("eq",get(at(get(var("measured"),"/regions"),var("i")),"/region"),var("i")))),
             get(var("measured"),"/regions"),"authenticated-complete-original-region-coverage")},
     ])
     aggregate["body"]["body"]["args"].append(var("streamedRegions"))

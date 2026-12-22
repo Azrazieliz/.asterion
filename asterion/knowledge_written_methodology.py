@@ -48,14 +48,126 @@ def bind_written_source(method, evidence, *, budget=None):
     raw = _utf8(document)
     if type(selected.get("bytes")) is not int or len(raw) != selected["bytes"] or sha256(raw).hexdigest() != selected.get("sha256"):
         fail("unbound_written_methodology", "The retained writing no longer matches the original source bytes")
-    if policy is None and method.get("writtenObservationBindings") is not None:
-        from .knowledge_written_induction import induce_written_rules
-        policy = induce_written_rules(document, method["writtenObservationBindings"], budget=budget)
+    if policy is None:
+        bindings = method.get("writtenObservationBindings")
+        if bindings is None:
+            bindings = _procedure_bindings(method)
+        if bindings:
+            from .knowledge_written_induction import induce_written_rules
+            policy = induce_written_rules(document, bindings, budget=budget)
     _exact(policy, {"schema", "rules"}, {"source"})
     if "source" in policy and policy["source"] != document:
         fail("unbound_written_methodology", "The reviewed rules must preserve the exact authorized writing")
     method["writtenPolicy"] = {**policy, "source": document}
 
+
+
+def _procedure_bindings(method):
+    """Derive a written procedure vocabulary from actual local construction steps."""
+    from .knowledge_providers import keyed, pointer_segment
+    entries = method.get("taxonomy", {}).get("entries", {})
+    output = []
+    for identity, entry in sorted(keyed(entries).items()):
+        names = entry.get("constructionOperations", ())
+        if len(set(names)) < 2:
+            continue
+        label = entry.get("name") or entry.get("title") or identity
+        if not isinstance(label, str) or not label.strip():
+            label = identity
+        operation_labels = entry.get("constructionBindings", {})
+        values = {name: name for name in names}
+        # Use a label only when the owned operation's binding supplies it.
+        for name in names:
+            named = operation_labels.get(name, {}).get("label")
+            if isinstance(named, str) and named.strip():
+                if named in values and values[named] != name:
+                    fail("ambiguous_written_observation", "An operation label names two steps in the same leaf", label=named)
+                values[named] = name
+        output.append({"name": identity, "aliases": [label] if label != identity else [],
+                       "from": "native", "path": "/writtenProcedures/" + pointer_segment(identity),
+                       "type": "sequence", "values": values})
+    return output
+
+
+def _leaf_orders(method):
+    """Use only written conditions addressed to real selected leaf pipelines."""
+    from .knowledge_providers import keyed, pointer_segment
+    entries = keyed(method["taxonomy"]["entries"])
+    paths = {"/writtenProcedures/" + pointer_segment(leaf): leaf for leaf in entries}
+    edges = {}
+    observed = set()
+    for rule in method.get("writtenPolicy", {}).get("rules", ()):
+        primary = rule["condition"]
+        def walk(condition):
+            if "procedure" in condition:
+                yield condition["procedure"]
+            if "not" in condition:
+                yield from walk(condition["not"])
+            for name in ("any", "all"):
+                for child in condition.get(name, ()):
+                    yield from walk(child)
+        hard = rule["kind"] == "constraint" and not rule.get("exceptions")
+        for condition in (primary, *rule.get("exceptions", ())):
+            for procedure in walk(condition):
+                trace = procedure["trace"]
+                leaf = paths.get(trace["path"]) if trace["from"] == "native" else None
+                if leaf is None:
+                    continue
+                names = entries[leaf]["constructionOperations"]
+                before, after = procedure["before"], procedure["after"]
+                if before not in names or after not in names or names.count(before) != 1 or names.count(after) != 1:
+                    fail("unbound_written_procedure", "The written procedure does not refer to two unambiguous operations in this leaf", leaf=leaf)
+                observed.add(leaf)
+                # A nested Boolean, optional preference or case-dependent
+                # exception is evaluated later, never flattened to an edge.
+                if hard and primary.get("procedure") is procedure:
+                    edges.setdefault(leaf, set()).add((before, after))
+    return observed, edges
+
+
+def owned_procedure_leaves(method):
+    return sorted(_leaf_orders(method)[0]) if "writtenPolicy" in method else []
+
+
+def ordered_leaf_operations(method, entries):
+    if "writtenPolicy" not in method:
+        return {}
+    _, edges = _leaf_orders(method)
+    results = {}
+    for leaf, required in edges.items():
+        entry = entries[leaf]
+        original = entry["constructionOperations"]
+        if len(set(original)) != len(original):
+            fail("unbound_written_procedure", "A reordered leaf must distinguish every actual step", leaf=leaf)
+        bindings = entry.get("constructionBindings", {})
+        predecessors = {name: set() for name in original}
+        for before, after in required:
+            predecessors[after].add(before)
+        for index, name in enumerate(original):
+            declaration = bindings.get(name, {})
+            earlier = declaration.get("after", [])
+            if not isinstance(earlier, list) or not all(isinstance(step, str) for step in earlier):
+                fail("unbound_written_procedure", "An owned step needs exact earlier operation names", leaf=leaf)
+            for prior in earlier:
+                if prior not in predecessors:
+                    fail("unbound_written_procedure", "A step dependency is outside its actual owned leaf", leaf=leaf)
+                predecessors[name].add(prior)
+            # Authored order cannot move any generator through an existing
+            # invariant check. Those observations protect stage boundaries.
+            if declaration.get("kind") == "validate":
+                predecessors[name].update(original[:index])
+                for next_name in original[index+1:]:
+                    predecessors[next_name].add(name)
+        pending = set(original)
+        resolved = []
+        while pending:
+            item = next((name for name in original if name in pending and not predecessors[name] & pending), None)
+            if item is None:
+                fail("conflicting_written_procedure", "The written order conflicts with another requirement or an owned validation boundary", leaf=leaf)
+            resolved.append(item)
+            pending.remove(item)
+        results[leaf] = resolved
+    return results
 
 def _typed(value, name):
     return G({"op": "match", "value": value, "pattern": {"$var": "writtenTyped", "$type": name}}, "/matched")
