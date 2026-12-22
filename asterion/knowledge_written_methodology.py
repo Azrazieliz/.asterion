@@ -12,6 +12,8 @@ from .knowledge_providers import Both, C, Either, Filter, G, I, L, Len, List, Q,
 
 
 _SCHEMA = "asterion.written-method-rules/1"
+_COMPOSED_SCHEMA = "asterion.written-method-rules/2"
+_MAX_BOOLEAN_DEPTH = 16
 _I64_MIN, _I64_MAX = -(1 << 63), (1 << 63) - 1
 _ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _COMPARATORS = {"eq", "ne", "lt", "le", "gt", "ge"}
@@ -86,13 +88,34 @@ def _predicate(rule):
     return L([("writtenValue", observed)], T(typed, Q(op, V("writtenValue"), C(expected)), C(None)))
 
 
+def _condition(rule, composed, depth=0):
+    """Lower authored Boolean structure without treating missing facts as false."""
+    if depth > _MAX_BOOLEAN_DEPTH:
+        fail("invalid_written_rule", "Authored expression nesting exceeds the admitted depth")
+    if composed and isinstance(rule, dict) and len(rule) == 1:
+        key, value = next(iter(rule.items()))
+        if key == "not":
+            child = _condition(value, composed, depth + 1)
+            return L([("writtenChild", child)],
+                T(Q("eq", V("writtenChild"), C(None)), C(None), Q("eq", V("writtenChild"), C(False))))
+        if key in {"all", "any"}:
+            if not isinstance(value, list) or not value:
+                fail("invalid_written_rule", "Authored Boolean groups must have operands")
+            rows = List(*(_condition(child, composed, depth + 1) for child in value))
+            decisive = key == "any"
+            return L([("writtenChildren", rows)], T(Q("in", C(decisive), V("writtenChildren")), C(decisive),
+                T(Q("in", C(None), V("writtenChildren")), C(None), C(not decisive))))
+    return _predicate(rule)
+
+
 def compile_written_evaluation(policy):
     """Emit the real native VM expression used by production and Laboratory."""
     _exact(policy, {"schema", "source", "rules"})
     source = _utf8(policy["source"])
     rules = policy["rules"]
-    if policy["schema"] != _SCHEMA or not policy["source"].strip() or not isinstance(rules, list) or not 1 <= len(rules) <= 4096:
+    if policy["schema"] not in (_SCHEMA, _COMPOSED_SCHEMA) or not policy["source"].strip() or not isinstance(rules, list) or not 1 <= len(rules) <= 4096:
         fail("invalid_written_methodology", "Expected a written Methodology and an admitted rule collection")
+    composed = policy["schema"] == _COMPOSED_SCHEMA
     seen, rows = set(), []
     for rule in rules:
         _exact(rule, {"id", "kind", "span", "condition"}, {"exceptions"})
@@ -113,11 +136,11 @@ def compile_written_evaluation(policy):
         exceptions = rule.get("exceptions", [])
         if not isinstance(exceptions, list) or len(exceptions) > 64 or ("exceptions" in rule and not exceptions):
             fail("invalid_written_rule", "Written-rule exceptions require a nonempty admitted list")
-        values = List(*(_predicate(exception) for exception in exceptions))
+        values = List(*(_condition(exception, composed) for exception in exceptions))
         first = C(None)
         for index in reversed(range(len(exceptions))):
             first = T(Q("eq", {"op":"at","value":V("writtenExceptions"),"key":C(index)}, C(True)), C(index), first)
-        condition = _predicate(rule["condition"])
+        condition = _condition(rule["condition"], composed)
         status = T(Q("ne", V("writtenExemption"), C(None)), C("exempt"),
             T(Q("eq", V("writtenPrimary"), C(True)), C("satisfied"),
               T(Either(Q("eq", V("writtenPrimary"), C(None)), Q("in", C(None), V("writtenExceptions"))),

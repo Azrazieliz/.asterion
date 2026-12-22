@@ -66,15 +66,48 @@ fn predicate(row: &Value, case: &Value, native: &Value) -> Result<Check> {
     Ok(if pass { Check::Pass } else { Check::Fail })
 }
 
+/// A policy without every observation is not automatically false: it may
+/// still be known by a decisive sibling. Otherwise the unknown propagates.
+fn condition(row: &Value, case: &Value, native: &Value, composed: bool, depth: u8,
+             charge: &mut impl FnMut(u64) -> Result<()>) -> Result<Check> {
+    if depth > 16 { return Err("E_RESOURCE: authored expression nesting exceeds the admitted depth".into()); }
+    charge(2048)?;
+    if composed {
+        if let Some(fields) = row.as_object().filter(|fields| fields.len() == 1) {
+            if let Some(child) = fields.get("not") {
+                return Ok(match condition(child, case, native, composed, depth + 1, charge)? {
+                    Check::Pass => Check::Fail, Check::Fail => Check::Pass, Check::Unknown => Check::Unknown,
+                });
+            }
+            if let Some(children) = fields.get("all").or_else(|| fields.get("any")) {
+                let children = children.as_array().filter(|rows| !rows.is_empty())
+                    .ok_or("E_TYPE: authored Boolean groups must have operands")?;
+                let decisive = if fields.contains_key("all") { Check::Fail } else { Check::Pass };
+                let (mut matched, mut unknown) = (false, false);
+                for child in children {
+                    let result = condition(child, case, native, composed, depth + 1, charge)?;
+                    matched |= result == decisive;
+                    unknown |= result == Check::Unknown;
+                }
+                return Ok(if matched { decisive } else if unknown { Check::Unknown }
+                    else if decisive == Check::Pass { Check::Fail } else { Check::Pass });
+            }
+        }
+    }
+    predicate(row, case, native)
+}
+
 /// A failed or unknown binding rule does not admit a construction. Preference
 /// trace is independent. A quoted source span is evidence, not an instruction
 /// to interpret prose in Laboratory or a claim that its review was correct.
 pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
                         mut charge: impl FnMut(u64) -> Result<()>) -> Result<Value> {
     shape(policy, &["schema", "source", "rules"], &[])?;
-    if policy["schema"] != "asterion.written-method-rules/1" {
-        return Err("E_TYPE: authored rule schema".into());
-    }
+    let composed = match policy["schema"].as_str() {
+        Some("asterion.written-method-rules/1") => false,
+        Some("asterion.written-method-rules/2") => true,
+        _ => return Err("E_TYPE: authored rule schema".into()),
+    };
     let source = policy["source"].as_str().filter(|s| !s.trim().is_empty())
         .ok_or("E_EVIDENCE: exact written Methodology source")?;
     charge(source.len() as u64 + 1)?;
@@ -84,7 +117,7 @@ pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
     let mut trace = Vec::new();
     let mut admitted = true;
     for rule in rules {
-        charge(2048)?;
+        charge(1)?;
         shape(rule, &["id", "kind", "span", "condition"], &["exceptions"])?;
         let id = rule["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128 &&
             s.bytes().all(|x| x.is_ascii_alphanumeric() || matches!(x, b'-' | b'_' | b'.')))
@@ -103,15 +136,14 @@ pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
         if !source.get(start..end).is_some_and(|s| !s.trim().is_empty()) {
             return Err("E_EVIDENCE: rule not anchored in the exact written source".into());
         }
-        let primary = predicate(&rule["condition"], case, native)?;
+        let primary = condition(&rule["condition"], case, native, composed, 0, &mut charge)?;
         let mut exception_pass = None;
         let mut exception_unknown = false;
         if let Some(exceptions) = rule.get("exceptions") {
             let exceptions = exceptions.as_array().filter(|v| !v.is_empty() && v.len() <= 64)
                 .ok_or("E_RESOURCE: authored rule exceptions")?;
             for (index, exception) in exceptions.iter().enumerate() {
-                charge(2048)?;
-                match predicate(exception, case, native)? {
+                match condition(exception, case, native, composed, 0, &mut charge)? {
                     Check::Pass if exception_pass.is_none() => exception_pass = Some(index),
                     Check::Unknown => exception_unknown = true,
                     _ => {}
@@ -152,4 +184,20 @@ mod tests {
         assert_eq!(evaluate(&policy,&case,&wrong_unit, |_| Ok(()))?["constraintsSatisfied"],false);
         Ok(())
     }
+    #[test]
+    fn composed_applicability_never_assumes_a_missing_exception() -> Result<()> {
+        let may_exempt = json!({"all":[
+            {"from":"case","path":"/shallow","op":"eq","value":true},
+            {"not":{"any":[{"from":"case","path":"/public","op":"eq","value":true},
+                           {"from":"case","path":"/emergency","op":"eq","value":true}]}}
+        ]});
+        let run = |case:&Value| condition(&may_exempt, case, &Value::Null, true, 0, &mut |_| Ok(()));
+        assert!(run(&json!({"shallow":true,"public":false,"emergency":false}))? == Check::Pass);
+        assert!(run(&json!({"shallow":true,"public":true}))? == Check::Fail);
+        assert!(run(&json!({"shallow":false}))? == Check::Fail);
+        assert!(run(&json!({"shallow":true,"public":false}))? == Check::Unknown);
+        assert!(condition(&may_exempt, &Value::Null, &Value::Null, false, 0, &mut |_| Ok(())).is_err());
+        Ok(())
+    }
+
 }
