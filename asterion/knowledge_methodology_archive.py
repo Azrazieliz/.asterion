@@ -168,6 +168,39 @@ def archive_measurement(policy):
     return measure
 
 
+def _written_preferences(candidate):
+    rows = G(candidate, "/validation/writtenEvaluation/trace", C([]))
+    return Map(Filter(rows, Q("eq", G(V("item"), "/kind"), C("preference"))),
+               R(rule=G(V("item"), "/rule"), status=G(V("item"), "/status")))
+
+
+def _preference_dominance(left, right, *, population=False):
+    """Tie-break only comparable evidence, not missed or inapplicable clauses."""
+    def rows(value):
+        return Map(value, _written_preferences(V("candidate")), "candidate") if population else List(_written_preferences(value))
+    comparable = List(C("satisfied"), C("not-satisfied"))
+    # Preferences are signed in rule order; the frozen population preserves
+    # slot correspondence. Unknown and exempt match only themselves.
+    compare_clause = L([
+        ("a", At(V("actual"), V("clause"))), ("b", At(V("prior"), V("clause"))),
+        ("aStatus", G(V("a"), "/status")), ("bStatus", G(V("b"), "/status"))],
+        T(Q("ne", G(V("a"), "/rule"), G(V("b"), "/rule")), C("incomparable"),
+          T(Q("eq", V("aStatus"), V("bStatus")), C("equal"),
+            T(Both(Q("in", V("aStatus"), comparable), Q("in", V("bStatus"), comparable)),
+              T(Q("eq", V("aStatus"), C("satisfied")), C("better"), C("worse")), C("incomparable")))))
+    compare_slot = L([
+        ("actual", At(V("leftRows"), V("slot"))), ("prior", At(V("rightRows"), V("slot")))],
+        T(Q("eq", Len(V("actual")), Len(V("prior"))),
+          Map(Range(C(0), Len(V("actual"))), compare_clause, "clause"), List(C("incomparable"))))
+    pairs = Map(Range(C(0), Len(V("leftRows"))), compare_slot, "slot")
+    wins = L([("comparisons", Fold(pairs, C([]), Concat(V("acc"), V("item"))))],
+        Both(Q("in", C("better"), V("comparisons")),
+             Q("eq", Q("in", C("worse"), V("comparisons")), C(False)),
+             Q("eq", Q("in", C("incomparable"), V("comparisons")), C(False))))
+    return L([("leftRows", rows(left)), ("rightRows", rows(right))],
+        T(Q("eq", Len(V("leftRows")), Len(V("rightRows"))), wins, C(False)))
+
+
 def archive_functions(methodology, namespace, invoke, *, profile_id=None):
     """Compile actual native archive/graph algorithms into an owned closure."""
     policy = validate_archive_policy(methodology)
@@ -193,7 +226,13 @@ def archive_functions(methodology, namespace, invoke, *, profile_id=None):
         accepted=C(0), unavailable=C([]), capacityReached=C(False)))
     measured = G(V("observation"), "/value")
     cell = Merge(measured, R(elite=V("candidate"), visits=C(1), allocated=C(1)))
-    replace_elite = T(Q("lt", G(measured, "/qualityCost"), G(V("old"), "/qualityCost")),
+    quality_improves = Q("lt", G(measured, "/qualityCost"), G(V("old"), "/qualityCost"))
+    written = "writtenPolicy" in methodology
+    if written:
+        quality_improves = Either(quality_improves,
+            T(Q("eq", G(measured, "/qualityCost"), G(V("old"), "/qualityCost")),
+              _preference_dominance(V("candidate"), G(V("old"), "/elite")), C(False)))
+    replace_elite = T(quality_improves,
         Merge(measured, R(elite=V("candidate"), visits=Z("add", G(V("old"), "/visits"), C(1)), allocated=G(V("old"), "/allocated"))),
         Merge(V("old"), R(visits=Z("add", G(V("old"), "/visits"), C(1)))))
     valid = Both(Q("ne", G(V("candidate"), "/native", C(None)), C(None)),
@@ -260,7 +299,7 @@ def archive_functions(methodology, namespace, invoke, *, profile_id=None):
     _crossover_functions(functions, methodology, namespace, call, define, policy)
     _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke, profile_id)
     _selection_functions(functions, call, define, policy, invoke,
-                         broad=methodology.get("selectionPolicy", {}).get("phaseOnePopulation") == 15)
+                         broad=methodology.get("selectionPolicy", {}).get("phaseOnePopulation") == 15, written=written)
     return functions
 
 
@@ -468,7 +507,7 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
                 validationReceipt=C(None), canonicalMutation=C(False)))))
 
 
-def _selection_functions(functions, call, define, policy, invoke, *, broad=False):
+def _selection_functions(functions, call, define, policy, invoke, *, broad=False, written=False):
     """Explore whole sets before quality comparison, retaining a real frontier."""
     bounds = policy["bounds"]
     digest = lambda domain, value: {"op": "digest", "domain": "Methodology-archive-" + domain + "/1", "value": value}
@@ -503,26 +542,43 @@ def _selection_functions(functions, call, define, policy, invoke, *, broad=False
     costs = Map(V("node"), G(At(G(V("search"), "/pool"), V("item")), "/qualityCost"))
     # Broad's weakest design cannot be hidden by stronger neighbours.
     # Among admissible populations prefer the lowest worst predicted cost,
-    # then compare exact sums. No owner preference is manufactured here.
-    total_better = Q("lt", {"op": "numeric.compare-sums", "left": V("costs"),
-        "right": G(V("search"), "/best/qualityCosts")}, C(0))
-    prefer = total_better
+    # then compare exact sums. Only a genuine quality tie can be decided
+    # by the authored preference observations of the admitted candidates.
+    total_order = {"op": "numeric.compare-sums", "left": V("costs"),
+        "right": G(V("search"), "/best/qualityCosts")}
+    total_better = Q("lt", total_order, C(0))
     if broad:
         worst = lambda values: Fold(values, At(values, C(0)),
             T(Q("gt", V("item"), V("acc")), V("item"), V("acc")))
-        prefer = L([("worst", worst(V("costs"))), ("baseline", worst(G(V("search"), "/best/qualityCosts")))],
-            Either(Q("lt", V("worst"), V("baseline")), Both(Q("eq", V("worst"), V("baseline")), total_better)))
+        our_worst = worst(V("costs"))
+        their_worst = worst(G(V("search"), "/best/qualityCosts"))
+        same_worst = Q("eq", our_worst, their_worst)
+        prefer = Either(Q("lt", our_worst, their_worst), Both(same_worst, total_better))
+    else:
+        same_worst, prefer = C(True), total_better
+    preference = []
+    explanation = {}
+    if written:
+        # Only evaluate a tie on a validated population and a real incumbent.
+        preference.append(("writtenPreference", T(Both(V("admissible"),
+            Q("ne", G(V("search"), "/best"), C(None))),
+            T(Both(same_worst, Q("eq", total_order, C(0))),
+              _preference_dominance(V("population"), G(V("search"), "/best/population"), population=True), C(False)),
+            C(False))))
+        prefer = Either(prefer, V("writtenPreference"))
+        explanation["writtenPreferenceTieBreak"] = V("writtenPreference")
     comparison = L([("population", selected),
         ("validation", invoke("methodology.population", R(candidates=V("population"), requested=G(V("search"), "/requested")))),
         ("admissible", Q("eq", G(V("validation"), "/result/state"), C("native-predicates-satisfied"))),
-        ("costs", costs), ("better", Both(V("admissible"), Either(Q("eq", G(V("search"), "/best"), C(None)), prefer)))],
+        ("costs", costs), *preference,
+        ("better", Both(V("admissible"), Either(Q("eq", G(V("search"), "/best"), C(None)), prefer)))],
         Merge(V("search"), R(frontier=V("remaining"), examined=Z("add", G(V("search"), "/examined"), C(1)),
             compared=Z("add", G(V("search"), "/compared"), C(1)), complete=Q("eq", Len(V("remaining")), C(0)),
             best=T(V("better"), R(population=V("population"), validation=G(V("validation"), "/result"),
                 validationReceipt=G(V("validation"), "/receipt"), qualityCosts=V("costs"), nativeDigests=selected_digests), G(V("search"), "/best")),
             comparisons=Concat(G(V("search"), "/comparisons"), List(R(nativeDigests=selected_digests, admissible=V("admissible"),
                 qualityCompared=V("admissible"), qualityCosts=T(V("admissible"), V("costs"), C(None)),
-                receipt=G(V("validation"), "/receipt"), failures=G(V("validation"), "/result/failures")))))))
+                receipt=G(V("validation"), "/receipt"), failures=G(V("validation"), "/result/failures"), **explanation))))))
     alternatives = Filter(At(G(V("search"), "/choices"), Len(V("node"))),
         {"op": "not", "value": Q("in", G(At(G(V("search"), "/pool"), V("item")), "/nativeStateDigest"), selected_native)})
     children = Map(V("alternatives"), Concat(V("node"), List(V("item"))))

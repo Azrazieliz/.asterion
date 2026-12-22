@@ -225,6 +225,24 @@ def _expression(text, symbols, remaining=15):
     return _atom(text, symbols)
 
 
+def _preference_literal(text, symbols):
+    # “Prefer oak” is grounded only when exactly one observed categorical
+    # property admits that value; otherwise require the author to name it.
+    key = _key(text.strip().removeprefix('"').removesuffix('"').removeprefix("“").removesuffix("”"))
+    matches = []
+    for symbol in symbols.values():
+        if symbol["type"] != "string" or not symbol.get("values"):
+            continue
+        options = [value for label, value in symbol["values"].items() if _key(label) == key]
+        if len(set(options)) > 1:
+            raise ValueError("This preference names a value with conflicting recorded meanings.")
+        if options:
+            atom = {"from": symbol["from"], "path": symbol["path"], "op": "eq", "value": options[0]}
+            if atom not in matches:
+                matches.append(atom)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _rule(text, symbols):
     tokens = list(_words(text))
     exception = [(start, end) for token, start, end in tokens if token in ("unless", "except when")]
@@ -252,8 +270,13 @@ def _rule(text, symbols):
     kind = "preference" if recommendation else "constraint"
     if preferred:
         text = text[preferred.end():]
-    return {"kind": kind, "condition": _expression(text, symbols),
-            **({"exceptions": exceptions} if exceptions else {})}
+    try:
+        condition = _expression(text, symbols)
+    except ValueError:
+        condition = _preference_literal(text, symbols) if preferred else None
+        if condition is None:
+            raise
+    return {"kind": kind, "condition": condition, **({"exceptions": exceptions} if exceptions else {})}
 
 
 def _spans(source):
