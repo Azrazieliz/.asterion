@@ -49,9 +49,16 @@ def projection_functions(functions,profile):
     # affine directly. This is the actual front-depth predicate over a region.
     plane=L([("matrix",Map(V("points"),Concat(V("item"),C([1.])))),("right",Map(V("projected"),
         T(Q("eq",G(V("camera"),"/projection"),C("perspective")),A("div",C(1.),G(V("item"),"/depth")),A("neg",G(V("item"),"/depth")))))],
-        {"op":"linear.solve","matrix":V("matrix"),"right":V("right"),"pivotTolerance":C(p["projectionTolerance"])})
+        {"op":"linear.solve","matrix":V("matrix"),"right":V("right"),"pivotTolerance":p["projectionTolerance"]})
+    # Bounds are computed once for the real projected polygon. Cut only
+    # geometrically disjoint candidate pairs before doing exact plane clipping.
+    # Touching boundaries are retained, as are all translucent overlaps.
+    def extent(axis):
+        return [Fold(V("polygon"),At(At(V("polygon"),C(0)),C(axis)),
+                     A(op,V("acc"),At(V("item"),C(axis)))) for op in ("min","max")]
+    define("bounds",["polygon"],List(*extent(0),*extent(1)))
     define("project-face",["face","camera"],L([("projected",projected),("points",Map(V("projected"),G(V("item"),"/point")))],
-        T(Q("le",call("area",V("points")),C(p["minimumProjectedArea"])),C(None),Merge(V("face"),R(polygon=V("points"),depthPlane=plane,projected=V("projected"),
+        T(Q("le",call("area",V("points")),C(p["minimumProjectedArea"])),C(None),Merge(V("face"),R(polygon=V("points"),screenBounds=call("bounds",V("points")),depthPlane=plane,projected=V("projected"),
             depthDomain=T(Q("eq",G(V("camera"),"/projection"),C("perspective")),C("inverse-depth"),C("orthographic-depth")))))))
     define("project-world-face",["face","camera"],Filter(Map(Call("drawing.projective.clip-face",V("camera"),V("face")),
         call("project-face",V("item"),V("camera"))),Q("ne",V("item"),C(None))))
@@ -72,8 +79,14 @@ def projection_functions(functions,profile):
     visible_step=L([("planes",call("occlusion-planes",V("face"),V("occluder"))),
         ("pieces",Fold(V("pieces"),C([]),Concat(V("acc"),split),"piece"))],
         Require(Q("le",Len(V("pieces")),C(p["maximumVisiblePieces"])),V("pieces"),"actual-planar-visibility-needs-a-larger-explicit-piece-budget"))
-    define("partition",["face","faces"],Fold(Filter(V("faces"),Both(Q("ne",G(V("item"),"/id"),G(V("face"),"/id")),Q("gt",G(V("item"),"/opacity",C(1.)),C(0.)))),
-        List(R(polygon=G(V("face"),"/polygon"),frontCount=C(0))),visible_step,"occluder","pieces"))
+    overlap=L([("other",G(V("item"),"/screenBounds",call("bounds",G(V("item"),"/polygon"))))],
+        Both(*(Q("le",At(left,C(i)),At(right,C(i+1)))
+               for i in (0,2) for left,right in ((V("bounds"),V("other")),(V("other"),V("bounds"))))))
+    define("partition",["face","faces"],L([
+        ("bounds",G(V("face"),"/screenBounds",call("bounds",G(V("face"),"/polygon"))))],
+        Fold(Filter(V("faces"),Both(Q("ne",G(V("item"),"/id"),G(V("face"),"/id")),
+            Q("gt",G(V("item"),"/opacity",C(1.)),C(0.)),overlap)),
+            List(R(polygon=G(V("face"),"/polygon"),frontCount=C(0))),visible_step,"occluder","pieces")))
     define("visible",["face","faces"],Map(call("partition",V("face"),V("faces")),G(V("item"),"/polygon")))
     center=scale(Fold(G(V("face"),"/vertices"),C([0.,0.,0.]),add(V("acc"),V("item"))),C(1/3))
     # Light blockers are tested against the actual retained triangle set; no

@@ -77,10 +77,11 @@ class NativeThemeInputTests(unittest.TestCase):
         self.assembly = Assembly(self.item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
         self.profile = self.assembly.identity("asterion.profile")
 
-    def invoke(self, program, *, data=None):
+    def invoke(self, program, *, data=None, inputs=None):
+        inputs = inputs or {}
         dependencies = [{"table": kind, "id": identity} for kind, records in self.assembly.records.items() for identity in records]
         dependencies.append({"table": "objects", "id": self.profile})
-        self.assembly.program("regression", program, ordinary_contract("regression", "Theme-law", [], ["result"]), dependencies=dependencies)
+        self.assembly.program("regression", program, ordinary_contract("regression", "Theme-law", list(inputs), ["result"]), dependencies=dependencies)
         fixture_data = {"taxonomy": {"families": {}, "terms": {}, "candidates": {}}, **(data or {})}
         self.assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": fixture_data, "operations": self.assembly.operations})
         native = self.assembly.finish()
@@ -98,7 +99,7 @@ class NativeThemeInputTests(unittest.TestCase):
             "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": [], "budget": limits})
         self.assertFalse(staged["published"])
         with self.library.open(path, trustedKeys=trust, compute=True, budget=limits) as session:
-            return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": {}, "budget": limits})["result"]["result"]
+            return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": inputs, "budget": limits})["result"]["result"]
 
     def native_construction(self, *, status="supported", units="m", mode="object"):
         measurement = {"value": [2.0], "role": "contact-position", "nativeType": "native:point-1D",

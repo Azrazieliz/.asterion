@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use sha2::{Digest,Sha256};
 #[path="knowledge_observation_set.rs"]mod observations;
+#[path="knowledge_scene_language.rs"]mod scene_language;
 use observations::Mask;
 fn terms(text:&str)->BTreeSet<String>{
     text.split(|c:char|!c.is_alphanumeric()).filter(|s|(2..=48).contains(&s.len()))
@@ -255,28 +256,44 @@ impl Guidance{
 // scene. Infer conditional constraints only where all endpoints co-occur.
 // Missing endpoints are unknown, not negative observations.
 fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
-    type Edge=(String,String,String);
+    type Edge=scene_language::Relation;
     let mut present=BTreeMap::<String,Mask>::new();
     let mut observations=BTreeMap::<Edge,Mask>::new();
+    let mut dissent=BTreeMap::<Edge,Mask>::new();
     let extent=observations::blocks(originals.len());
+    let mut remember=|i:usize,edge:Edge,negative:bool,b:&mut Budget<'_>|->Result<()>{
+        b.charge(16384,0)?;
+        let cost=(observations.len()as u64+dissent.len()as u64+1).checked_mul(4096+extent*512)
+            .ok_or("E_LIMIT: spatial observation graph")?;
+        if cost>b.limits.memory_bytes/32{return Err("E_RESOURCE_EXHAUSTED: spatial support masks and records".into())}
+        present.entry(edge.0.clone()).or_insert_with(||Mask::new(originals.len())).set(i);
+        present.entry(edge.2.clone()).or_insert_with(||Mask::new(originals.len())).set(i);
+        let table=if negative{&mut dissent}else{&mut observations};
+        table.entry(edge).or_insert_with(||Mask::new(originals.len())).set(i);
+        Ok(())
+    };
     for (i,row) in originals.iter().enumerate(){
         let text=row["text"].as_str().ok_or("E_TYPE: written observation")?;
-        for line in text.lines().map(str::trim).filter_map(|s|s.strip_prefix("@scene ")){
-            b.charge(16384,0)?;
-            let fields=line.split_whitespace().take(4).collect::<Vec<_>>();
-            if fields.len()!=3||!matches!(fields[1],"above"|"left"|"touch"|"inside"|"larger"|"focus")||
-                fields[0]==fields[2]||[fields[0],fields[2]].iter().any(|w|w.len()>32||
-                    !w.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'))){
-                return Err("E_TYPE: expected @scene part relation other".into())
+        for line in text.lines().map(str::trim) {
+            if let Some(line)=line.strip_prefix("@scene "){
+                let fields=line.split_whitespace().take(4).collect::<Vec<_>>();
+                if fields.len()!=3||!matches!(fields[1],"above"|"left"|"touch"|"inside"|"larger"|"focus")||
+                    [fields[0],fields[2]].iter().any(|w|w.len()>32||
+                        !w.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'))){
+                    return Err("E_TYPE: expected @scene part relation other".into());
+                }
+                let (mut a,mut z)=(fields[0].to_ascii_lowercase(),fields[2].to_ascii_lowercase());
+                if a==z{return Err("E_TYPE: identical spatial endpoints".into());}
+                if fields[1]=="touch"&&a>z{std::mem::swap(&mut a,&mut z);}
+                remember(i,(a,fields[1].into(),z),false,b)?;
+            }else if !line.starts_with('@'){
+                for sentence in line.split_inclusive(['.','!','?']){
+                    b.charge((sentence.len()as u64).saturating_mul(16).saturating_add(32),0)?;
+                    if let Some((edge,negative))=scene_language::caption(sentence){
+                        remember(i,edge,negative,b)?;
+                    }
+                }
             }
-            let (mut a,mut z)=(fields[0],fields[2]);
-            if fields[1]=="touch"&&a>z{std::mem::swap(&mut a,&mut z);}
-            let cost=(observations.len()as u64+1).checked_mul(4096+extent*256)
-                .ok_or("E_LIMIT: spatial observation graph")?;
-            if cost>b.limits.memory_bytes/32{return Err("E_RESOURCE_EXHAUSTED: spatial support masks and records".into())}
-            present.entry(a.into()).or_insert_with(||Mask::new(originals.len())).set(i);
-            present.entry(z.into()).or_insert_with(||Mask::new(originals.len())).set(i);
-            observations.entry((a.into(),fields[1].into(),z.into())).or_insert_with(||Mask::new(originals.len())).set(i);
         }
     }
     let mut constraints=Vec::new();let mut unresolved=Vec::new();let absent=Mask::new(originals.len());
@@ -284,8 +301,10 @@ fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
         b.charge(extent*256,0)?;
         let joint=present[a].intersection(&present[z]);
         let reverse=if op=="touch"{&absent}else{observations.get(&(z.clone(),op.clone(),a.clone())).unwrap_or(&absent)};
-        let rule=json!({"terms":[a,op,z],"support":mask.wire(),"opposing":reverse.wire(),"unconfirmed":joint.without(mask).wire()});
-        if mask.count()>=3&&reverse.count()==0&&mask.count()*4>=joint.count()*3{
+        let negated=dissent.get(&(a.clone(),op.clone(),z.clone())).unwrap_or(&absent);
+        let mut contrary=reverse.clone();contrary.union(negated);
+        let rule=json!({"terms":[a,op,z],"support":mask.wire(),"opposing":contrary.wire(),"unconfirmed":joint.without(mask).wire()});
+        if mask.count()>=3&&contrary.count()==0&&mask.count()*4>=joint.count()*3{
             constraints.push(rule);
         }else{unresolved.push(rule);}
     }
@@ -296,6 +315,27 @@ fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
 mod population_tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn ordinary_captions_vote_for_geometry_and_withhold_negated_relations()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);
+        let text=[
+            "Dawn. The lantern is above the arch.",
+            "Cold dusk. The arch is below the lantern.",
+            "Fog. The lantern hangs low. The lantern is above the arch.",
+            "The lantern is not above the arch. The arch is inside the lantern?",
+        ];
+        let rows=text.map(|text|json!({"text":text,"sha256":format!("{:x}",Sha256::digest(text.as_bytes()))}));
+        let supported=spatial(&rows[..3],&mut b)?;
+        assert_eq!(supported["active"][0]["terms"],json!(["lantern","above","arch"]));
+        assert_eq!(supported["active"][0]["support"],7);
+        let contradicted=spatial(&rows,&mut b)?;
+        assert_eq!(contradicted["active"],json!([]));
+        assert_eq!(contradicted["unresolved"].as_array().unwrap().len(),1);
+        assert_eq!(contradicted["unresolved"][0]["opposing"],8);
+        Ok(())
+    }
+
     #[test]
     fn later_contradictory_scene_evidence_and_lexical_links_are_retained()->Result<()>{
         let cancel=AtomicBool::new(false);
