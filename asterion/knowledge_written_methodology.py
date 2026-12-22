@@ -1,0 +1,123 @@
+"""Lower reviewed written Methodology predicates into the signed native program.
+
+The author document is evidence for E09 and exact source spans remain
+inspectable. Only reviewed typed rules execute during construction.
+"""
+from __future__ import annotations
+
+import re
+
+from .knowledge_providers import Both, C, Either, Filter, G, I, L, Len, List, Q, R, T, V, fail
+
+
+_SCHEMA = "asterion.written-method-rules/1"
+_I64_MIN, _I64_MAX = -(1 << 63), (1 << 63) - 1
+_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
+_COMPARATORS = {"eq", "ne", "lt", "le", "gt", "ge"}
+
+
+def _exact(value, required, optional=()):
+    if not isinstance(value, dict) or not set(required) <= value.keys() or value.keys() - set(required) - set(optional):
+        fail("invalid_written_rule", "Expected exact reviewed written-rule fields")
+
+
+def _utf8(value):
+    try:
+        return value.encode("utf-8")
+    except (AttributeError, UnicodeError):
+        fail("invalid_written_rule", "Authored text and positions must use exact UTF-8")
+
+
+def bind_written_source(method, evidence):
+    """Refuse newly authored rules that silently changed or dropped the source."""
+    written = [row for row in evidence if row.get("role") == "written-methodology"]
+    policy = method.get("writtenPolicy")
+    if not written and policy is None:
+        return
+    if len(written) != 1 or not isinstance(policy, dict):
+        fail("unbound_written_methodology", "A first written Methodology requires one exact retained source and its reviewed rules")
+    selected = written[0]
+    if selected.get("mime") not in {"text/plain", "text/markdown"} or not isinstance(selected.get("text"), str) \
+            or policy.get("source") != selected["text"]:
+        fail("unbound_written_methodology", "The reviewed rules must preserve the exact authorized writing")
+
+
+def _typed(value, name):
+    return G({"op": "match", "value": value, "pattern": {"$var": "writtenTyped", "$type": name}}, "/matched")
+
+
+def _predicate(rule):
+    _exact(rule, {"from", "path", "op", "value"}, {"unit"})
+    scope, path, op, expected = (rule[k] for k in ("from", "path", "op", "value"))
+    if not isinstance(scope, str) or scope not in {"case", "native"} or not isinstance(path, str) or not path.startswith("/") \
+            or len(_utf8(path)) > 2048 or re.search(r"~(?![01])", path) or not isinstance(op, str) or op not in _COMPARATORS:
+        fail("invalid_written_rule", "An authored rule needs a typed evaluation path and comparator")
+    if type(expected) is int and _I64_MIN <= expected <= _I64_MAX:
+        kind = "integer"
+    elif type(expected) is bool:
+        kind = "boolean"
+    elif isinstance(expected, str) and len(_utf8(expected)) <= 4096 and "\0" not in expected:
+        kind = "string"
+    else:
+        fail("invalid_written_rule", "A rule operand must be an exact integer, boolean or bounded literal")
+    if op not in {"eq", "ne"} and kind != "integer":
+        fail("invalid_written_rule", "Only exact integer quantities have ordered written-rule comparators")
+
+    observed = G(I("/context" if scope == "case" else "/native"), path, C(None))
+    if "unit" in rule:
+        unit = rule["unit"]
+        if kind != "integer" or not isinstance(unit, str) or not unit.strip() or len(_utf8(unit)) > 64:
+            fail("invalid_written_rule", "A written quantity needs an exact integer threshold and unit")
+        observed = L([("writtenQuantity", observed)],
+            T(Q("eq", G(V("writtenQuantity"), "/unit", C(None)), C(unit)),
+              G(V("writtenQuantity"), "/value", C(None)), C(None)))
+    typed = _typed(V("writtenValue"), kind)
+    if kind == "integer":
+        typed = T(typed, Both(Q("ge", V("writtenValue"), C(_I64_MIN)),
+                             Q("le", V("writtenValue"), C(_I64_MAX))), C(False))
+    return L([("writtenValue", observed)], T(typed, Q(op, V("writtenValue"), C(expected)), C(None)))
+
+
+def compile_written_evaluation(policy):
+    """Emit the real native VM expression used by production and Laboratory."""
+    _exact(policy, {"schema", "source", "rules"})
+    source = _utf8(policy["source"])
+    rules = policy["rules"]
+    if policy["schema"] != _SCHEMA or not policy["source"].strip() or not isinstance(rules, list) or not 1 <= len(rules) <= 4096:
+        fail("invalid_written_methodology", "Expected a written Methodology and an admitted rule collection")
+    seen, rows = set(), []
+    for rule in rules:
+        _exact(rule, {"id", "kind", "span", "condition"}, {"exceptions"})
+        identity, kind, span = (rule[k] for k in ("id", "kind", "span"))
+        if not isinstance(identity, str) or not _ID.fullmatch(identity) or identity in seen or kind not in ("constraint", "preference"):
+            fail("invalid_written_rule", "An authored rule needs a unique identifier and an explicit obligation")
+        seen.add(identity)
+        _exact(span, {"startByte", "endByte"})
+        start, end = span["startByte"], span["endByte"]
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(source):
+            fail("unanchored_written_rule", "Reviewed rules must address their exact source span")
+        try:
+            if not source[start:end].decode("utf-8").strip():
+                fail("unanchored_written_rule", "A written rule cannot point to an empty source span")
+        except UnicodeDecodeError:
+            fail("unanchored_written_rule", "A written rule cannot split a source character")
+
+        exceptions = rule.get("exceptions", [])
+        if not isinstance(exceptions, list) or len(exceptions) > 64 or ("exceptions" in rule and not exceptions):
+            fail("invalid_written_rule", "Written-rule exceptions require a nonempty admitted list")
+        values = List(*(_predicate(exception) for exception in exceptions))
+        first = C(None)
+        for index in reversed(range(len(exceptions))):
+            first = T(Q("eq", {"op":"at","value":V("writtenExceptions"),"key":C(index)}, C(True)), C(index), first)
+        condition = _predicate(rule["condition"])
+        status = T(Q("ne", V("writtenExemption"), C(None)), C("exempt"),
+            T(Q("eq", V("writtenPrimary"), C(True)), C("satisfied"),
+              T(Either(Q("eq", V("writtenPrimary"), C(None)), Q("in", C(None), V("writtenExceptions"))),
+                C("insufficient-observation"), C("not-satisfied"))))
+        rows.append(L([("writtenPrimary", condition), ("writtenExceptions", values), ("writtenExemption", first)],
+            R(rule=C(identity), kind=C(kind), span=C(span), status=status, matchedException=V("writtenExemption"))))
+    failures = Filter(V("writtenTrace"), Both(Q("eq", G(V("item"), "/kind"), C("constraint")),
+        Q("ne", G(V("item"), "/status"), C("exempt")),
+        Q("ne", G(V("item"), "/status"), C("satisfied"))))
+    return L([("writtenTrace", List(*rows))], R(schema=C("asterion.written-method-evaluation/1"),
+        constraintsSatisfied=Q("eq", Len(failures), C(0)), trace=V("writtenTrace")))

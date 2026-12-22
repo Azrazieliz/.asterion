@@ -1804,8 +1804,17 @@ def compile_methodology_validation(methodology):
             fail("unacquired_native_predicate", "A constraint description is not an implemented native predicate", predicate=identity)
         rows.append(R(id=C(identity), valid=expression, scope=C(predicate["scope"]), authority=C(predicate["authority"]),
                       evidence=C(predicate.get("evidence", []))))
-    return Program(L([("predicates", List(*rows))], R(valid=Q("eq", Len(Filter(V("predicates"), Q("eq", G(V("item"), "/valid"), C(True)))), Len(V("predicates"))),
-        predicates=V("predicates"), authority=C(methodology["authority"]), independentArtisticEvaluation=C("required"))), methodology.get("predicateFunctions", {}))
+    bindings = [("predicates", List(*rows))]
+    valid = Q("eq", Len(Filter(V("predicates"), Q("eq", G(V("item"), "/valid"), C(True)))), Len(V("predicates")))
+    extra = {}
+    if "writtenPolicy" in methodology:
+        from .knowledge_written_methodology import compile_written_evaluation
+        bindings.append(("writtenEvaluation", compile_written_evaluation(methodology["writtenPolicy"])))
+        valid = Both(valid, G(V("writtenEvaluation"), "/constraintsSatisfied"))
+        extra["writtenEvaluation"] = V("writtenEvaluation")
+    return Program(L(bindings, R(valid=valid, predicates=V("predicates"),
+        authority=C(methodology["authority"]), independentArtisticEvaluation=C("required"), **extra)),
+        methodology.get("predicateFunctions", {}))
 
 
 def compile_methodology_integration(methodology):
@@ -3707,6 +3716,10 @@ def validate_native_candidate(request, value, context):
             prior_evidence = request.get("objective", {}).get("retainedKnowledge", {}).get("evidenceRoots", ())
             knowledge["voice"] = vocal_plan(knowledge["voice"], request["identity"], roots | set(prior_evidence))
         elif profile == "K02":
+            from .knowledge_written_methodology import bind_written_source
+            bind_written_source(knowledge, request["evidence"])
+            if "writtenPolicy" in knowledge:
+                compile_methodology_validation(knowledge)
             validate_taxonomy(knowledge["taxonomy"])
             for entry in keyed(knowledge["taxonomy"]["entries"]).values():
                 if not entry.get("fragment") or not entry.get("constructionOperations"):
@@ -4354,6 +4367,10 @@ class KnowledgeProvider:
         from .knowledge_laboratory import compile_laboratory, TASK_INPUTS, TASK_OUTPUTS, REQUEST_INPUTS, ROLE_OUTPUTS
         profile_id = assembly.identity("asterion.profile")
         laboratory_task = assembly.identity("mechanism/methodology.produce-task")
+        from .knowledge_written_methodology import bind_written_source
+        bind_written_source(method, evidence)
+        if "writtenPolicy" in method and assembly.has_operation("methodology.validate"):
+            fail("ambiguous_written_validation", "Written rules cannot be bypassed by a replacement validation closure")
         source = next((record for record in evidence if record.get("role") == "canonical-concept-taxonomy"), None)
         if source is not None:
             source_taxonomy = parse_concept_source(source["text"], source_pin(source))
@@ -4457,8 +4474,11 @@ class KnowledgeProvider:
         if not assembly.has_operation("methodology.literal"):
             fail("unacquired_literal_intelligence", "A complete Methodology requires its actual owned literal concept constructor")
         if not assembly.has_operation("methodology.validate"):
+            validation_roles = ["valid", "predicates", "authority", "independentArtisticEvaluation"]
+            if "writtenPolicy" in method:
+                validation_roles.append("writtenEvaluation")
             assembly.program("methodology.validate", compile_methodology_validation(method), ordinary_contract("methodology", "validate", ["native", "context"],
-                ["valid", "predicates", "authority", "independentArtisticEvaluation"]))
+                validation_roles))
         if not assembly.has_operation("methodology.integration"):
             assembly.program("methodology.integration", compile_methodology_integration(method), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"],
                 ["valid", "effects", "mixedInteraction", "jointWitness", "interactionSpectrum", "counterfactuals", "incompleteCounterfactuals", "allSubsetsResolved",

@@ -49,7 +49,8 @@ fn predicate(row: &Value, case: &Value, native: &Value) -> Result<Check> {
         if expected.as_i64().is_none(){return Err("E_TYPE: written quantity threshold is not an exact integer".into());}
         observed.filter(|v| v["unit"].as_str()==Some(unit)).and_then(|v|v.get("value"))
     }else{observed};
-    let Some(actual) = actual.filter(|v| scalar(v)) else { return Ok(Check::Unknown); };
+    let Some(actual) = actual.filter(|v| v.is_boolean() || v.as_i64().is_some() || v.is_string())
+        else { return Ok(Check::Unknown); };
     if actual.is_boolean() != expected.is_boolean() || actual.is_string() != expected.is_string() {
         return Ok(Check::Unknown);
     }

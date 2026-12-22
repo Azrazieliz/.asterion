@@ -1,0 +1,55 @@
+import unittest
+
+from asterion.knowledge_providers import C, compile_methodology_validation
+from asterion.knowledge_written_methodology import bind_written_source, compile_written_evaluation
+from asterion.owned.contracts import OwnedFault
+
+
+def model():
+    source = "Clearance ≥ 900 mm. Prefer oak."
+    return {
+        "authority": "authored-method",
+        "invariants": {"safe-base": {"scope": "graph", "authority": "authored-method", "predicate": C(True)}},
+        "writtenPolicy": {"schema": "asterion.written-method-rules/1", "source": source, "rules": [
+            {"id": "opening", "kind": "constraint", "span": {"startByte": 0, "endByte": 21},
+             "condition": {"from": "native", "path": "/clearance", "op": "ge", "value": 900, "unit": "mm"},
+             "exceptions": [{"from": "case", "path": "/shallow", "op": "eq", "value": True}]},
+            {"id": "finish", "kind": "preference", "span": {"startByte": 22, "endByte": 33},
+             "condition": {"from": "native", "path": "/material", "op": "eq", "value": "oak"}},
+        ]},
+    }
+
+
+class WrittenMethodologyLowering(unittest.TestCase):
+    def test_exact_source_is_required_before_case_rule_lowering(self):
+        value = model()
+        source = value["writtenPolicy"]["source"]
+        evidence = {"role": "written-methodology", "mime": "text/plain", "text": source}
+        bind_written_source(value, [evidence])
+        for bad in ([], [evidence, evidence], [{**evidence, "text": source + "\n"}]):
+            with self.assertRaises(OwnedFault):
+                bind_written_source(value, bad)
+        with self.assertRaises(OwnedFault):
+            bind_written_source({}, [evidence])
+
+    def test_signed_validation_wires_written_constraints_without_changing_legacy_abi(self):
+        value = model()
+        compiled = compile_methodology_validation(value)["body"]
+        evaluator = compiled["bindings"][-1]
+        self.assertEqual(evaluator["name"], "writtenEvaluation")
+        self.assertEqual(evaluator["value"], compile_written_evaluation(value["writtenPolicy"]))
+        self.assertIn("writtenEvaluation", compiled["body"]["fields"])
+        self.assertIn("/constraintsSatisfied", str(compiled["body"]["fields"]["valid"]))
+        value.pop("writtenPolicy")
+        legacy = compile_methodology_validation(value)["body"]
+        self.assertNotIn("writtenEvaluation", legacy["body"]["fields"])
+
+    def test_split_unicode_span_is_not_authored_evidence(self):
+        policy = model()["writtenPolicy"]
+        policy["rules"][0]["span"]["startByte"] = 11
+        with self.assertRaises(OwnedFault):
+            compile_written_evaluation(policy)
+
+
+if __name__ == "__main__":
+    unittest.main()
