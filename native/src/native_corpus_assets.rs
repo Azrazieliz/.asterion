@@ -6,6 +6,30 @@ use ed25519_dalek::Signer;
 use sha2::{Digest as HashDigest,Sha256};
 use crate::neutral::identity::{Genesis,RevisionManifest};
 
+pub(super) fn authored_corpus_asset<'a>(objective:&Value,media:&'a serde_json::Map<String,Value>,evidence:&'a [Value],
+                                            b:&mut Budget<'_>)->Result<(&'a Value,&'a Value)>{
+    let selected=operative::field(&objective["goals"],"authoredDocumentSha256")?;
+    Digest::from_str(selected)?;
+    let mut matches=media.values()
+        .filter(|row|row["origin"]=="observed-input"&&row["descriptor"]["sha256"]==selected&&
+            matches!(row["descriptor"]["mime"].as_str(),Some("text/plain"|"text/markdown")));
+    let asset=matches.next().ok_or("E_EVIDENCE: selected written document was not admitted as an original")?;
+    if matches.next().is_some(){return Err("E_EVIDENCE: authored document has more than one selected source".into());}
+    let mut authority=None;
+    for row in evidence{
+        b.branch()?;
+        if row["provenance"]["nativeAcquisition"]["sources"].as_array().is_some_and(|roots|
+            roots.iter().any(|root|root==selected))&&row["rightsReceipt"].as_str().is_some_and(|receipt|!receipt.is_empty()){
+            if authority.is_some_and(|prior:&Value|prior["rightsReceipt"]!=row["rightsReceipt"]){
+                return Err("E_EVIDENCE: authored document has ambiguous original-use rights".into());
+            }
+            authority=Some(row);
+        }
+    }
+    let authority=authority.ok_or("E_PERMISSION: authored document has no retained original-use receipt")?;
+    Ok((asset,authority))
+}
+
 /// A constructor may select an admitted original, but may not turn a local
 /// hash match or license claim into new source authority.
 fn verify_asset_transfer_binding(expected:Option<&Value>,asset:&Value,own:bool)->Result<()> {
@@ -465,6 +489,51 @@ impl NativeSession{
         original.extend(chunks);native["assetTransfers"]=json!([]);Ok(())
     }
 
+    /// Reopen the one explicitly selected document from the admitted original
+    /// media roster. Prepared tensors and summaries never stand in for writing.
+    fn corpus_authored_document(&self,objective:&Value,media:&Value,evidence:&Value,b:&mut Budget<'_>,
+                               cancel:&Arc<AtomicBool>)->Result<Value>{
+        let (asset,authority)=authored_corpus_asset(objective,media.as_object().ok_or("E_EVIDENCE: authored document media roster")?,
+            evidence.as_array().ok_or("E_EVIDENCE: actual original evidence roster")?,b)?;
+        let selected=operative::field(&objective["goals"],"authoredDocumentSha256")?;
+        let handle=&asset["resource"];
+        let descriptor=&asset["descriptor"];
+        let size=descriptor["bytes"].as_u64().filter(|n|*n>0&&*n<=b.limits.memory_bytes/24&&
+            *n<=b.limits.read_bytes.saturating_sub(b.read_bytes)).ok_or("E_RESOURCE_EXHAUSTED: exact written document allowance")?;
+        let _bytes=self.reserve_external(size.checked_mul(6).ok_or("E_LIMIT: written document workspace")?)?;
+        let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("resourceInfo");
+        query["retention"]=json!("export");
+        let current=self.query_metered(&query,b,cancel.clone())?;
+        let info=&current["info"];
+        if current["namespace"]!=handle["namespace"]||current["revision"]!=handle["revision"]||
+            info["sha256"]!=selected||info["size"]!=size||info["mime"]!=descriptor["mime"]||
+            info["chunks"]!=descriptor["chunks"]{return Err("E_STALE: selected authored document changed".into());}
+        let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(size)?)?;
+        let block=(b.limits.memory_bytes/512).clamp(1,32<<10);
+        while (bytes.len()as u64)<size{
+            b.check()?;
+            let start=bytes.len()as u64;let end=(start+block).min(size);
+            query["operation"]=json!("readResource");query["start"]=json!(start);query["end"]=json!(end);
+            let result=self.query_metered(&query,b,cancel.clone())?;
+            if result["namespace"]!=handle["namespace"]||result["revision"]!=handle["revision"]||
+                result["resource"]!=handle["object"]||result["sha256"]!=selected||
+                result["start"]!=start||result["end"]!=end{return Err("E_STALE: authored original range changed".into());}
+            let raw:Vec<u8>=serde_json::from_value(result["bytes"].get("nativeBytes").unwrap_or(&result["bytes"]).clone())?;
+            if raw.len()as u64!=end-start{return Err("E_INTEGRITY: incomplete authored source range".into());}
+            bytes.extend_from_slice(&raw);
+        }
+        let text=String::from_utf8(bytes)?;
+        let count=text.chars().count();
+        let original=json!({"observations":[{"selection":{"text":text,"start":0,
+            "end":count,"units":"Unicode scalar positions"}}]});
+        let authored=super::super::creator::creator_written_document(&original,info,b)?
+            .ok_or("E_INTEGRITY: original authorship does not bind exact UTF-8 bytes")?;
+        Ok(json!({"root":selected,"sha256":selected,"mime":info["mime"],"bytes":size,
+            "rightsReceipt":authority["rightsReceipt"],"groups":authority["groups"],"provenance":authority["provenance"],
+            "native":{"authoredWriting":authored,"observations":original["observations"],"epistemic":"inferred-from-observed-source",
+                "perception":{"modality":"text","mode":"verified-original-byte-projection"},"claimsCanonicalTruth":false}}))
+    }
+
     pub(super) fn assemble_corpus_candidate(&mut self,work:&Work,configuration:&Value,state:&mut Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
         let request=&state["request"];let operation=operative::field(request,"constructionOperation")?;let derivative=operative::field(request,"derivative")?;
         if profile["payload"]["data"]["portableProviderOperations"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|name|name==operation)){
@@ -474,10 +543,18 @@ impl NativeSession{
         if state["acquisitionCheckpoint"]["step"]!=checked.recipe["steps"]||state["acquisition"]["result"]["complete"]!=true{return Err("E_INCOMPLETE: actual acquisition curriculum has not completed".into());}
         let(assets,graphs)=self.acquired_input(work,state,&checked.parameters,b,cancel)?;let mut media=state["mediaAssets"].clone();
         for value in media.as_object_mut().ok_or("E_TYPE: actual original source inputs")?.values_mut(){value["resource"]=scoped(&value["resource"],configuration)?;}
-        let inputs=json!({"evidence":state["evidence"],"objective":request["constructionObjective"],"seed":request["seed"],"revision":self.source.revision(),
+        let objective=&request["constructionObjective"];
+        let written=derivative=="K02"&&objective["goals"]["writtenMethodology"]==true;
+        let mut evidence=state["evidence"].clone();
+        if written{
+            let document=self.corpus_authored_document(objective,&media,&evidence,b,cancel)?;
+            evidence.as_array_mut().ok_or("E_EVIDENCE: actual construction source context")?.push(document);
+        }
+        let mut inputs=json!({"objective":objective,"seed":request["seed"],"revision":self.source.revision(),
             "deterministic":true,"acquiredAssets":assets,"acquiredGraphs":graphs,"mediaAssets":media,
             "fittedKnowledge":state["fitting"].get("fittedKnowledge").cloned().unwrap_or(json!({})),
             "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
+        inputs["evidence"]=evidence;
         let retained=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual native full-file construction inputs")?;
         let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel.clone())?;
         self.check_output_retention(&output["dependencies"],"export",cancel)?;
@@ -485,7 +562,12 @@ impl NativeSession{
             output["result"]["nativeCandidate"]["namespace"]!=request["namespace"]||output["result"]["nativeCandidate"]["derivative"]!=derivative||output["result"]["nativeCandidate"]["portableClosure"]!=true{
             return Err("E_INTEGRITY: actual full-file compiler changed target ownership or product state".into());
         }
-        let mut native=output["result"]["nativeCandidate"].clone();let emitted=native["assetTransfers"].as_array().ok_or("E_TYPE: actual constructed asset closure")?
+        let mut native=output["result"]["nativeCandidate"].clone();
+        if written{
+            let intent=json!({"derivative":derivative,"objective":objective});
+            super::super::creator::creator_require_written_policy(&intent,&native,&inputs["evidence"],b)?;
+        }
+        let emitted=native["assetTransfers"].as_array().ok_or("E_TYPE: actual constructed asset closure")?
             .iter().filter_map(|asset|asset["name"].as_str()).collect::<BTreeSet<_>>();
         if assets.as_object().ok_or("E_TYPE: actual new acquired inputs")?.keys().any(|name|!emitted.contains(name.as_str())){
             return Err("E_INCOMPLETE: actual complete derivative construction omitted a newly acquired operative parameter".into());
@@ -499,7 +581,7 @@ impl NativeSession{
         native["architectureAcquisition"]=json!({"sourceProposal":state["proposal"]["result"]["architectureProposal"],"actualGraphInputs":graphs,
             "nativeSteps":state["acquisitionCheckpoint"]["step"],"evidence":state["acquisitionCheckpoint"]["samples"],"numericalPolicy":state["acquisitionCheckpoint"]["numericalPolicy"],
             "actualCompilerReceipt":output["receipt"],"reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"],
-            "sourceEvidence":state["evidence"],"initialEvidenceBindings":state["initialEvidenceBindings"],"independentAcceptance":"pending","canonicalWrite":false});
+            "sourceEvidence":inputs["evidence"].take(),"initialEvidenceBindings":state["initialEvidenceBindings"],"independentAcceptance":"pending","canonicalWrite":false});
         state["candidate"]=native;Ok(())
     }
     pub(super) fn corpus_candidate(&self,work:&Work,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
@@ -544,5 +626,26 @@ mod original_transfer_cases{
         }
         let mut changed=own.clone();changed["descriptor"]["mime"]=json!("image/jpeg");
         assert!(verify_asset_transfer_binding(Some(&own),&changed,true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod authored_document_tests{
+    use super::*;
+    #[test]
+    fn written_document_must_be_an_exact_original_with_one_retained_right() -> Result<()> {
+        let signal=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&signal);
+        let sha="a".repeat(64);
+        let objective=json!({"goals":{"writtenMethodology":true,"authoredDocumentSha256":sha}});
+        let document=json!({"origin":"observed-input","descriptor":{"sha256":sha,"mime":"text/plain"}});
+        let media=json!({"one":document});
+        let grant=json!({"rightsReceipt":"owner-scope","provenance":{"nativeAcquisition":{"sources":[sha]}}});
+        let rows=[grant.clone()];
+        assert_eq!(authored_corpus_asset(&objective,media.as_object().unwrap(),&rows,&mut b)?.0,&document);
+        assert!(authored_corpus_asset(&objective,media.as_object().unwrap(),&[],&mut b).is_err());
+        let mut other=grant.clone();other["rightsReceipt"]=json!("another-scope");
+        assert!(authored_corpus_asset(&objective,media.as_object().unwrap(),&[grant,other],&mut b).is_err());
+        Ok(())
     }
 }

@@ -1551,6 +1551,11 @@ impl NativeSession{
                     if metric{metric_provenance.push(row);}else{evidence.push(row);}
                 }
                 drop(nexus_index);
+                if derivative=="K02"&&request["constructionObjective"]["goals"]["writtenMethodology"]==true{
+                    // Reject a missing or ambiguous original before proposing
+                    // architecture or advancing the acquisition curriculum.
+                    assets::authored_corpus_asset(&request["constructionObjective"],&media,&evidence,b)?;
+                }
                 let _evidence=self.reserve_external(retained.checked_mul(2).ok_or("E_LIMIT: source context and actual owned input")?)?;
                 let inputs=json!({"evidence":evidence,"objective":request["architectureObjective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true});
                 let outcome=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel)?;

@@ -103,7 +103,7 @@ fn creator_observation_source(actual:&Value,source:&Value,info:&Value,modality:&
 }
 /// The owned observer may normalize or summarize language. For written K02
 /// only a byte-exact projection can be used as the signed authored source.
-fn creator_written_document(actual:&Value,info:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+pub(in crate::native_session) fn creator_written_document(actual:&Value,info:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if !matches!(info["mime"].as_str(),Some("text/plain"|"text/markdown")){return Ok(None);}
     let Some(rows)=actual["observations"].as_array() else {return Ok(None);};
     let size=info["size"].as_u64().ok_or("E_EVIDENCE: exact authored document extent")?;
@@ -122,7 +122,7 @@ fn creator_written_document(actual:&Value,info:&Value,b:&mut Budget<'_>)->Result
         "sha256":info["sha256"],"bytes":size,"mime":info["mime"],"encoding":"UTF-8","offsetUnit":"original-byte"})))
 }
 
-fn creator_require_written_policy(request:&Value,native:&Value,observations:&Value,b:&mut Budget<'_>)->Result<()>{
+pub(in crate::native_session) fn creator_require_written_policy(request:&Value,native:&Value,observations:&Value,b:&mut Budget<'_>)->Result<()>{
     if request["derivative"]!="K02"||request["objective"]["goals"]["writtenMethodology"]!=true{return Ok(());}
     let mut matched=None;
     for row in observations.as_array().ok_or("E_EVIDENCE: exact written Methodology observations")?{

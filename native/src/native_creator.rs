@@ -6,6 +6,7 @@ use super::learning_cycle::Work;
 
 #[path="native_creator_store.rs"]pub(super) mod store;
 #[path="native_creator_source.rs"]mod evidence;
+pub(in crate::native_session) use evidence::{creator_require_written_policy,creator_written_document};
 #[path="native_creator_roster.rs"]mod roster;
 #[path="native_creator_verify.rs"]mod verify;
 #[path="native_creator_correspondence.rs"]mod correspondence;
