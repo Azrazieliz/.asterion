@@ -239,7 +239,20 @@ def constraint_terms(constraint, variable_ids, *, ratio_target=None, frame_inset
     fail("unsupported_native_constraint", "Theme constraint has no implemented native residual", kind=kind)
 
 
-def compile_solver(prefix, construction, functions, *, live_ratios=None, live_framing=None):
+def _measured_activation(declaration, inputs, identity):
+    """Activation is a pinned observation, never a caller or solver knob."""
+    if declaration is None:
+        return C(True)
+    if (not isinstance(declaration, dict) or set(declaration) != {"nativeInput", "equals"}
+            or not isinstance(declaration["nativeInput"], str) or type(declaration["equals"]) is not bool):
+        fail("untyped_Theme_activation", "Theme activation needs a typed measured Boolean", identity=identity)
+    source = inputs.get(declaration["nativeInput"], {})
+    if source.get("valueType") != "boolean" or source.get("shape", []) or source.get("required", True) is not True:
+        fail("unbound_Theme_activation", "Activation needs a required independently bound scalar Boolean", identity=identity)
+    return Q("eq", native_input_operand({"nativeInput": declaration["nativeInput"]}), C(declaration["equals"]))
+
+
+def compile_solver(prefix, construction, functions, *, live_ratios=None, live_framing=None, activation_rules=None):
     """Feasibility-first bounded Gauss–Newton with guarded soft improvement.
 
     A failed or truncated local solve is explicitly unresolved. It never proves
@@ -307,20 +320,38 @@ def compile_solver(prefix, construction, functions, *, live_ratios=None, live_fr
         inset = (At(G(V("state"), "/frameInsets"), C(live_framing[identity]))
                  if live_framing and identity in live_framing else None)
         residual = constraint_terms(constraint, names, ratio_target=target, frame_inset=inset)
+        activation = constraint.get("activation")
+        if activation is not None:
+            if not components:
+                fail("untyped_Theme_activation_residual", "A conditional relationship must keep fixed residual incidence", constraint=identity)
+            # Do not evaluate an inapplicable relationship's operands.
+            residual = T(V("applicable"), residual, C([0.0] * len(components)))
         parameters = At(C(components), V("index")) if components else C(constraint)
         scaled = Map(V("residual"), A("mul", A("div", V("item"), G(parameters, "/scale")), A("sqrt", G(parameters, "/weight"))))
         satisfied = Q("eq", Len(Filter(Map(V("residual"), Q("le", A("abs", V("item")), G(parameters, "/tolerance"))), V("item"))), Len(V("residual")))
         if components:
             scaled = Require(Q("eq", Len(V("residual")), C(len(components))), scaled, "typed-native-residual-component-count")
-        rows.append(L([("residual", residual)], R(id=C(identity), raw=V("residual"),
+        bindings = ([] if activation is None else [("applicable", _measured_activation(activation, native_inputs, identity))])
+        bindings.append(("residual", residual))
+        rows.append(L(bindings, R(id=C(identity), raw=V("residual"),
             values=scaled,
             hard=C(constraint["obligation"] in ("mandatory", "prohibited")),
             satisfied=satisfied, units=C([row["units"] for row in components] if components else constraint["units"]),
-            frame=C([row["frame"] for row in components] if components else constraint["frame"]), authority=C(constraint["authority"]), scope=C(constraint["scope"]))))
+            frame=C([row["frame"] for row in components] if components else constraint["frame"]), authority=C(constraint["authority"]), scope=C(constraint["scope"]),
+            **({"applicable": V("applicable"), "activation": C(activation)} if activation is not None else {}))))
     factor = lambda hard: Fold(Filter(V("rows"), Q("eq", G(V("item"), "/hard"), C(hard))), C([]),
         Concat(V("acc"), Map(G(V("item"), "/values"), A("mul", V("component"), V("component")), "component")))
+    rules = activation_rules or {}
+    active = {key: _measured_activation(rule.get("activation"), native_inputs, key) for key, rule in rules.items()}
+    dependencies = [
+        Either({"op": "not", "value": active[key]}, active[parent])
+        for key, rule in rules.items() for parent in rule.get("dependencies", ())
+        if rules[parent].get("activation") is not None
+    ]
+    supplied_rows = (Require(Both(*dependencies), List(*rows), "Theme-measured-applicability-dependency-conflict")
+                     if dependencies else List(*rows))
     functions[prefix + "/evaluate"] = {"parameters": ["values", "state", "context"], "body": L([
-        ("rows", List(*rows)), ("hardFactors", factor(True)), ("softFactors", factor(False))],
+        ("rows", supplied_rows), ("hardFactors", factor(True)), ("softFactors", factor(False))],
         R(rows=V("rows"), hardValid=Q("eq", Len(Filter(V("rows"), Both(G(V("item"), "/hard"), {"op": "not", "value": G(V("item"), "/satisfied")}))), C(0)),
           hardFactors=V("hardFactors"), softFactors=V("softFactors"),
           hardCost=G({"op": "numeric.sum", "values": V("hardFactors")}, "/value"),
@@ -582,7 +613,8 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
                 fail("unimplemented_Theme_obligation", "An actual mandatory/prohibited Theme rule has no native construction residual", version=version_id, rule=rule_id)
             for identity in bound:
                 row = constraints[identity]
-                if row["authority"] != rule["authority"] or row["scope"] != rule["scope"] or row["obligation"] != rule["obligation"]:
+                if (row["authority"] != rule["authority"] or row["scope"] != rule["scope"]
+                        or row["obligation"] != rule["obligation"] or row.get("activation") != rule.get("activation")):
                     fail("Theme_constraint_authority_mismatch", "A rule's actual native residual must retain its scope, obligation and independent authority", version=version_id, rule=rule_id, constraint=identity)
         # A version can own actual drawable/renderable state, rather than a
         # vaguely shaped conditioning record. The consumer still validates
@@ -593,7 +625,8 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
         prefix = "theme.scene/" + version_id
         live, targets, rules_current = _live_scene_policies(
             resolved_versions[version_id]["rules"], constraints, rule_bindings)
-        compile_solver(prefix, construction, functions, live_ratios=live["ratio"], live_framing=live["frameInset"])
+        compile_solver(prefix, construction, functions, live_ratios=live["ratio"], live_framing=live["frameInset"],
+                       activation_rules=resolved_versions[version_id]["rules"])
         slots, productions = keyed(construction["slots"]), keyed(construction["productions"])
         dependency_order(slots)
         compile_support(prefix, construction, slots, functions)

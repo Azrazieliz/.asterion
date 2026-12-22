@@ -295,6 +295,47 @@ class NativeThemeInputTests(unittest.TestCase):
         self.assertFalse(report["expanded"]["admitted"])
         self.assertGreater(report["behind"][6], 1.)
 
+    def test_theme_applicability_comes_from_reopened_evidence_not_caller_context(self):
+        switch = {"nativeInput":"contact-applies", "equals":True}
+        objects = {}
+        for name, value, status in (("applicable",True,"supported"), ("inapplicable",False,"supported"), ("unknown",False,"unknown")):
+            objects[name] = self.assembly.object("measurement/"+name,"native:measurement",{
+                "value":value,"status":status,"evidence":["retained-contact-observation"],
+                "role":"contact-applicability","nativeType":"case:boolean","units":"1","frame":"world"})
+        binding = {"mode":"object","request":R(id=G(V("context"),"/object"),namespace=G(V("context"),"/namespace"),
+                revision=G(V("context"),"/revision")),
+            "meaning":{"role":"contact-applicability","nativeType":"case:boolean","units":"1","frame":"world"},
+            "paths":{x:"/"+x for x in ("value","status","evidence","role","nativeType","units","frame")},
+            "acceptedStatuses":["supported"],"shape":[],"valueType":"boolean"}
+        measurements = {"units":"m","frame":"world","scale":1.,"tolerance":1e-7,"weight":1.}
+        specification = {"nativeInputs":{"contact-applies":binding},
+            "variables":{"x":{"units":"m","frame":"world","initial":C(0.),"minimum":0.,"maximum":3.,"step":1e-5}},
+            "constraints":{"contact":{"kind":"contact","left":{"vector":[{"variable":"x"}]},"right":{"value":[2.]},
+                "scope":"observed support","authority":self.namespace,"obligation":"mandatory","components":[measurements],
+                "activation":switch}},
+            "solver":{"iterations":8,"lineSearchSteps":4,"damping":1e-7,"stepTolerance":1e-12},
+            "materialize":R(position=V("values"))}
+        functions = scene_math()
+        compile_solver("themed-contact", specification, functions,
+            activation_rules={"environment":{"activation":switch}, "engage":{"activation":switch,"dependencies":["environment"]}})
+        compile_solver("missing-support", specification, functions,
+            activation_rules={"environment":{"activation":switch}, "engage":{"dependencies":["environment"]}})
+        root={"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),id=C(self.profile),limit=C(1))}
+        def case(name, operation="themed-contact"):
+            # Inactive and unknown cases carry the same misleading caller
+            # flag. Only the authoritative original can select this branch.
+            return Call(operation+"/solve", C({"native":{}}), R(object=C(objects[name]),contactApplies=C(True),
+                namespace=G(V("root"),"/namespace"),revision=G(V("root"),"/revision")))
+        report=self.invoke(Program(L([("root",root)],R(result=R(active=case("applicable"),
+            inactive=case("inapplicable"), unknown=case("unknown"), invalid=case("inapplicable", "missing-support")))),functions))
+        self.assertAlmostEqual(report["active"]["native"]["position"][0],2.,places=7)
+        self.assertTrue(report["active"]["verification"]["rows"][0]["applicable"])
+        self.assertEqual(report["inactive"]["native"]["position"],[0.])
+        self.assertFalse(report["inactive"]["verification"]["rows"][0]["applicable"])
+        self.assertEqual(report["unknown"]["state"],"unresolved-native-inputs")
+        self.assertEqual(report["invalid"]["state"],"unresolved-continuous-construction")
+        self.assertIsNone(report["invalid"]["native"])
+
     def test_native_2D_window_and_semantic_distinction_are_actual_predicates(self):
         functions = scene_math()
         window = constraint_terms({"kind": "screen-window", "window": [-1.0, 1.0, -2.0, 2.0], "point": {"value": [2.0, 0.0]}}, [])
