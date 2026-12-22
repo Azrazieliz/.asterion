@@ -5,6 +5,7 @@ inspectable. Only reviewed typed rules execute during construction.
 """
 from __future__ import annotations
 
+from hashlib import sha256
 import re
 
 from .knowledge_providers import Both, C, Either, Filter, G, I, L, Len, List, Q, R, T, V, fail
@@ -29,7 +30,7 @@ def _utf8(value):
 
 
 def bind_written_source(method, evidence):
-    """Refuse newly authored rules that silently changed or dropped the source."""
+    """Attach the verified writing; the decoder emits rules, not a document copy."""
     written = [row for row in evidence if row.get("role") == "written-methodology"]
     policy = method.get("writtenPolicy")
     if not written and policy is None:
@@ -37,9 +38,16 @@ def bind_written_source(method, evidence):
     if len(written) != 1 or not isinstance(policy, dict):
         fail("unbound_written_methodology", "A first written Methodology requires one exact retained source and its reviewed rules")
     selected = written[0]
-    if selected.get("mime") not in {"text/plain", "text/markdown"} or not isinstance(selected.get("text"), str) \
-            or policy.get("source") != selected["text"]:
+    _exact(policy, {"schema", "rules"}, {"source"})
+    if selected.get("mime") not in {"text/plain", "text/markdown"} or not isinstance(selected.get("text"), str):
+        fail("unbound_written_methodology", "Written Methodology requires an authorized UTF-8 document")
+    document = selected["text"]
+    raw = _utf8(document)
+    if type(selected.get("bytes")) is not int or len(raw) != selected["bytes"] or sha256(raw).hexdigest() != selected.get("sha256"):
+        fail("unbound_written_methodology", "The retained writing no longer matches the original source bytes")
+    if "source" in policy and policy["source"] != document:
         fail("unbound_written_methodology", "The reviewed rules must preserve the exact authorized writing")
+    method["writtenPolicy"] = {**policy, "source": document}
 
 
 def _typed(value, name):

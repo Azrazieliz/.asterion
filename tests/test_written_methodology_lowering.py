@@ -1,3 +1,4 @@
+from hashlib import sha256
 import unittest
 
 from asterion.knowledge_providers import C, compile_methodology_validation
@@ -24,13 +25,24 @@ class WrittenMethodologyLowering(unittest.TestCase):
     def test_exact_source_is_required_before_case_rule_lowering(self):
         value = model()
         source = value["writtenPolicy"]["source"]
-        evidence = {"role": "written-methodology", "mime": "text/plain", "text": source}
+        raw = source.encode("utf-8")
+        evidence = {"role": "written-methodology", "mime": "text/plain", "text": source,
+                    "bytes": len(raw), "sha256": sha256(raw).hexdigest()}
         bind_written_source(value, [evidence])
         for bad in ([], [evidence, evidence], [{**evidence, "text": source + "\n"}]):
             with self.assertRaises(OwnedFault):
                 bind_written_source(value, bad)
         with self.assertRaises(OwnedFault):
             bind_written_source({}, [evidence])
+        value["writtenPolicy"].pop("source")
+        bind_written_source(value, [evidence])
+        self.assertEqual(value["writtenPolicy"]["source"], source)
+        value["writtenPolicy"]["source"] += "\n"
+        with self.assertRaises(OwnedFault):
+            bind_written_source(value, [evidence])
+        value["writtenPolicy"].pop("source")
+        with self.assertRaises(OwnedFault):
+            bind_written_source(value, [{**evidence, "sha256": "0" * 64}])
 
     def test_signed_validation_wires_written_constraints_without_changing_legacy_abi(self):
         value = model()

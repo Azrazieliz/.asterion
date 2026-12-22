@@ -3988,6 +3988,8 @@ class KnowledgeProvider:
                     keys = ("sha256", "revision", "source", "rights", "rights_receipt", "path", "bytes", "mime", "provenance")
                     if record.get("role") == "methodology-comparative-practice":
                         keys += ("role", "partition", "native")
+                    if record.get("role") == "written-methodology":
+                        keys += ("role", "text")
                     return digest({key: record.get(key) for key in keys})
                 return {record["root"]: fixed(record) for record in records}
             source_pins = source_authority(evidence)
