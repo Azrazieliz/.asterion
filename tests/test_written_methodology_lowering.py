@@ -126,20 +126,28 @@ class WrittenMethodologyLowering(unittest.TestCase):
             contract = {"inputs": {"state": {}}, "outputs": {"native":{}, "receiverModified":{}}}
             program = compile_concept_materialization(method,"profile",
                 {"finish": ("finish-operation", contract), "sand": ("sand-operation", contract)})
-            def observe(expression):
-                if expression.get("op") != "let":
-                    return []
-                row = expression["bindings"][0]
-                self.assertEqual(row["name"], "prior")
-                operation = next(p["value"]["request"]["fields"]["operation"]["value"]
-                    for p in expression["body"]["then"]["bindings"] if p["name"] == "call")
-                return [*observe(row["value"]),operation]
             native_body = program["functions"]["methodology.leaf/surface-prep"]["body"]
-            chain = native_body["value"]["bindings"][0]["value"]
-            return observe(chain)
+            chain = next(row["value"] for row in native_body["value"]["bindings"] if row["name"] == "materialized")
+            self.assertEqual(chain["op"], "fold")
+            order = []
+            for ordinal in chain["value"]["value"]:
+                dispatch = chain["body"]["then"]
+                while dispatch["op"] == "if":
+                    split = dispatch["condition"]["args"][1]["value"]
+                    dispatch = dispatch["then" if ordinal < split else "else"]
+                self.assertEqual(dispatch["op"], "call")
+                step = program["functions"][dispatch["name"]]["body"]
+                operation = next(p["value"]["request"]["fields"]["operation"]["value"]
+                    for p in step["bindings"] if p["name"] == "call")
+                order.append(operation)
+            return order
         self.assertEqual(build("Sanding must come before finishing in surface process."),
                          ["sand-operation","finish-operation"])
         self.assertEqual(build("Sanding must come after finishing in surface process."),
+                         ["finish-operation","sand-operation"])
+        self.assertEqual(build("Sanding must come before finishing in surface process and finishing must come after sanding in surface process."),
+                         ["sand-operation","finish-operation"])
+        self.assertEqual(build("Sanding must come before finishing in surface process or finishing must come before sanding in surface process."),
                          ["finish-operation","sand-operation"])
         with self.assertRaises(OwnedFault):
             build("Sanding must come before finishing in surface process.", barrier=True)

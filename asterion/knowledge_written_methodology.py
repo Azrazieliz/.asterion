@@ -101,17 +101,18 @@ def _leaf_orders(method):
     observed = set()
     for rule in method.get("writtenPolicy", {}).get("rules", ()):
         primary = rule["condition"]
-        def walk(condition):
+        def walk(condition, compulsory=False):
             if "procedure" in condition:
-                yield condition["procedure"]
+                yield condition["procedure"], compulsory
             if "not" in condition:
                 yield from walk(condition["not"])
             for name in ("any", "all"):
                 for child in condition.get(name, ()):
-                    yield from walk(child)
+                    yield from walk(child, compulsory and name == "all")
         hard = rule["kind"] == "constraint" and not rule.get("exceptions")
-        for condition in (primary, *rule.get("exceptions", ())):
-            for procedure in walk(condition):
+        clauses = [(primary, hard), *((exception, False) for exception in rule.get("exceptions", ()))]
+        for condition, compulsory in clauses:
+            for procedure, required in walk(condition, compulsory):
                 trace = procedure["trace"]
                 leaf = paths.get(trace["path"]) if trace["from"] == "native" else None
                 if leaf is None:
@@ -121,9 +122,10 @@ def _leaf_orders(method):
                 if before not in names or after not in names or names.count(before) != 1 or names.count(after) != 1:
                     fail("unbound_written_procedure", "The written procedure does not refer to two unambiguous operations in this leaf", leaf=leaf)
                 observed.add(leaf)
-                # A nested Boolean, optional preference or case-dependent
-                # exception is evaluated later, never flattened to an edge.
-                if hard and primary.get("procedure") is procedure:
+                # Every positive conjunct of an unconditional constraint
+                # is necessary. A disjunction, negation, preference or
+                # exception does not entail an unconditional ordering edge.
+                if required:
                     edges.setdefault(leaf, set()).add((before, after))
     return observed, edges
 
