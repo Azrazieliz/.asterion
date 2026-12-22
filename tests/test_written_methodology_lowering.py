@@ -56,6 +56,27 @@ class WrittenMethodologyLowering(unittest.TestCase):
         legacy = compile_methodology_validation(value)["body"]
         self.assertNotIn("writtenEvaluation", legacy["body"]["fields"])
 
+    def test_written_proportion_uses_two_observed_dimensions_without_pairs(self):
+        text = "Width must be at least twice the height."
+        source = text.encode("utf-8")
+        bindings = [{"name": name, "from": "native", "path": "/" + name, "type": "integer", "unit": "mm"}
+                    for name in ("width", "height")]
+        method = {"writtenObservationBindings": bindings}
+        bind_written_source(method, [{"role": "written-methodology", "mime": "text/plain", "text": text,
+            "bytes": len(source), "sha256": sha256(source).hexdigest()}])
+        policy = method["writtenPolicy"]
+        self.assertEqual(policy["schema"], "asterion.written-method-rules/3")
+        condition = policy["rules"][0]["condition"]["ratio"]
+        self.assertEqual((condition["left"]["path"], condition["right"]["path"]), ("/width", "/height"))
+        self.assertEqual((condition["numerator"], condition["denominator"], condition["op"]), (2, 1, "ge"))
+        self.assertIn("ratioRight", str(compile_methodology_validation({**model(), **method})))
+        with self.assertRaises(OwnedFault):
+            compile_written_evaluation({**policy, "schema": "asterion.written-method-rules/2"})
+        bindings[0]["unit"] = "cm"
+        with self.assertRaises(OwnedFault):
+            bind_written_source({"writtenObservationBindings": bindings}, [{"role": "written-methodology",
+                "mime": "text/plain", "text": text, "bytes": len(source), "sha256": sha256(source).hexdigest()}])
+
     def test_split_unicode_span_is_not_authored_evidence(self):
         policy = model()["writtenPolicy"]
         policy["rules"][0]["span"]["startByte"] = 11

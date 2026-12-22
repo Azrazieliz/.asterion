@@ -66,16 +66,59 @@ fn predicate(row: &Value, case: &Value, native: &Value) -> Result<Check> {
     Ok(if pass { Check::Pass } else { Check::Fail })
 }
 
+fn ratio(row: &Value, case: &Value, native: &Value) -> Result<Check> {
+    shape(row, &["left","right","op","numerator","denominator"], &["unit"])?;
+    let factor = |key: &str| row[key].as_i64().filter(|x| *x > 0).ok_or("E_TYPE: positive exact ratio factor");
+    let (n,d) = (factor("numerator")?, factor("denominator")?);
+    let op = row["op"].as_str().filter(|op| matches!(*op,"eq"|"ne"|"lt"|"le"|"gt"|"ge"))
+        .ok_or("E_TYPE: exact written proportion comparator")?;
+    let unit = row.get("unit").map(|v| v.as_str().filter(|s| !s.trim().is_empty() && s.len() <= 64)
+        .ok_or("E_TYPE: written proportion common unit")).transpose()?;
+    let observed = |address: &Value| -> Result<Option<i64>> {
+        shape(address, &["from","path"], &[])?;
+        let root = match address["from"].as_str() {
+            Some("case") => case, Some("native") => native,
+            _ => return Err("E_TYPE: written proportion observation scope".into()),
+        };
+        let path = address["path"].as_str().filter(|s| s.starts_with('/') && s.len() <= 2048)
+            .ok_or("E_TYPE: written proportion observation path")?;
+        if path.as_bytes().iter().enumerate().any(|(i,x)| *x == b'~' &&
+            !matches!(path.as_bytes().get(i+1), Some(b'0' | b'1'))) {
+            return Err("E_TYPE: malformed written proportion pointer escape".into());
+        }
+        let value = root.pointer(path);
+        let value = match unit {
+            None => value,
+            Some(unit) => value.filter(|v| v["unit"].as_str() == Some(unit)).and_then(|v| v.get("value")),
+        };
+        Ok(value.and_then(Value::as_i64))
+    };
+    let (Some(left), Some(right)) = (observed(&row["left"])?, observed(&row["right"])?) else {
+        return Ok(Check::Unknown);
+    };
+    if left < 0 || right <= 0 { return Ok(Check::Unknown); }
+    let left = i128::from(left) * i128::from(d);
+    let right = i128::from(right) * i128::from(n);
+    let pass = match op {
+        "eq" => left == right, "ne" => left != right, "lt" => left < right, "le" => left <= right,
+        "gt" => left > right, "ge" => left >= right, _ => unreachable!(),
+    };
+    Ok(if pass { Check::Pass } else { Check::Fail })
+}
+
 /// A policy without every observation is not automatically false: it may
 /// still be known by a decisive sibling. Otherwise the unknown propagates.
-fn condition(row: &Value, case: &Value, native: &Value, composed: bool, depth: u8,
+fn condition(row: &Value, case: &Value, native: &Value, version: u8, depth: u8,
              charge: &mut impl FnMut(u64) -> Result<()>) -> Result<Check> {
     if depth > 16 { return Err("E_RESOURCE: authored expression nesting exceeds the admitted depth".into()); }
     charge(2048)?;
-    if composed {
+    if version >= 2 {
         if let Some(fields) = row.as_object().filter(|fields| fields.len() == 1) {
+            if version >= 3 {
+                if let Some(row) = fields.get("ratio") { return ratio(row, case, native); }
+            }
             if let Some(child) = fields.get("not") {
-                return Ok(match condition(child, case, native, composed, depth + 1, charge)? {
+                return Ok(match condition(child, case, native, version, depth + 1, charge)? {
                     Check::Pass => Check::Fail, Check::Fail => Check::Pass, Check::Unknown => Check::Unknown,
                 });
             }
@@ -85,7 +128,7 @@ fn condition(row: &Value, case: &Value, native: &Value, composed: bool, depth: u
                 let decisive = if fields.contains_key("all") { Check::Fail } else { Check::Pass };
                 let (mut matched, mut unknown) = (false, false);
                 for child in children {
-                    let result = condition(child, case, native, composed, depth + 1, charge)?;
+                    let result = condition(child, case, native, version, depth + 1, charge)?;
                     matched |= result == decisive;
                     unknown |= result == Check::Unknown;
                 }
@@ -103,9 +146,10 @@ fn condition(row: &Value, case: &Value, native: &Value, composed: bool, depth: u
 pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
                         mut charge: impl FnMut(u64) -> Result<()>) -> Result<Value> {
     shape(policy, &["schema", "source", "rules"], &[])?;
-    let composed = match policy["schema"].as_str() {
-        Some("asterion.written-method-rules/1") => false,
-        Some("asterion.written-method-rules/2") => true,
+    let version = match policy["schema"].as_str() {
+        Some("asterion.written-method-rules/1") => 1,
+        Some("asterion.written-method-rules/2") => 2,
+        Some("asterion.written-method-rules/3") => 3,
         _ => return Err("E_TYPE: authored rule schema".into()),
     };
     let source = policy["source"].as_str().filter(|s| !s.trim().is_empty())
@@ -136,14 +180,14 @@ pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
         if !source.get(start..end).is_some_and(|s| !s.trim().is_empty()) {
             return Err("E_EVIDENCE: rule not anchored in the exact written source".into());
         }
-        let primary = condition(&rule["condition"], case, native, composed, 0, &mut charge)?;
+        let primary = condition(&rule["condition"], case, native, version, 0, &mut charge)?;
         let mut exception_pass = None;
         let mut exception_unknown = false;
         if let Some(exceptions) = rule.get("exceptions") {
             let exceptions = exceptions.as_array().filter(|v| !v.is_empty() && v.len() <= 64)
                 .ok_or("E_RESOURCE: authored rule exceptions")?;
             for (index, exception) in exceptions.iter().enumerate() {
-                match condition(exception, case, native, composed, 0, &mut charge)? {
+                match condition(exception, case, native, version, 0, &mut charge)? {
                     Check::Pass if exception_pass.is_none() => exception_pass = Some(index),
                     Check::Unknown => exception_unknown = true,
                     _ => {}
@@ -163,6 +207,21 @@ pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_proportion_keeps_unknown_and_avoids_product_overflow() -> Result<()> {
+        let condition_row = json!({"ratio":{
+            "left":{"from":"native","path":"/width"},"right":{"from":"case","path":"/height"},
+            "op":"ge","numerator":i64::MAX,"denominator":i64::MAX,"unit":"mm"}});
+        let case = json!({"height":{"value":i64::MAX,"unit":"mm"}});
+        let run = |width:i64, unit:&str, version| condition(&condition_row,&case,
+            &json!({"width":{"value":width,"unit":unit}}),version,0,&mut |_| Ok(()));
+        assert!(run(i64::MAX,"mm",3)? == Check::Pass);
+        assert!(run(i64::MAX-1,"mm",3)? == Check::Fail);
+        assert!(run(i64::MAX,"cm",3)? == Check::Unknown);
+        assert!(run(i64::MAX,"mm",2).is_err());
+        Ok(())
+    }
+
     #[test]
     fn new_cases_separate_constraints_preferences_and_exceptions() -> Result<()> {
         let mut policy = json!({"schema":"asterion.written-method-rules/1","source":"Clearance ≥ 900 mm. Prefer oak.",
@@ -191,12 +250,12 @@ mod tests {
             {"not":{"any":[{"from":"case","path":"/public","op":"eq","value":true},
                            {"from":"case","path":"/emergency","op":"eq","value":true}]}}
         ]});
-        let run = |case:&Value| condition(&may_exempt, case, &Value::Null, true, 0, &mut |_| Ok(()));
+        let run = |case:&Value| condition(&may_exempt, case, &Value::Null, 2, 0, &mut |_| Ok(()));
         assert!(run(&json!({"shallow":true,"public":false,"emergency":false}))? == Check::Pass);
         assert!(run(&json!({"shallow":true,"public":true}))? == Check::Fail);
         assert!(run(&json!({"shallow":false}))? == Check::Fail);
         assert!(run(&json!({"shallow":true,"public":false}))? == Check::Unknown);
-        assert!(condition(&may_exempt, &Value::Null, &Value::Null, false, 0, &mut |_| Ok(())).is_err());
+        assert!(condition(&may_exempt, &Value::Null, &Value::Null, 1, 0, &mut |_| Ok(())).is_err());
         Ok(())
     }
 

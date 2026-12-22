@@ -8,11 +8,12 @@ from __future__ import annotations
 from hashlib import sha256
 import re
 
-from .knowledge_providers import Both, C, Either, Filter, G, I, L, Len, List, Q, R, T, V, fail
+from .knowledge_providers import Both, C, Either, Filter, G, I, L, Len, List, Q, R, T, V, Z, fail
 
 
 _SCHEMA = "asterion.written-method-rules/1"
 _COMPOSED_SCHEMA = "asterion.written-method-rules/2"
+_RATIO_SCHEMA = "asterion.written-method-rules/3"
 _MAX_BOOLEAN_DEPTH = 16
 _I64_MIN, _I64_MAX = -(1 << 63), (1 << 63) - 1
 _ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -91,20 +92,78 @@ def _predicate(rule):
     return L([("writtenValue", observed)], T(typed, Q(op, V("writtenValue"), C(expected)), C(None)))
 
 
-def _condition(rule, composed, depth=0):
+def _dimension(address, unit):
+    _exact(address, {"from", "path"})
+    scope, path = address["from"], address["path"]
+    if scope not in ("case", "native") or not isinstance(path, str) or not path.startswith("/") \
+            or len(_utf8(path)) > 2048 or re.search(r"~(?![01])", path):
+        fail("invalid_written_rule", "A ratio needs an exact observed dimension")
+    raw = G(I("/context" if scope == "case" else "/native"), path, C(None))
+    if unit is None:
+        return raw
+    return L([("dimension", raw)], T(Q("eq", G(V("dimension"), "/unit", C(None)), C(unit)),
+                                   G(V("dimension"), "/value", C(None)), C(None)))
+
+
+def _ratio(rule):
+    _exact(rule, {"left", "right", "op", "numerator", "denominator"}, {"unit"})
+    n, d, op = (rule[k] for k in ("numerator", "denominator", "op"))
+    if type(n) is not int or type(d) is not int or not 1 <= n <= _I64_MAX or not 1 <= d <= _I64_MAX \
+            or not isinstance(op, str) or op not in _COMPARATORS:
+        fail("invalid_written_rule", "A written proportion needs a positive exact ratio and comparator")
+    unit = rule.get("unit")
+    if "unit" in rule and (not isinstance(unit, str) or not unit.strip() or len(_utf8(unit)) > 64):
+        fail("invalid_written_rule", "A written proportion needs a valid common unit")
+
+    # Compare left*d with right*n. Neither product need fit an i64 or a
+    # JSON number. Carry base-2^31 limbs using only existing VM exact integers.
+    mask = (1 << 31) - 1
+    def product(term, multiplier, prefix):
+        carry, bindings, digits = C(0), [], []
+        scale = [(multiplier >> (31 * j)) & mask for j in range(3)]
+        for position in range(5):
+            accum = carry
+            for j in range(3):
+                k = position - j
+                if 0 <= k < 3 and scale[k]:
+                    piece = Z("and", Z("shr", term, C(31 * j)), C(mask))
+                    accum = Z("add", accum, Z("mul", piece, C(scale[k])))
+            key = prefix + str(position)
+            bindings.append((key, accum))
+            digits.append(Z("and", V(key), C(mask)))
+            carry = Z("shr", V(key), C(31))
+        return bindings, [*digits, carry]
+
+    a, left = product(V("ratioLeft"), d, "ratioL")
+    b, right = product(V("ratioRight"), n, "ratioR")
+    order = C(0)
+    for x, y in zip(left, right):
+        order = T(Q("eq", x, y), order, T(Q("lt", x, y), C(-1), C(1)))
+    def admitted(name, minimum):
+        value = V(name)
+        return T(_typed(value, "integer"), Both(Q("ge", value, C(minimum)),
+                                               Q("le", value, C(_I64_MAX))), C(False))
+    return L([("ratioLeft", _dimension(rule["left"], unit)), ("ratioRight", _dimension(rule["right"], unit))],
+        T(Both(admitted("ratioLeft", 0), admitted("ratioRight", 1)),
+            L([*a, *b], Q(op, order, C(0))), C(None)))
+
+
+def _condition(rule, composed, depth=0, ratios=False):
     """Lower authored Boolean structure without treating missing facts as false."""
     if depth > _MAX_BOOLEAN_DEPTH:
         fail("invalid_written_rule", "Authored expression nesting exceeds the admitted depth")
     if composed and isinstance(rule, dict) and len(rule) == 1:
         key, value = next(iter(rule.items()))
+        if key == "ratio" and ratios:
+            return _ratio(value)
         if key == "not":
-            child = _condition(value, composed, depth + 1)
+            child = _condition(value, composed, depth + 1, ratios)
             return L([("writtenChild", child)],
                 T(Q("eq", V("writtenChild"), C(None)), C(None), Q("eq", V("writtenChild"), C(False))))
         if key in {"all", "any"}:
             if not isinstance(value, list) or not value:
                 fail("invalid_written_rule", "Authored Boolean groups must have operands")
-            rows = List(*(_condition(child, composed, depth + 1) for child in value))
+            rows = List(*(_condition(child, composed, depth + 1, ratios) for child in value))
             decisive = key == "any"
             return L([("writtenChildren", rows)], T(Q("in", C(decisive), V("writtenChildren")), C(decisive),
                 T(Q("in", C(None), V("writtenChildren")), C(None), C(not decisive))))
@@ -116,9 +175,10 @@ def compile_written_evaluation(policy):
     _exact(policy, {"schema", "source", "rules"})
     source = _utf8(policy["source"])
     rules = policy["rules"]
-    if policy["schema"] not in (_SCHEMA, _COMPOSED_SCHEMA) or not policy["source"].strip() or not isinstance(rules, list) or not 1 <= len(rules) <= 4096:
+    if policy["schema"] not in (_SCHEMA, _COMPOSED_SCHEMA, _RATIO_SCHEMA) or not policy["source"].strip() or not isinstance(rules, list) or not 1 <= len(rules) <= 4096:
         fail("invalid_written_methodology", "Expected a written Methodology and an admitted rule collection")
-    composed = policy["schema"] == _COMPOSED_SCHEMA
+    composed = policy["schema"] != _SCHEMA
+    ratios = policy["schema"] == _RATIO_SCHEMA
     seen, rows = set(), []
     for rule in rules:
         _exact(rule, {"id", "kind", "span", "condition"}, {"exceptions"})
@@ -139,11 +199,11 @@ def compile_written_evaluation(policy):
         exceptions = rule.get("exceptions", [])
         if not isinstance(exceptions, list) or len(exceptions) > 64 or ("exceptions" in rule and not exceptions):
             fail("invalid_written_rule", "Written-rule exceptions require a nonempty admitted list")
-        values = List(*(_condition(exception, composed) for exception in exceptions))
+        values = List(*(_condition(exception, composed, ratios=ratios) for exception in exceptions))
         first = C(None)
         for index in reversed(range(len(exceptions))):
             first = T(Q("eq", {"op":"at","value":V("writtenExceptions"),"key":C(index)}, C(True)), C(index), first)
-        condition = _condition(rule["condition"], composed)
+        condition = _condition(rule["condition"], composed, ratios=ratios)
         status = T(Q("ne", V("writtenExemption"), C(None)), C("exempt"),
             T(Q("eq", V("writtenPrimary"), C(True)), C("satisfied"),
               T(Either(Q("eq", V("writtenPrimary"), C(None)), Q("in", C(None), V("writtenExceptions"))),

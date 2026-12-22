@@ -113,6 +113,19 @@ def _atom(text, symbols):
                     break
         typ, unit = symbol["type"], symbol.get("unit")
         if typ == "integer":
+            ratio = re.fullmatch(r"(?:(twice|half)(?:\s+of)?|([0-9]{1,19})\s*/\s*([0-9]{1,19})\s+(?:of|times))\s+(.+)", raw, re.IGNORECASE)
+            if ratio:
+                word, numerator, denominator, target = ratio.groups()
+                other = symbols.get(_key(_PREFIX.sub("", target.strip(), count=1)))
+                if not other or other["type"] != "integer" or other.get("unit") != unit:
+                    raise ValueError("Both dimensions in the proportion need known observations with the same exact unit.")
+                n, d = ((2, 1) if _key(word) == "twice" else (1, 2)) if word else (int(numerator), int(denominator))
+                if not (1 <= n < 1 << 63 and 1 <= d < 1 << 63):
+                    raise ValueError("Use a positive exact proportion between the two dimensions.")
+                return {"ratio": {"left": {"from": symbol["from"], "path": symbol["path"]},
+                                  "right": {"from": other["from"], "path": other["path"]},
+                                  "op": op, "numerator": n, "denominator": d,
+                                  **({"unit": unit} if unit is not None else {})}}
             quantity = re.fullmatch(r"([+-]?[0-9]+)\s*(\S(?:.*\S)?)?", raw)
             if not quantity or (quantity.group(2) or "") != (unit or ""):
                 raise ValueError(f'Give {symbol["name"]} as a whole number' + (f" in {unit}." if unit else "."))
@@ -254,4 +267,9 @@ def induce_written_rules(source, bindings, *, budget=None):
     if unresolved or not rules:
         raise OwnedFault("unresolved_written_methodology", "Some writing cannot yet be turned into executable rules.",
                          unresolved=unresolved)
-    return {"schema": "asterion.written-method-rules/2", "rules": rules}
+    def has_ratio(expr):
+        return "ratio" in expr or ("not" in expr and has_ratio(expr["not"])) or any(
+            has_ratio(child) for tag in ("all", "any") for child in expr.get(tag, ()))
+    version = 3 if any(has_ratio(r["condition"]) or any(has_ratio(e) for e in r.get("exceptions", ()))
+                       for r in rules) else 2
+    return {"schema": f"asterion.written-method-rules/{version}", "rules": rules}
