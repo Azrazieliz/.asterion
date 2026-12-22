@@ -134,10 +134,19 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
             stopped("counterfactual-enumeration-resource-capacity", current=R(index=V("candidateIndex"), bindings=V("bindings")))))
 
     active = Filter(G(V("current"), "/bindings"), Q("ne", Z("and", G(V("current"), "/mask"), Z("shl", C(1), V("index"))), C(0)), "binding")
+    subset_context = Merge(I("/context"), R(bindings=V("active"), controls=G(V("current"), "/controls"),
+        intervention=R(required=Map(G(V("current"), "/bindings"), G(V("item"), "/identity")), active=Map(V("active"), G(V("item"), "/identity")),
+            mask=G(V("current"), "/mask"), seed=G(V("current"), "/seed"))))
     construction_context = Merge(I("/context"), R(instruction=I("/instruction"), selectedBindings=V("active"), controls=G(V("current"), "/controls"),
         seed=G(V("current"), "/seed"), frozenSlots=Map(G(V("current"), "/bindings"), G(V("item"), "/slot")),
         previousNative=G(V("current"), "/previous"), counterexamples=G(V("current"), "/counterexamples"),
         variationScope=C(methodology["selectionPolicy"].get("variationScope", "owned-native-construction"))))
+
+    if methodology.get("writtenPolicy", {}).get("schema") == "asterion.written-method-rules/4":
+        from .knowledge_written_methodology import guarded_leaf_orders
+        from .knowledge_providers import keyed
+        if guarded_leaf_orders(methodology, keyed(methodology["taxonomy"]["entries"])):
+            construction_context = Merge(construction_context, R(writtenCase=subset_context))
 
     if broad:
         construction_context = Merge(construction_context, R(
@@ -203,9 +212,6 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
 
     # A proper-subset design must actually satisfy its own constraints before
     # its exclusion by the full conjunction is a legitimate intervention witness.
-    subset_context = Merge(I("/context"), R(bindings=V("active"), controls=G(V("current"), "/controls"),
-        intervention=R(required=Map(G(V("current"), "/bindings"), G(V("item"), "/identity")), active=Map(V("active"), G(V("item"), "/identity")),
-            mask=G(V("current"), "/mask"), seed=G(V("current"), "/seed"))))
     full_context = Merge(subset_context, R(bindings=G(V("current"), "/bindings")))
     test_subset = L([("active", active), ("row", G(V("current"), "/pendingRow")),
         ("subset", invoke("methodology.validate", R(native=G(V("row"), "/native"), context=subset_context))),

@@ -134,6 +134,37 @@ def owned_procedure_leaves(method):
     return sorted(_leaf_orders(method)[0]) if "writtenPolicy" in method else []
 
 
+def _owned_predecessors(entry, required, leaf):
+    original = entry["constructionOperations"]
+    if len(set(original)) != len(original):
+        fail("unbound_written_procedure", "A reordered leaf must distinguish every actual step", leaf=leaf)
+    bindings = entry.get("constructionBindings", {})
+    predecessors = {name: set() for name in original}
+    for before, after in required:
+        predecessors[after].add(before)
+    barrier, segment = None, []
+    for name in original:
+        declaration = bindings.get(name, {})
+        earlier = declaration.get("after", [])
+        if not isinstance(earlier, list) or not all(isinstance(step, str) for step in earlier):
+            fail("unbound_written_procedure", "An owned step needs exact earlier operation names", leaf=leaf)
+        for prior in earlier:
+            if prior not in predecessors:
+                fail("unbound_written_procedure", "A step dependency is outside its actual owned leaf", leaf=leaf)
+            predecessors[name].add(prior)
+        # Authored order cannot move any generator through an existing
+        # invariant check. Adjacent segments and barriers retain the
+        # original partial order without constructing quadratic edges.
+        if barrier is not None:
+            predecessors[name].add(barrier)
+        if declaration.get("kind") == "validate":
+            predecessors[name].update(segment)
+            barrier, segment = name, []
+        else:
+            segment.append(name)
+    return predecessors
+
+
 def ordered_leaf_operations(method, entries):
     if "writtenPolicy" not in method:
         return {}
@@ -142,32 +173,7 @@ def ordered_leaf_operations(method, entries):
     for leaf, required in edges.items():
         entry = entries[leaf]
         original = entry["constructionOperations"]
-        if len(set(original)) != len(original):
-            fail("unbound_written_procedure", "A reordered leaf must distinguish every actual step", leaf=leaf)
-        bindings = entry.get("constructionBindings", {})
-        predecessors = {name: set() for name in original}
-        for before, after in required:
-            predecessors[after].add(before)
-        barrier, segment = None, []
-        for name in original:
-            declaration = bindings.get(name, {})
-            earlier = declaration.get("after", [])
-            if not isinstance(earlier, list) or not all(isinstance(step, str) for step in earlier):
-                fail("unbound_written_procedure", "An owned step needs exact earlier operation names", leaf=leaf)
-            for prior in earlier:
-                if prior not in predecessors:
-                    fail("unbound_written_procedure", "A step dependency is outside its actual owned leaf", leaf=leaf)
-                predecessors[name].add(prior)
-            # Authored order cannot move any generator through an existing
-            # invariant check. Adjacent segments and barriers retain the
-            # original partial order without constructing quadratic edges.
-            if barrier is not None:
-                predecessors[name].add(barrier)
-            if declaration.get("kind") == "validate":
-                predecessors[name].update(segment)
-                barrier, segment = name, []
-            else:
-                segment.append(name)
+        predecessors = _owned_predecessors(entry, required, leaf)
         from heapq import heapify, heappop, heappush
         ordinal = {name: index for index, name in enumerate(original)}
         successors = {name: [] for name in original}
@@ -190,11 +196,83 @@ def ordered_leaf_operations(method, entries):
         results[leaf] = resolved
     return results
 
+def _case_only(rule):
+    if not isinstance(rule, dict):
+        return False
+    if len(rule) == 1:
+        key, value = next(iter(rule.items()))
+        if key == "ratio":
+            return value["left"]["from"] == value["right"]["from"] == "case"
+        if key == "not":
+            return _case_only(value)
+        if key in {"all", "any"}:
+            return isinstance(value, list) and bool(value) and all(_case_only(child) for child in value)
+    return rule.get("from") == "case"
+
+
+def guarded_leaf_orders(method, entries):
+    """Only case observations can select execution order before a leaf runs.
+
+    A condition on the finished output stays in post-construction validation.
+    Positive conjunctions are necessary; alternatives and negations are not
+    silently converted to precedence. Missing case evidence cannot grant an
+    exception: constrain the provisional plan unless an exemption is proven.
+    """
+    from .knowledge_providers import pointer_segment
+    policy = method.get("writtenPolicy", {})
+    if policy.get("schema") != _PROCEDURE_SCHEMA:
+        return {}
+    paths = {"/writtenProcedures/" + pointer_segment(leaf): leaf for leaf in entries}
+    result = {}
+    def direct(node):
+        if "procedure" in node:
+            yield node["procedure"]
+        for child in node.get("all", ()):
+            yield from direct(child)
+    for rule in policy["rules"]:
+        exceptions = rule.get("exceptions")
+        if rule["kind"] != "constraint" or not exceptions or not all(_case_only(item) for item in exceptions):
+            continue
+        for procedure in direct(rule["condition"]):
+            trace = procedure["trace"]
+            leaf = paths.get(trace["path"]) if trace["from"] == "native" else None
+            if leaf is not None:
+                result.setdefault(leaf, []).append((procedure["before"], procedure["after"], exceptions))
+    _, static = _leaf_orders(method) if result else (None, {})
+    return {leaf: (_owned_predecessors(entries[leaf], static.get(leaf, ()), leaf), guards)
+            for leaf, guards in result.items()}
+
+
+def compile_guarded_order(steps, base, guards):
+    """Plan a stable case-specific topological order without running effects."""
+    from .knowledge_providers import Concat, Fold, Map
+    ordinal = {name: index for index, name in enumerate(steps)}
+    dependencies = [[ordinal[name] for name in sorted(base[step])] for step in steps]
+    case = G(V("state"), "/writtenCase", C(None))
+    edges = List(*(R(before=C(ordinal[before]), after=C(ordinal[after]),
+        required=Q("eq", Q("in", C(True), List(*(_condition(item, 4, case=case) for item in exceptions))), C(False)))
+        for before, after, exceptions in guards))
+    table = Map(C(list(range(len(steps)))), R(step=V("stepOrdinal"), needed=Concat(
+        At(C(dependencies), V("stepOrdinal")),
+        Map(Filter(V("guardedEdges"), Both(G(V("edge"), "/required"),
+            Q("eq", G(V("edge"), "/after"), V("stepOrdinal"))), "edge"), G(V("edge"), "/before"), "edge"))),
+        "stepOrdinal")
+    plan = Fold(V("stepTable"), R(remaining=V("stepTable"), order=C([])), L([("readySteps",
+        Filter(G(V("orderState"), "/remaining"), Q("eq", Len(Filter(G(V("pendingStep"), "/needed"),
+            Q("eq", Q("in", V("predecessor"), G(V("orderState"), "/order")), C(False)), "predecessor")), C(0)),
+            "pendingStep"))],
+        T(Q("gt", Len(V("readySteps")), C(0)), L([("nextStep", G(At(V("readySteps"), C(0)), "/step"))],
+            R(order=Concat(G(V("orderState"), "/order"), List(V("nextStep"))),
+              remaining=Filter(G(V("orderState"), "/remaining"), Q("ne", G(V("pendingStep"), "/step"), V("nextStep")), "pendingStep"))),
+            V("orderState"))), name="planningTurn", accumulator="orderState")
+    return L([("guardedEdges", edges), ("stepTable", table), ("casePlan", plan)], G(V("casePlan"), "/order"))
+
+
 def _typed(value, name):
     return G({"op": "match", "value": value, "pattern": {"$var": "writtenTyped", "$type": name}}, "/matched")
 
 
-def _predicate(rule):
+def _predicate(rule, case=None):
     _exact(rule, {"from", "path", "op", "value"}, {"unit"})
     scope, path, op, expected = (rule[k] for k in ("from", "path", "op", "value"))
     if not isinstance(scope, str) or scope not in {"case", "native"} or not isinstance(path, str) or not path.startswith("/") \
@@ -211,7 +289,7 @@ def _predicate(rule):
     if op not in {"eq", "ne"} and kind != "integer":
         fail("invalid_written_rule", "Only exact integer quantities have ordered written-rule comparators")
 
-    observed = G(I("/context" if scope == "case" else "/native"), path, C(None))
+    observed = G((case if case is not None else I("/context")) if scope == "case" else I("/native"), path, C(None))
     if "unit" in rule:
         unit = rule["unit"]
         if kind != "integer" or not isinstance(unit, str) or not unit.strip() or len(_utf8(unit)) > 64:
@@ -226,20 +304,20 @@ def _predicate(rule):
     return L([("writtenValue", observed)], T(typed, Q(op, V("writtenValue"), C(expected)), C(None)))
 
 
-def _dimension(address, unit):
+def _dimension(address, unit, case=None):
     _exact(address, {"from", "path"})
     scope, path = address["from"], address["path"]
     if scope not in ("case", "native") or not isinstance(path, str) or not path.startswith("/") \
             or len(_utf8(path)) > 2048 or re.search(r"~(?![01])", path):
         fail("invalid_written_rule", "A ratio needs an exact observed dimension")
-    raw = G(I("/context" if scope == "case" else "/native"), path, C(None))
+    raw = G((case if case is not None else I("/context")) if scope == "case" else I("/native"), path, C(None))
     if unit is None:
         return raw
     return L([("dimension", raw)], T(Q("eq", G(V("dimension"), "/unit", C(None)), C(unit)),
                                    G(V("dimension"), "/value", C(None)), C(None)))
 
 
-def _ratio(rule):
+def _ratio(rule, case=None):
     _exact(rule, {"left", "right", "op", "numerator", "denominator"}, {"unit"})
     n, d, op = (rule[k] for k in ("numerator", "denominator", "op"))
     if type(n) is not int or type(d) is not int or not 1 <= n <= _I64_MAX or not 1 <= d <= _I64_MAX \
@@ -277,7 +355,7 @@ def _ratio(rule):
         value = V(name)
         return T(_typed(value, "integer"), Both(Q("ge", value, C(minimum)),
                                                Q("le", value, C(_I64_MAX))), C(False))
-    return L([("ratioLeft", _dimension(rule["left"], unit)), ("ratioRight", _dimension(rule["right"], unit))],
+    return L([("ratioLeft", _dimension(rule["left"], unit, case)), ("ratioRight", _dimension(rule["right"], unit, case))],
         T(Both(admitted("ratioLeft", 0), admitted("ratioRight", 1)),
             L([*a, *b], Q(op, order, C(0))), C(None)))
 
@@ -303,28 +381,28 @@ def _procedure(rule):
               Q("lt", At(V("beforeSteps"), C(0)), At(V("afterSteps"), C(0))), C(None))), C(None)))
 
 
-def _condition(rule, version, depth=0):
+def _condition(rule, version, depth=0, *, case=None):
     """Lower authored Boolean structure without treating missing facts as false."""
     if depth > _MAX_BOOLEAN_DEPTH:
         fail("invalid_written_rule", "Authored expression nesting exceeds the admitted depth")
     if version >= 2 and isinstance(rule, dict) and len(rule) == 1:
         key, value = next(iter(rule.items()))
         if key == "ratio" and version >= 3:
-            return _ratio(value)
+            return _ratio(value, case)
         if key == "procedure" and version >= 4:
             return _procedure(value)
         if key == "not":
-            child = _condition(value, version, depth + 1)
+            child = _condition(value, version, depth + 1, case=case)
             return L([("writtenChild", child)],
                 T(Q("eq", V("writtenChild"), C(None)), C(None), Q("eq", V("writtenChild"), C(False))))
         if key in {"all", "any"}:
             if not isinstance(value, list) or not value:
                 fail("invalid_written_rule", "Authored Boolean groups must have operands")
-            rows = List(*(_condition(child, version, depth + 1) for child in value))
+            rows = List(*(_condition(child, version, depth + 1, case=case) for child in value))
             decisive = key == "any"
             return L([("writtenChildren", rows)], T(Q("in", C(decisive), V("writtenChildren")), C(decisive),
                 T(Q("in", C(None), V("writtenChildren")), C(None), C(not decisive))))
-    return _predicate(rule)
+    return _predicate(rule, case)
 
 
 def compile_written_evaluation(policy):

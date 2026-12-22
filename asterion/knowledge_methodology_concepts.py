@@ -346,8 +346,9 @@ def compile_concept_materialization(methodology, profile_id, operations):
     All supplied signatures are reconciled against the enrolled owned contract.
     """
     entries = keyed(methodology["taxonomy"]["entries"])
-    from .knowledge_written_methodology import ordered_leaf_operations
+    from .knowledge_written_methodology import compile_guarded_order, guarded_leaf_orders, ordered_leaf_operations
     orders = ordered_leaf_operations(methodology, entries)
+    guarded = guarded_leaf_orders(methodology, entries)
     functions = {}
     unavailable = R(available=C(False), binding=V("binding"), contributions=C([]),
         unavailable=C("unknown-canonical-methodology-leaf"))
@@ -412,11 +413,16 @@ def compile_concept_materialization(methodology, profile_id, operations):
                 return Call(step_functions[start], V("binding"), V("state"), V("stepState"), V("leaf"))
             middle = (start + stop) // 2
             return T(Q("lt", V("step"), C(middle)), step_dispatch(start, middle), step_dispatch(middle, stop))
-        chain = Fold(C(list(range(len(step_functions)))), initial,
+        step_order = [("stepOrder", compile_guarded_order(actual, *guarded[identity]))] if identity in guarded else []
+        procedure = V("stepOrder") if step_order else C(list(range(len(step_functions))))
+        chain = Fold(procedure, initial,
             T(G(V("stepState"), "/available"), step_dispatch(0, len(step_functions)), V("stepState")),
             name="step", accumulator="stepState")
+        if identity in guarded:
+            chain = T(Q("eq", Len(V("stepOrder")), C(len(step_functions))), chain,
+                Merge(initial, R(available=C(False), unavailable=C("written-procedure-order-conflicts-with-owned-step-dependencies"))))
         body = Require(Q("eq", G(V("binding"), "/native"), C(entry)),
-            L([("leaf", G(V("binding"), "/native")), ("materialized", chain)],
+            L([("leaf", G(V("binding"), "/native")), *step_order, ("materialized", chain)],
             R(available=G(V("materialized"), "/available"),
                 binding=Merge(V("binding"), R(native=Merge(V("leaf"), R(fragment=G(V("materialized"), "/fragment"))),
                     materialization=G(V("materialized"), "/contributions"), taxonomyUnchanged=C(True))),
