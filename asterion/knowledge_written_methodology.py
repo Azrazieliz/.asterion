@@ -49,9 +49,12 @@ def bind_written_source(method, evidence, *, budget=None):
     if type(selected.get("bytes")) is not int or len(raw) != selected["bytes"] or sha256(raw).hexdigest() != selected.get("sha256"):
         fail("unbound_written_methodology", "The retained writing no longer matches the original source bytes")
     if policy is None:
-        bindings = method.get("writtenObservationBindings")
-        if bindings is None:
-            bindings = _procedure_bindings(method)
+        declared = method.get("writtenObservationBindings", [])
+        if not isinstance(declared, list):
+            fail("unbound_written_observations", "Expected exact typed written observation bindings")
+        fixed = {(row.get("from"), row.get("path")) for row in declared if isinstance(row, dict)
+                 and isinstance(row.get("from"), str) and isinstance(row.get("path"), str)}
+        bindings = [*declared, *(row for row in _procedure_bindings(method) if (row["from"], row["path"]) not in fixed)]
         if bindings:
             from .knowledge_written_induction import induce_written_rules
             policy = induce_written_rules(document, bindings, budget=budget)
@@ -143,7 +146,8 @@ def ordered_leaf_operations(method, entries):
         predecessors = {name: set() for name in original}
         for before, after in required:
             predecessors[after].add(before)
-        for index, name in enumerate(original):
+        barrier, segment = None, []
+        for name in original:
             declaration = bindings.get(name, {})
             earlier = declaration.get("after", [])
             if not isinstance(earlier, list) or not all(isinstance(step, str) for step in earlier):
@@ -153,19 +157,34 @@ def ordered_leaf_operations(method, entries):
                     fail("unbound_written_procedure", "A step dependency is outside its actual owned leaf", leaf=leaf)
                 predecessors[name].add(prior)
             # Authored order cannot move any generator through an existing
-            # invariant check. Those observations protect stage boundaries.
+            # invariant check. Adjacent segments and barriers retain the
+            # original partial order without constructing quadratic edges.
+            if barrier is not None:
+                predecessors[name].add(barrier)
             if declaration.get("kind") == "validate":
-                predecessors[name].update(original[:index])
-                for next_name in original[index+1:]:
-                    predecessors[next_name].add(name)
-        pending = set(original)
+                predecessors[name].update(segment)
+                barrier, segment = name, []
+            else:
+                segment.append(name)
+        from heapq import heapify, heappop, heappush
+        ordinal = {name: index for index, name in enumerate(original)}
+        successors = {name: [] for name in original}
+        for name, needed in predecessors.items():
+            for prior in needed:
+                successors[prior].append(name)
+        extent = {name: len(needs) for name, needs in predecessors.items()}
+        ready = [ordinal[name] for name, count in extent.items() if not count]
+        heapify(ready)
         resolved = []
-        while pending:
-            item = next((name for name in original if name in pending and not predecessors[name] & pending), None)
-            if item is None:
-                fail("conflicting_written_procedure", "The written order conflicts with another requirement or an owned validation boundary", leaf=leaf)
+        while ready:
+            item = original[heappop(ready)]
             resolved.append(item)
-            pending.remove(item)
+            for later in successors[item]:
+                extent[later] -= 1
+                if extent[later] == 0:
+                    heappush(ready,ordinal[later])
+        if len(resolved) != len(original):
+            fail("conflicting_written_procedure", "The written order conflicts with another requirement or an owned validation boundary", leaf=leaf)
         results[leaf] = resolved
     return results
 

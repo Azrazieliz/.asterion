@@ -144,6 +144,23 @@ class WrittenMethodologyLowering(unittest.TestCase):
         with self.assertRaises(OwnedFault):
             build("Sanding must come before finishing in surface process.", barrier=True)
 
+    def test_authored_procedures_and_dimensions_share_the_same_original(self):
+        leaf = {"constructionOperations": ["sand", "finish"]}
+        method = {"taxonomy": {"entries": {"surface": leaf}},
+                  "writtenObservationBindings": [
+                      {"name":"width","type":"integer","from":"native","path":"/width","unit":"mm"}]}
+        # The same document can refer to an existing typed measurement and
+        # use the separate procedure name derived from actual owned operations.
+        source = "Width must be at least 3 mm. Sand must come before finish in surface."
+        raw = source.encode("utf-8")
+        bind_written_source(method,[{"role":"written-methodology","text":source,"mime":"text/plain",
+                                     "bytes":len(raw),"sha256":sha256(raw).hexdigest()}])
+        policy = method["writtenPolicy"]
+        self.assertEqual(policy["rules"][0]["condition"]["path"], "/width")
+        self.assertEqual(policy["rules"][1]["condition"]["procedure"]["trace"]["path"], "/writtenProcedures/surface")
+        self.assertEqual(policy["schema"], "asterion.written-method-rules/4")
+        compile_written_evaluation(policy)
+
     def test_split_unicode_span_is_not_authored_evidence(self):
         policy = model()["writtenPolicy"]
         policy["rules"][0]["span"]["startByte"] = 11
