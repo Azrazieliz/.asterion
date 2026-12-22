@@ -168,7 +168,9 @@ fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
         5=>{
             exact(q,&["instruction","score","bpm","beats","bars","seed"])?;
             text(&q["instruction"],16<<10)?;line(&q["seed"],256)?;
-            if !sources.is_empty(){return Err("E_SCOPE: external Artist conditioning is not approved by this Sound task route".into());}
+            if sources.len()>1||sources.first().is_some_and(|s|s["role"]!="conditioning"||s["profile"]!="K05"){
+                return Err("E_SCOPE: one explicit exact independently retained Artist condition is allowed for Sound".into());
+            }
             let score=q["score"].as_array().filter(|a|(1..=128).contains(&a.len()))
                 .ok_or("E_SHAPE: signed Sound score sections")?;
             for section in score{
