@@ -101,6 +101,53 @@ fn creator_observation_source(actual:&Value,source:&Value,info:&Value,modality:&
     }
     Ok(())
 }
+/// The owned observer may normalize or summarize language. For written K02
+/// only a byte-exact projection can be used as the signed authored source.
+fn creator_written_document(actual:&Value,info:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if !matches!(info["mime"].as_str(),Some("text/plain"|"text/markdown")){return Ok(None);}
+    let Some(rows)=actual["observations"].as_array() else {return Ok(None);};
+    let size=info["size"].as_u64().ok_or("E_EVIDENCE: exact authored document extent")?;
+    let mut matched=None;
+    for (index,row) in rows.iter().enumerate(){
+        b.branch()?;
+        let source=&row["selection"];
+        let Some(text)=source["text"].as_str() else {continue;};
+        if size!=text.len()as u64||source["start"]!=0||source["units"]!="Unicode scalar positions" {continue;}
+        b.charge(size.div_ceil(16)+1,0)?;
+        if text.trim().is_empty()||source["end"].as_u64()!=Some(text.chars().count()as u64)||
+            info["sha256"]!=format!("{:x}",Sha256::digest(text.as_bytes())){continue;}
+        if matched.replace(index).is_some(){return Ok(None);}
+    }
+    Ok(matched.map(|index|json!({"schema":"asterion.authored-methodology-source/1","observation":index,
+        "sha256":info["sha256"],"bytes":size,"mime":info["mime"],"encoding":"UTF-8","offsetUnit":"original-byte"})))
+}
+
+fn creator_require_written_policy(request:&Value,native:&Value,observations:&Value,b:&mut Budget<'_>)->Result<()>{
+    if request["derivative"]!="K02"||request["objective"]["goals"]["writtenMethodology"]!=true{return Ok(());}
+    let mut matched=None;
+    for row in observations.as_array().ok_or("E_EVIDENCE: exact written Methodology observations")?{
+        b.branch()?;
+        let source=&row["native"]["authoredWriting"];
+        if source["schema"]!="asterion.authored-methodology-source/1"||
+            row["native"]["epistemic"]!="inferred-from-observed-source"||
+            row["native"]["perception"]["modality"]!="text"||source["sha256"]!=row["root"]{continue;}
+        let index=source["observation"].as_u64().and_then(|i|usize::try_from(i).ok())
+            .ok_or("E_INTEGRITY: exact authored document observation")?;
+        let text=row["native"]["observations"].get(index).and_then(|o|o["selection"]["text"].as_str())
+            .ok_or("E_INTEGRITY: exact authored document body")?;
+        b.charge((text.len()as u64).div_ceil(16)+1,0)?;
+        if matched.replace(text).is_some(){
+            return Err("E_EVIDENCE: attach one authored Methodology document for this construction".into());
+        }
+    }
+    let text=matched.ok_or("E_EVIDENCE: this construction requires the exact authored UTF-8 document")?;
+    let policy=&native["data"]["methodology"]["writtenPolicy"];
+    if policy["source"]!=text{
+        return Err("E_INTEGRITY: the proposed Methodology did not bind the exact author document".into());
+    }
+    crate::knowledge_native::check_written_policy(policy,b)
+}
+
 fn creator_auto_groups_allowed(source:&Value,protected:&BTreeSet<&str>,b:&mut Budget<'_>)->Result<bool>{
     for group in creator_construction_groups(source,&[],b)?{
         if protected.contains(group.as_str().ok_or("E_EVIDENCE: actual construction source group")?){return Ok(false)}
@@ -891,10 +938,16 @@ impl NativeSession{
                     let descriptor=json!({"mime":info["mime"],"size":info["size"],"bytes":info["size"],"sha256":info["sha256"],"chunks":info["chunks"]});
                     media.insert(name.clone(),json!({"origin":"observed-input","state":"materialized-evidence","resource":handle,"descriptor":descriptor,
                         "evidence":roots,"lineage":{"rights":source["rightsReceipt"],"provenance":source["provenance"],"sourceHash":source["sha256"],"canonicalAssetId":source["canonicalAssetId"]},"claimsCanonicalTruth":false}));
-                    json!({"root":source["sha256"],"sha256":source["sha256"],"mime":source["mime"],"bytes":source["bytes"],"groups":observation_groups,"rightsReceipt":source["rightsReceipt"],"provenance":source["provenance"],
+                    let mut row=json!({"root":source["sha256"],"sha256":source["sha256"],"mime":source["mime"],"bytes":source["bytes"],"groups":observation_groups,"rightsReceipt":source["rightsReceipt"],"provenance":source["provenance"],
                         "native":{"observations":actual["observations"],"source":actual["source"],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
                         "perception":{"namespace":self.source.namespace(),"revision":self.source.revision(),"operation":operation,"mechanism":output["mechanism"],"modality":modality,"companionEvidence":companion,"seed":request["seed"],"receipt":output["receipt"]},"epistemic":"inferred-from-observed-source","claimsCanonicalTruth":false},
-                        "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
+                        "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]});
+                    if modality=="text"&&request["derivative"]=="K02"{
+                        if let Some(authored)=creator_written_document(actual,&info,b)?{
+                            row["native"]["authoredWriting"]=authored;
+                        }
+                    }
+                    row
                 }
             }else{return Err("E_EVIDENCE: actual original bytes or native records required; descriptions are not source observations".into());};
             let mut bytes=crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?;
@@ -983,6 +1036,7 @@ impl NativeSession{
             let mut native=outcome["nativeCandidate"].clone();import_acquired_spans(&mut native,work,b)?;
             let evidence=&native["architectureAcquisition"]["sourceEvidence"];
             let fitting=&native["architectureAcquisition"]["reconstruction"];
+            creator_require_written_policy(&request,&native,evidence,b)?;
             self.creator_reconstruction_consumed(&native,Some(fitting),evidence,b)?;
             Digest::from_str(operative::field(&outcome,"requestDigest")?)?;
             let mut receipt=json!({"acquisitionJob":job,"requestDigest":outcome["requestDigest"]});
@@ -1030,6 +1084,7 @@ impl NativeSession{
                 return Err("E_INTEGRITY: actual E09 full-file generation changed its native producer or publication state".into());
             }
             let mut native=output["result"]["nativeCandidate"].clone();
+            creator_require_written_policy(&request,&native,&observed,b)?;
             self.creator_reconstruction_consumed(&native,state.get("fitting"),&observed,b)?;
             // Retaining only a preview or a description is not promotion of
             // this original. Require actual compiler-selected resource
@@ -1264,6 +1319,29 @@ fn actual_roots(evidence:&Value)->Result<BTreeSet<String>>{
         request["derivative"]=json!("K01");info["mime"]=json!("text/plain");
         assert!(creator_calibrated_character_original(&profile,&request,&source,&info,&mut b).is_err());
     }
+    #[test]fn written_creator_requires_the_original_bytes_and_executable_policy()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let text="Largeur ≥ 45 mm.\r\n";
+        let sha=format!("{:x}",Sha256::digest(text.as_bytes()));
+        let info=json!({"sha256":sha,"size":text.len(),"mime":"text/plain"});
+        let selection=json!({"text":text,"start":0,"end":text.chars().count(),"units":"Unicode scalar positions"});
+        let original=json!({"observations":[{"selection":selection}]});
+        let found=creator_written_document(&original,&info,&mut b)?.expect("exact text source");
+        let mut edited=original.clone();
+        edited["observations"][0]["selection"]["text"]=json!(text.replace('4',"5"));
+        assert!(creator_written_document(&edited,&info,&mut b)?.is_none());
+        let observations=json!([{"root":sha,"native":{"authoredWriting":found,
+            "observations":original["observations"],"epistemic":"inferred-from-observed-source","perception":{"modality":"text"}}}]);
+        let request=json!({"derivative":"K02","objective":{"goals":{"writtenMethodology":true}}});
+        let mut candidate=json!({"data":{"methodology":{"writtenPolicy":{"source":text,
+            "schema":"asterion.written-method-rules/1","rules":[{"id":"size","kind":"constraint",
+            "span":{"startByte":0,"endByte":text.len()-2},"condition":{"from":"native","path":"/width","unit":"mm","value":45,"op":"ge"}}]}}}});
+        creator_require_written_policy(&request,&candidate,&observations,&mut b)?;
+        candidate["data"]["methodology"]["writtenPolicy"]["source"]=json!(text.trim_end());
+        assert!(creator_require_written_policy(&request,&candidate,&observations,&mut b).is_err());
+        Ok(())
+    }
+
     #[test]fn automatic_retained_methodology_uses_the_same_operative_k01_promotion_gate(){
         let configuration=json!({"retainedMethodologyGrant":true});
         let mut request=json!({"derivative":"K01","mode":"original"});

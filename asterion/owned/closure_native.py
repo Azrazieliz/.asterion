@@ -130,7 +130,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
         require(compare("eq",length({"op":"unique","value":map_(keys(relocations),"key",at(relocations,var("key")))}),length(keys(relocations))),
             call("closure.original-relocate",call("closure.original-fragment",get(marker,"/pointer")),relocations),
             "bijective-local-original-identity-relocation")))
-    functions["closure.bind-value"] = function(["value", "ids"], branch(retained_original,
+    bound_value = branch(retained_original,
         call("closure.original-bind",get(value,"/retainedOriginal"),var("ids")),
         branch(native_ref, at(var("ids"), get(value, "/nativeRef")),
         branch(asset_ref, get(at(call("closure.catalog"), get(value, "/ownedAsset")), "/descriptor"),
@@ -140,7 +140,26 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
             call("closure.fit-resource-id",get(var("resource"),"/name"),const("asset"))),
         branch(owner_ref, {"op":"text.slice", "value":at(var("ids"), const("$profile")), "start":const(0), "end":const(36)},
         branch(is_array, map_(value, "child", call("closure.bind-value", var("child"), var("ids"))),
-        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value))))))))))
+        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value)))))))))
+    if derivative=="K02":
+        # The marker is a request to read one byte-exact selected document, not
+        # authority to supply Markdown or paraphrase as allegedly original bytes.
+        written_ref = and_(is_object, compare("eq", keys(value), const(["authoredMethodSource"])),
+            compare("eq", get(value, "/authoredMethodSource", None), const(True)))
+        documents = {"op":"filter","value":get(invocation_inputs,"/evidence"),"itemName":"source",
+            "body":and_(compare("eq",get(source,"/native/authoredWriting/schema",None),const("asterion.authored-methodology-source/1")),
+                compare("eq",get(source,"/native/epistemic",None),const("inferred-from-observed-source")),
+                compare("eq",get(source,"/native/perception/modality",None),const("text")),
+                compare("eq",get(source,"/native/authoredWriting/sha256"),get(source,"/root")))}
+        actual_document = require(and_(const(derivative=="K02"),compare("eq",length(var("writtenDocuments")),const(1))),
+            bind([("writtenDocument",at(var("writtenDocuments"),const(0)))],
+                 get(at(get(var("writtenDocument"),"/native/observations"),
+                     get(var("writtenDocument"),"/native/authoredWriting/observation")),"/selection/text")),
+            "one-exact-authorized-K02-writing")
+        functions["closure.authored-method-source"] = function([],bind([
+            ("writtenDocuments",documents)],actual_document))
+        bound_value=branch(written_ref,call("closure.authored-method-source"),bound_value)
+    functions["closure.bind-value"] = function(["value", "ids"], bound_value)
     functions["closure.fits"] = function(["value"], branch(fitted_ref, array(get(value,"/nativeFit")),
         branch(is_array, flat(map_(value,"child",call("closure.fits",var("child")))),
         branch(is_object,flat(map_({"op":"entries","value":value},"pair",call("closure.fits",at(var("pair"),const(1))))),const([])))))

@@ -11,6 +11,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[path="native_graph_tests.rs"]mod graph_tests;
 #[path="native_written_method_rules.rs"]mod written_rules;
 
+pub(crate) fn check_written_policy(policy:&Value,b:&mut crate::operative::Budget<'_>)->Result<()>{
+    // Validate the representation, not a fictional/default production case.
+    written_rules::evaluate(policy,&Value::Null,&Value::Null,|cost|b.charge(cost,0)).map(|_|())
+}
+
+
 const MAX_ITEMS: usize = 200_000;
 const MAX_WORK: usize = 2_000_000;
 fn text<'a>(v: &'a Value,k:&str)->Result<&'a str>{
