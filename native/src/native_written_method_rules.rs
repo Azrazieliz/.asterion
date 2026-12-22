@@ -106,6 +106,40 @@ fn ratio(row: &Value, case: &Value, native: &Value) -> Result<Check> {
     Ok(if pass { Check::Pass } else { Check::Fail })
 }
 
+fn procedure(rule: &Value, case: &Value, native: &Value,
+             charge: &mut impl FnMut(u64) -> Result<()>) -> Result<Check> {
+    shape(rule, &["trace", "before", "after"], &[])?;
+    let step = |key: &str| rule[key].as_str().filter(|s| !s.trim().is_empty() &&
+        s.len() <= 4096 && !s.contains('\0')).ok_or("E_TYPE: exact observed procedure step");
+    let (before,after) = (step("before")?,step("after")?);
+    if before == after { return Err("E_TYPE: procedural order needs distinct steps".into()); }
+    let trace = &rule["trace"];
+    shape(trace, &["from","path"], &[])?;
+    let root = match trace["from"].as_str() {
+        Some("case") => case, Some("native") => native,
+        _ => return Err("E_SCOPE: procedure must address an observed case or produced trace".into()),
+    };
+    let path=trace["path"].as_str().filter(|s| s.starts_with('/') && s.len() <= 2048)
+        .ok_or("E_TYPE: exact written procedure trace path")?;
+    if path.as_bytes().iter().enumerate().any(|(i,x)| *x == b'~' &&
+        !matches!(path.as_bytes().get(i+1), Some(b'0' | b'1'))) {
+        return Err("E_TYPE: malformed written procedure pointer escape".into());
+    }
+    let Some(rows) = root.pointer(path).and_then(Value::as_array) else {return Ok(Check::Unknown);};
+    let (mut first, mut second) = (None, None);
+    for (index, row) in rows.iter().enumerate() {
+        let Some(id) = row.as_str() else { return Ok(Check::Unknown); };
+        charge((id.len() as u64).div_ceil(16)+1)?;
+        let slot=if id==before {&mut first} else if id==after {&mut second} else {continue;};
+        if slot.replace(index).is_some() {return Ok(Check::Unknown);}
+    }
+    Ok(match (first,second) {
+        (Some(a),Some(b)) if a < b => Check::Pass,
+        (Some(_),Some(_)) => Check::Fail,
+        _ => Check::Unknown,
+    })
+}
+
 /// A policy without every observation is not automatically false: it may
 /// still be known by a decisive sibling. Otherwise the unknown propagates.
 fn condition(row: &Value, case: &Value, native: &Value, version: u8, depth: u8,
@@ -114,6 +148,9 @@ fn condition(row: &Value, case: &Value, native: &Value, version: u8, depth: u8,
     charge(2048)?;
     if version >= 2 {
         if let Some(fields) = row.as_object().filter(|fields| fields.len() == 1) {
+            if version >= 4 {
+                if let Some(row) = fields.get("procedure") { return procedure(row, case, native, charge); }
+            }
             if version >= 3 {
                 if let Some(row) = fields.get("ratio") { return ratio(row, case, native); }
             }
@@ -150,6 +187,7 @@ pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
         Some("asterion.written-method-rules/1") => 1,
         Some("asterion.written-method-rules/2") => 2,
         Some("asterion.written-method-rules/3") => 3,
+        Some("asterion.written-method-rules/4") => 4,
         _ => return Err("E_TYPE: authored rule schema".into()),
     };
     let source = policy["source"].as_str().filter(|s| !s.trim().is_empty())
@@ -207,6 +245,21 @@ pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn actual_procedure_order_distinguishes_reverse_missing_and_repeated_events() -> Result<()> {
+        let rule=json!({"procedure":{"trace":{"from":"native","path":"/steps"},
+            "before":"sand","after":"finish"}});
+        let run=|steps:Value| condition(&rule,&Value::Null,&json!({"steps":steps}),4,0,&mut |_|Ok(()));
+        assert!(run(json!(["sand","clean","finish"]))? == Check::Pass);
+        assert!(run(json!(["finish","sand"]))? == Check::Fail);
+        assert!(run(json!(["sand","clean"]))? == Check::Unknown);
+        assert!(run(json!(["sand","finish","sand"]))? == Check::Unknown);
+        assert!(run(json!(["sand",13,"finish"]))? == Check::Unknown);
+        assert!(run(Value::Null)? == Check::Unknown);
+        assert!(condition(&rule,&Value::Null,&Value::Null,3,0,&mut |_|Ok(())).is_err());
+        Ok(())
+    }
+
     #[test]
     fn exact_proportion_keeps_unknown_and_avoids_product_overflow() -> Result<()> {
         let condition_row = json!({"ratio":{

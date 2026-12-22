@@ -26,6 +26,9 @@ _OP = re.compile(r"\s*(>=|<=|!=|[≥≤≠<>=])\s*|\s+(" + "|".join(
 ) + r")\s+", re.IGNORECASE)
 _PREFIX = re.compile(r"^(?:(?:the\s+)?(?:finished|proposed|resulting)\s+)?(?:the\s+)?", re.IGNORECASE)
 _SIGNALS = re.compile(r"\b(?:and|or|unless|except\s+when|when|if|then)\b|[(),;]", re.IGNORECASE)
+_ORDER = re.compile(
+    r"^(.+?)\s+(?:(?:must|shall|should)\s+)?(?:(?:come|occur|happen)\s+)?"
+    r"(?:(before|after|precede|precedes|follow|follows))\s+(.+)$", re.IGNORECASE)
 _DOC_MARK = re.compile(r"^\s*(?:(?:[-*+]\s+)|(?:[0-9]+[.)]\s+))?")
 _HEADINGS = {"rules", "requirements", "constraints", "preferences", "method", "methodology"}
 
@@ -70,10 +73,12 @@ def _symbols(bindings):
         typ = symbol.get("type")
         unit, values = symbol.get("unit"), symbol.get("values")
         if (not isinstance(name, str) or not _key(name) or not isinstance(path, str) or not path.startswith("/")
-                or symbol.get("from") not in ("case", "native") or typ not in ("integer", "boolean", "string")
+                or symbol.get("from") not in ("case", "native") or typ not in ("integer", "boolean", "string", "sequence")
                 or (unit is not None and (typ != "integer" or not isinstance(unit, str) or not unit.strip()))
-                or (values is not None and (typ != "string" or not isinstance(values, dict)
-                    or any(not isinstance(val, str) or not val for val in values.values())))
+                or (values is not None and (typ not in ("string", "sequence") or not isinstance(values, dict)
+                    or any(not isinstance(k, str) or not _key(k) or not isinstance(v, str) or not v.strip()
+                           for k, v in values.items())))
+                or (typ == "sequence" and not values)
                 or not isinstance(symbol.get("aliases", []), list)):
             raise OwnedFault("unbound_written_observations", "An observation binding is not typed and addressable.")
         for alias in [name, *symbol.get("aliases", [])]:
@@ -84,6 +89,40 @@ def _symbols(bindings):
                 raise OwnedFault("ambiguous_written_observation", "An observation name refers to more than one place.", name=alias)
             aliases[key] = symbol
     return aliases
+
+
+def _procedure(text, symbols):
+    match = _ORDER.fullmatch(text)
+    if not match:
+        return None
+    left, relation, right = match.groups()
+    clean = lambda term: _key(_PREFIX.sub("", term.strip(), count=1))
+    # A sequence binds natural names to machine identities. Never compare a
+    # free-text action or pick the first of several matching process streams.
+    traces = {symbol["name"]: symbol for symbol in symbols.values() if symbol["type"] == "sequence"}
+    candidates = []
+    interpretations = [(right, None)]
+    interpretations.extend((right[:m.start()], right[m.end():]) for m in re.finditer(r"\s+in\s+", right, re.IGNORECASE))
+    for target, scope in interpretations:
+        selected = symbols.get(clean(scope)) if scope is not None else None
+        for trace in traces.values():
+            if scope is not None and trace != selected:
+                continue
+            values = trace["values"]
+            aliases = {_key(k): v for k, v in values.items()}
+            if len(aliases) != len(values):
+                raise ValueError("This procedure has conflicting names for its observed actions.")
+            first, second = aliases.get(clean(left)), aliases.get(clean(target))
+            if first is None or second is None or first == second:
+                continue
+            if _key(relation) in ("after", "follow", "follows"):
+                first, second = second, first
+            candidate = {"trace": {"from": trace["from"], "path": trace["path"]}, "before": first, "after": second}
+            if candidate not in candidates:
+                candidates.append(candidate)
+    if len(candidates) != 1:
+        raise ValueError("Name the two distinct recorded steps and the process in which their order matters.")
+    return {"procedure": candidates[0]}
 
 
 def _atom(text, symbols):
@@ -112,6 +151,8 @@ def _atom(text, symbols):
                     op, raw = _CMP[phrase], raw[prefix.end():].strip()
                     break
         typ, unit = symbol["type"], symbol.get("unit")
+        if typ == "sequence":
+            continue
         if typ == "integer":
             ratio = re.fullmatch(r"(?:(twice|half)(?:\s+of)?|([0-9]{1,19})\s*/\s*([0-9]{1,19})\s+(?:of|times))\s+(.+)", raw, re.IGNORECASE)
             if ratio:
@@ -155,6 +196,9 @@ def _atom(text, symbols):
                 value = raw
         return {"from": symbol["from"], "path": symbol["path"], "op": op, "value": value,
                 **({"unit": unit} if unit is not None else {})}
+    procedure = _procedure(text, symbols)
+    if procedure is not None:
+        return procedure
     raise ValueError("I couldn’t match this statement to an observable property of the method.")
 
 
@@ -267,9 +311,13 @@ def induce_written_rules(source, bindings, *, budget=None):
     if unresolved or not rules:
         raise OwnedFault("unresolved_written_methodology", "Some writing cannot yet be turned into executable rules.",
                          unresolved=unresolved)
-    def has_ratio(expr):
-        return "ratio" in expr or ("not" in expr and has_ratio(expr["not"])) or any(
-            has_ratio(child) for tag in ("all", "any") for child in expr.get(tag, ()))
-    version = 3 if any(has_ratio(r["condition"]) or any(has_ratio(e) for e in r.get("exceptions", ()))
-                       for r in rules) else 2
+    def format_version(expr):
+        if "procedure" in expr:
+            return 4
+        if "ratio" in expr:
+            return 3
+        if "not" in expr:
+            return format_version(expr["not"])
+        return max((format_version(child) for tag in ("all", "any") for child in expr.get(tag, ())), default=2)
+    version = max(format_version(expr) for row in rules for expr in (row["condition"], *row.get("exceptions", ())))
     return {"schema": f"asterion.written-method-rules/{version}", "rules": rules}

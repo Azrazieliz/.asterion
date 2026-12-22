@@ -77,6 +77,32 @@ class WrittenMethodologyLowering(unittest.TestCase):
             bind_written_source({"writtenObservationBindings": bindings}, [{"role": "written-methodology",
                 "mime": "text/plain", "text": text, "bytes": len(source), "sha256": sha256(source).hexdigest()}])
 
+    def test_procedure_uses_an_observed_trace_and_preserves_equivalent_order(self):
+        surface = {"name": "surface preparation", "type": "sequence", "from": "native", "path": "/surfaceSteps",
+                   "values": {"sanding": "sand", "finishing": "finish"}}
+        def policy(text, bindings):
+            raw = text.encode("utf-8")
+            method = {"writtenObservationBindings": bindings}
+            bind_written_source(method, [{"role": "written-methodology", "mime": "text/plain", "text": text,
+                                          "bytes": len(raw), "sha256": sha256(raw).hexdigest()}])
+            compile_written_evaluation(method["writtenPolicy"])
+            return method["writtenPolicy"]
+        first = policy("Sanding must come before finishing.", [surface])
+        paraphrase = policy("Finishing must occur after sanding in surface preparation.", [surface])
+        reverse = policy("Finishing must occur before sanding.", [surface])
+        self.assertEqual(first["schema"], "asterion.written-method-rules/4")
+        condition = first["rules"][0]["condition"]
+        self.assertEqual(condition, paraphrase["rules"][0]["condition"])
+        self.assertEqual(condition["procedure"]["before"], "sand")
+        self.assertEqual(reverse["rules"][0]["condition"]["procedure"]["before"], "finish")
+        rival = {**surface, "name": "repair", "path": "/repair"}
+        with self.assertRaises(OwnedFault):
+            policy("Sanding must come before finishing.", [surface, rival])
+        self.assertEqual(condition, policy("Sanding must come before finishing in surface preparation.",
+                                           [rival, surface])["rules"][0]["condition"])
+        with self.assertRaises(OwnedFault):
+            compile_written_evaluation({**first, "schema": "asterion.written-method-rules/3"})
+
     def test_split_unicode_span_is_not_authored_evidence(self):
         policy = model()["writtenPolicy"]
         policy["rules"][0]["span"]["startByte"] = 11
