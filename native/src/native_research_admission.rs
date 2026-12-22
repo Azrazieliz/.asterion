@@ -559,7 +559,7 @@ impl NativeSession{
                 json!({"mode":mode,"canonicalId":id,"entryDigest":row["entryDigest"],"object":row["object"],"name":row["canonicalName"]})
             },
             "new-root"|"new-child"=>{
-                if s["objective"]["mode"]!="add-series"{return Err("E_PERMISSION: update cannot allocate another SE".into());}
+                if s["objective"]["mode"]!="add-series"{return Err("E_PERMISSION: this investigation can only use an existing reviewed SE".into());}
                 let name=label(choice,"name",2048)?;
                 if !proposal["names"].as_array().is_some_and(|a|a.iter().any(|v|v==&name)){return Err("E_SCOPE: owner must select an actual investigated series name".into());}
                 let pins=evidence(&s["proposal"]["sourceAssertions"],b)?;
@@ -604,12 +604,15 @@ impl NativeSession{
         };
         s["placementDecision"]=placement;Ok(())
     }
-    pub(super) fn research_frozen_decisions(&self,_c:&Value,s:&Value,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    pub(super) fn research_frozen_decisions(&self,c:&Value,s:&Value,b:&mut Budget<'_>)->Result<Vec<Value>>{
         let mut decisions=Vec::new();let mut chosen=BTreeSet::new();
         if s["staleSelections"].as_array().is_some_and(|a|!a.is_empty()){
             return Err("E_STALE: owner must revisit changed roster evidence before submission".into());
         }
         let current=array(&s["proposal"],"candidates",4096)?;
+        let subject=s["objective"]["mode"]=="character-subject";
+        let mut subject_selected=false;
+        let mut subject_series=None;
         for (key,decision) in s["decisions"].as_object().ok_or("E_INTEGRITY: owner decisions")?{
             if matches!(decision.as_str(),Some("include"|"exclude"))&&!current.iter().any(|r|r["key"]==*key){
                 return Err("E_STALE: reviewed candidate absent from current proposal".into());
@@ -623,10 +626,36 @@ impl NativeSession{
                 return Err("E_STALE: owner review does not bind current candidate evidence".into());
             }
             let mut identity=if decision=="include"{
+                if subject{
+                    if subject_selected||s["placementDecision"]["mode"]!="existing"{
+                        return Err("E_SCOPE: one researched Character and its reviewed existing series are required".into());
+                    }
+                    let id=label(&s["placementDecision"],"canonicalId",128)?;
+                    let catalog=self.research_catalog(c,"SE","get",&id,b)?;
+                    let series=array(&catalog,"entries",1)?.first().ok_or("E_UNAVAILABLE: actual subject series")?;
+                    if series["lifecycle"]!="active"||series["entryDigest"]!=s["placementDecision"]["entryDigest"]||
+                        series["object"]!=s["placementDecision"]["object"]{
+                        return Err("E_STALE: reviewed subject series changed".into());
+                    }
+                    let mut member=false;
+                    for claim in array(row,"evidence",4096)?{
+                        b.branch()?;
+                        if claim["role"]=="roster"&&endpoint_matches(&claim["subject"],series,&c["taxonomy"])?{member=true;break;}
+                    }
+                    if !member{return Err("E_EVIDENCE: selected Character has no attributed membership in that exact reviewed series".into());}
+                    subject_selected=true;subject_series=Some(id);
+                }
                 let default=json!({"mode":"new"});
                 let choice=s["identityChoices"].get(&key).unwrap_or(&default);
                 let mut actual=approved_entry(row,choice,&s["objective"])?;
                 if actual["mode"]=="existing"{
+                    if let Some(id)=subject_series.as_deref(){
+                        let canonical_id=entry_id(&actual)?;
+                        let rows=array(&row["canonicalMatches"],"entries",4096)?;
+                        if !rows.iter().any(|entry|entry["canonicalId"]==canonical_id&&series_member(entry,id)){
+                            return Err("E_EVIDENCE: exact reviewed Character is not admitted for that series".into());
+                        }
+                    }
                     if !chosen.insert(entry_id(&actual)?){return Err("E_IDENTITY: duplicate approved canonical CH".into());}
                     let matches=array(&row["canonicalMatches"],"entries",4096)?;
                     if let Some(anchor)=bootstrap_anchor(&s["objective"],matches){
