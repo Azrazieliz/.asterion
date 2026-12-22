@@ -24,6 +24,18 @@ fn digest(value: &Value, key: &str) -> Result<Digest> {
     if parsed.to_string() != v { return Err("E_TYPE: canonical signed task digest".into()); }
     Ok(parsed)
 }
+fn neutral_equal(a:&Value,b:&Value)->bool{
+    match (a,b){
+        (Value::Array(a),Value::Array(b))=>a.len()==b.len()&&a.iter().zip(b).all(|(a,b)|neutral_equal(a,b)),
+        (Value::Object(a),Value::Object(b))=>a.len()==b.len()&&a.iter().all(|(k,a)|b.get(k).is_some_and(|b|neutral_equal(a,b))),
+        (Value::Number(a),Value::Number(b))=>a==b||match (a.as_i64(),b.as_i64()){
+            (Some(i),None) if i.unsigned_abs()<=1<<53=>b.is_f64()&&b.as_f64()==Some(i as f64),
+            (None,Some(i)) if i.unsigned_abs()<=1<<53=>a.is_f64()&&a.as_f64()==Some(i as f64),
+            _=>false,
+        },
+        _=>a==b,
+    }
+}
 fn namespace(value: &Value, key: &str) -> Result<NamespaceId> {
     let v = operative::field(value, key)?;
     let parsed = NamespaceId::from_str(v)?;
@@ -147,7 +159,9 @@ fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
         3=>{
             exact(q,&["instruction","construction"])?;
             text(&q["instruction"],16<<10)?;text(&q["construction"],16<<10)?;
-            if sources.len()>6{return Err("E_SCOPE: signed Geometry operator capacity".into());}
+            if sources.len()>3||sources.iter().map(|row|row["profile"].as_str()).collect::<BTreeSet<_>>().len()!=sources.len(){
+                return Err("E_SCOPE: one signed Geometry conditioning edition per role".into());
+            }
         },
         // Animation's managed adapter validates the exact existing take shape.
         4=>{if !q.is_object(){return Err("E_TYPE: authored Animation task record".into());}},
@@ -404,22 +418,139 @@ impl NativeSession {
         Ok(Admitted{carrier:snapshot,response})
     }
 
-    /// The signed task supplies both exact native Geometry instructions.
-    /// No edit, interchange, extra learned operator or seed is inferred.
+    /// Reopen the actual signed Knowledge revisions named by Geometry's
+    /// task. A host supplies held paths, never model coefficients or operators.
+    fn signed_geometry_rules(&self, entries:&[Value], locations:&Value, b:&mut Budget<'_>, cancel:&Arc<AtomicBool>)->Result<Value>{
+        if entries.is_empty()&&locations.is_null(){return Ok(json!([]));}
+        let locations=locations.as_array().filter(|v|v.len()==entries.len())
+            .ok_or("E_SCOPE: every signed Geometry source needs one exact held file")?;
+        let mut rules=BTreeMap::<String,Value>::new();
+        let mut parents=Vec::new();
+        let memory=self.available_memory()?.min(b.limits.memory_bytes);
+        let mut retained=0u64;
+        for (entry,location) in entries.iter().zip(locations){
+            b.branch()?;
+            exact(location,&["namespace","path"])?;
+            if location["namespace"]!=entry["namespace"]{
+                return Err("E_BINDING: signed Geometry source order changed".into());
+            }
+            let path=Path::new(operative::field(location,"path")?);
+            if !path.is_absolute()||path.canonicalize()?.as_path()!=path||!std::fs::symlink_metadata(path)?.is_file(){
+                return Err("E_PATH: held signed Geometry source file required".into());
+            }
+            let remaining=memory.checked_sub(retained).filter(|n|*n>=65536)
+                .ok_or("E_RESOURCE_EXHAUSTED: signed Geometry sources")?;
+            let opening=remaining/2;
+            let source_ns=namespace(entry,"namespace")?;
+            let revision=digest(entry,"revision")?;let sha=digest(entry,"sha256")?;
+            let reader=b.with_memory_cap(opening,|b|crate::native_open::reader_preserved(
+                path,edit::read_limits(opening)?,revision,sha,&self.trust,b))?;
+            let profile=operative::field(entry,"profile")?;
+            let model_kind=match profile{"K02"=>"Affine","K03"=>"Layout","K04"=>"Tone",
+                _=>return Err("E_SCOPE: Geometry Knowledge kind".into())};
+            let manifest=&reader.manifest().manifest;
+            if manifest.namespace!=source_ns||manifest.profile!=Some(Profile::parse(profile)?)||
+                reader.commit().manifest_digest!=digest(entry,"manifestChunk")?||
+                reader.recovery().physical_bytes!=entry["bytes"].as_u64().ok_or("E_TYPE: signed Geometry source extent")?{
+                return Err("E_BINDING: exact signed Geometry source changed".into());
+            }
+            let child_memory=remaining.checked_sub(reader.resident_bytes()?).filter(|n|*n>=65536)
+                .ok_or("E_RESOURCE_EXHAUSTED: signed Geometry source residency")?;
+            let mut child=self.retained_output_session(Arc::new(reader));
+            child.path=path.to_path_buf();
+            child.compute=true;
+            child.output_only=false;
+            let manifest=&child.source.reader.manifest().manifest;
+            let root=manifest.exports.get("asterion.profile").ok_or("E_INTEGRITY: Geometry Knowledge root")?.object.to_string();
+            let export=manifest.exports.get("visual.condition").ok_or("E_UNAVAILABLE: actual Geometry Knowledge condition")?.object.to_string();
+            let (mut rule,dependencies)=b.with_memory_cap(child_memory,|b|{
+                let profile=child.source.record("objects",&root,b)?.ok_or("E_INTEGRITY: signed visual Knowledge profile")?;
+                let study=&profile["payload"]["data"]["visualStudy"];
+                if profile["type"]!="asterion:profile"||study["schema"]!="asterion.visual-transfer/1"||
+                    profile["payload"]["operations"]["visual.condition"]!=export{
+                    return Err("E_INTEGRITY: signed Geometry source has no operative visual study".into());
+                }
+                let embedded=study["parents"].as_array().filter(|v|v.len()==manifest.dependencies.len())
+                    .ok_or("E_DEPENDENCY: exact signed Geometry parent roster")?;
+                for parent in embedded{
+                    let n=namespace(parent,"namespace")?;let rev=digest(parent,"revision")?;let chunk=digest(parent,"manifestChunk")?;
+                    let exact=entries.iter().find(|e|e["namespace"]==parent["namespace"]).ok_or("E_DEPENDENCY: sign every Geometry parent in the task")?;
+                    let policy=native_value(&json!({"embeddedVisualRule":true,"sha256":parent["sha256"],"profile":parent["profile"]}))?;
+                    if ["sha256","profile","revision","manifestChunk"].iter().any(|k|exact[*k]!=parent[*k])||
+                        !manifest.dependencies.iter().any(|pin|pin.namespace==n&&pin.revision==rev&&pin.manifest_chunk==chunk&&
+                            pin.class==neutral::identity::DependencyClass::Optional&&pin.policy==policy){
+                        return Err("E_DEPENDENCY: signed Geometry parent pin changed".into());
+                    }
+                }
+                if embedded.iter().map(|p|p["namespace"].as_str()).collect::<BTreeSet<_>>().len()!=embedded.len(){
+                    return Err("E_DEPENDENCY: repeated signed Geometry parent".into());
+                }
+                let mut reply=child.invoke_metered(&json!({"operation":"visual.condition","revision":child.source.revision(),
+                    "inputs":{"strength":1}}),b,cancel.clone())?;
+                if reply["namespace"]!=child.source.namespace()||reply["revision"]!=child.source.revision()||
+                    reply["mechanism"]!=export||reply["validatedPure"]!=true||
+                    !reply["dependencies"].as_array().is_some_and(Vec::is_empty)||
+                    !reply["productions"].as_array().is_some_and(Vec::is_empty){
+                    return Err("E_INTEGRITY: exact signed Geometry source did not return a pure native condition".into());
+                }
+                let rule=std::mem::take(&mut reply["result"]["condition"]);
+                Ok((rule,embedded.clone()))
+            })?;
+            let fields=rule.as_object_mut().ok_or("E_TYPE: actual signed Geometry condition")?;
+            if fields.get("strength").and_then(Value::as_f64)!=Some(1.)||
+                fields.get("model").and_then(|v|v["kind"].as_str())!=Some(model_kind){
+                return Err("E_TYPE: compatible signed Geometry condition required".into());
+            }
+            for field in ["profile","namespace","revision","sha256","manifestChunk"]{
+                fields.insert(field.into(),entry[field].clone());
+            }
+            drop(child);
+            let children=Value::Array(dependencies);
+            let held=crate::native_program::value_bytes(&rule,memory,0)?.checked_add(
+                crate::native_program::value_bytes(&children,memory,0)?).ok_or("E_LIMIT: signed Geometry conditions")?;
+            b.charge(held.div_ceil(16),0)?;
+            retained=retained.checked_add(held.saturating_mul(4))
+                .filter(|n|*n<=memory/2).ok_or("E_RESOURCE_EXHAUSTED: signed Geometry conditions")?;
+            parents.push((profile.to_owned(),children));
+            if rules.insert(profile.to_owned(),rule).is_some(){
+                return Err("E_SCOPE: one resolved Knowledge revision per Geometry role".into());
+            }
+        }
+        // Compare the embedded operator to the independently reopened
+        // parent, not just its hash label. Lower roles follow the same stable
+        // order as the existing Geometry context.
+        let order=["K03","K04","K02"];
+        for (owner,rows) in parents{
+            let rank=order.iter().position(|p|*p==owner).ok_or("E_SCOPE: Geometry owner role")?;
+            for parent in rows.as_array().ok_or("E_TYPE: signed Geometry dependencies")?{
+                let profile=operative::field(parent,"profile")?;
+                let earlier=order[..rank].contains(&profile);
+                let actual=rules.get(profile).ok_or("E_DEPENDENCY: signed Geometry parent missing")?;
+                if !earlier||["strength","model","structure","proportions","relations"].iter().any(|key|
+                    !neutral_equal(&actual[*key],&parent[*key])){
+                    return Err("E_DEPENDENCY: embedded Geometry condition differs from its reopened parent".into());
+                }
+            }
+        }
+        Ok(Value::Array(order.iter().filter_map(|role|rules.remove(*role)).collect()))
+    }
+
+    /// The signed task supplies both exact native Geometry instructions and
+    /// all conditioning editions. No edit, interchange or seed is inferred.
     pub(super) fn run_nexus_signed_geometry(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(3))||
             !q.as_object().is_some_and(|p|p.keys().all(|k|matches!(k.as_str(),
-                "method"|"expected"|"project"|"carrier"|"taskDigest"|"budget"))){
+                "method"|"expected"|"project"|"carrier"|"taskDigest"|"sourceFiles"|"budget"))){
             return Err("E_SCOPE: exact signed Geometry task".into());
         }
         let expected=digest(q,"taskDigest")?;
         let read=json!({"method":"nexusSignedTask","expected":q["expected"],"project":q["project"],"carrier":q["carrier"]});
         let Admitted{carrier,response}=self.admit_signed_task(&read,b)?;
         drop(carrier);
-        if response["taskDigest"]!=expected.to_string()||
-            !response["body"]["sources"].as_array().is_some_and(Vec::is_empty){
-            return Err("E_SCOPE: signed Geometry task changed or needs authenticated construction sources".into());
+        if response["taskDigest"]!=expected.to_string(){
+            return Err("E_SCOPE: signed Geometry task changed".into());
         }
+        let entries=response["body"]["sources"].as_array().ok_or("E_TYPE: signed Geometry sources")?;
         let request=&response["body"]["request"];
         let identity=json!({"schema":"nexus.retained-signed-task/1","task":response["task"],
             "taskDigest":response["taskDigest"],"carrier":response["carrier"],"receiver":response["body"]["receiver"],
@@ -427,10 +558,16 @@ impl NativeSession {
         let copy=crate::native_program::value_bytes(&response,b.limits.memory_bytes,0)?;
         let working=b.limits.memory_bytes.checked_sub(copy.checked_mul(4).ok_or("E_LIMIT: retained Geometry task")?)
             .ok_or("E_RESOURCE_EXHAUSTED: signed Geometry instructions")?;
-        let production=json!({"method":"nativeMeasuredGeometry","profile":"E03","expected":q["expected"],
-            "producerSha256":response["body"]["receiver"]["sha256"],"namespace":self.source.namespace(),
-            "rules":[],"case":{"brief":request["instruction"],"argument":request["construction"]}});
-        let mut result=b.with_memory_cap(working,|b| self.measured_geometry(&production,b,cancel))?;
+        let mut result=b.with_memory_cap(working,|b| -> Result<Value> {
+            let rules=self.signed_geometry_rules(entries,&q["sourceFiles"],b,&cancel)?;
+            let knowledge=operative::digest_metered("nexus-signed-geometry-knowledge/1",&rules,&mut |n|b.charge(n,0))?;
+            let production=json!({"method":"nativeMeasuredGeometry","profile":"E03","expected":q["expected"],
+                "producerSha256":response["body"]["receiver"]["sha256"],"namespace":self.source.namespace(),
+                "rules":rules,"case":{"brief":request["instruction"],"argument":request["construction"]}});
+            let mut output=self.measured_geometry(&production,b,cancel)?;
+            output["signedKnowledgeDigest"]=json!(knowledge);
+            Ok(output)
+        })?;
         b.check()?;
         let now=if self.live_clock{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()}else{self.now};
         if !response["body"]["expiresAt"].as_u64().is_some_and(|end|now<end){

@@ -63,6 +63,28 @@ class SignedTaskAuthoring(TestCase):
             with self.assertRaises(ValueError):
                 statement_fingerprint(forged)
 
+    def test_geometry_source_revision_is_part_of_both_approvals(self):
+        plan = body()
+        plan["receiver"]["profile"] = "E03"
+        plan["request"] = {"instruction": "Build the figure",
+                           "construction": "Keep the approved proportions"}
+        plan["sources"] = [
+            {"role": "conditioning", "profile": "K02",
+             "namespace": "12345678-7000-4000-8000-012345678901", "revision": "3"*64,
+             "sha256": "4"*64, "bytes": 4096, "manifestChunk": "5"*64},
+            {"role": "conditioning", "profile": "K04",
+             "namespace": "12345678-8000-4000-8000-012345678901", "revision": "6"*64,
+             "sha256": "7"*64, "bytes": 8192, "manifestChunk": "8"*64},
+        ]
+        before = (statement_fingerprint(plan), receiver_fingerprint(plan))
+        revised = deepcopy(plan)
+        revised["sources"][0]["revision"] = "9"*64
+        self.assertNotEqual(before[0], statement_fingerprint(revised))
+        self.assertNotEqual(before[1], receiver_fingerprint(revised))
+        revised["sources"][0]["profile"] = "K04"
+        with self.assertRaises(ValueError):
+            statement_fingerprint(revised)
+
     def test_exact_sound_and_voice_reject_alternate_or_unreviewed_inputs(self):
         plan = body()
         plan["receiver"]["profile"], plan["carrier"]["profile"] = "E05", "K05"

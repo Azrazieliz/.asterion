@@ -128,7 +128,8 @@ def _body(body):
     start = positive(body["notBefore"], 0)
     positive(body["expiresAt"], start + 1)
     sources = body["sources"]
-    if type(sources) is not list or len(sources) > (0 if role in {"E03", "E05", "E08", "E09"} else 256):
+    limit = 3 if role == "E03" else 0 if role in {"E05", "E08", "E09"} else 256
+    if type(sources) is not list or len(sources) > limit:
         raise ValueError("Unsupported signed task source roster")
     if role == "E06" and len(sources) != 1:
         raise ValueError("One exact independently retained Voice evidence file is required")
@@ -143,6 +144,8 @@ def _body(body):
         positive(source["bytes"])
         for field in ("revision", "sha256", "manifestChunk"):
             matches(HEX, source[field])
+    if role == "E03" and len({row.get("profile") for row in sources if isinstance(row, dict)}) != len(sources):
+        raise ValueError("Geometry needs one pinned revision per conditioning role")
     if role == "E03":
         exact(request, ("instruction", "construction"))
         authored(request["construction"])
