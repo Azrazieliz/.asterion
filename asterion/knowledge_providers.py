@@ -3717,7 +3717,7 @@ def validate_native_candidate(request, value, context):
             knowledge["voice"] = vocal_plan(knowledge["voice"], request["identity"], roots | set(prior_evidence))
         elif profile == "K02":
             from .knowledge_written_methodology import bind_written_source
-            bind_written_source(knowledge, request["evidence"])
+            bind_written_source(knowledge, request["evidence"], budget=context.budget)
             if "writtenPolicy" in knowledge:
                 compile_methodology_validation(knowledge)
             validate_taxonomy(knowledge["taxonomy"])
@@ -4370,7 +4370,7 @@ class KnowledgeProvider:
         profile_id = assembly.identity("asterion.profile")
         laboratory_task = assembly.identity("mechanism/methodology.produce-task")
         from .knowledge_written_methodology import bind_written_source
-        bind_written_source(method, evidence)
+        bind_written_source(method, evidence, budget=budget)
         if "writtenPolicy" in method and assembly.has_operation("methodology.validate"):
             fail("ambiguous_written_validation", "Written rules cannot be bypassed by a replacement validation closure")
         source = next((record for record in evidence if record.get("role") == "canonical-concept-taxonomy"), None)

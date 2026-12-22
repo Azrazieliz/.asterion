@@ -31,22 +31,25 @@ def _utf8(value):
         fail("invalid_written_rule", "Authored text and positions must use exact UTF-8")
 
 
-def bind_written_source(method, evidence):
+def bind_written_source(method, evidence, *, budget=None):
     """Attach the verified writing; the decoder emits rules, not a document copy."""
     written = [row for row in evidence if row.get("role") == "written-methodology"]
     policy = method.get("writtenPolicy")
     if not written and policy is None:
         return
-    if len(written) != 1 or not isinstance(policy, dict):
+    if len(written) != 1:
         fail("unbound_written_methodology", "A first written Methodology requires one exact retained source and its reviewed rules")
     selected = written[0]
-    _exact(policy, {"schema", "rules"}, {"source"})
     if selected.get("mime") not in {"text/plain", "text/markdown"} or not isinstance(selected.get("text"), str):
         fail("unbound_written_methodology", "Written Methodology requires an authorized UTF-8 document")
     document = selected["text"]
     raw = _utf8(document)
     if type(selected.get("bytes")) is not int or len(raw) != selected["bytes"] or sha256(raw).hexdigest() != selected.get("sha256"):
         fail("unbound_written_methodology", "The retained writing no longer matches the original source bytes")
+    if policy is None and method.get("writtenObservationBindings") is not None:
+        from .knowledge_written_induction import induce_written_rules
+        policy = induce_written_rules(document, method["writtenObservationBindings"], budget=budget)
+    _exact(policy, {"schema", "rules"}, {"source"})
     if "source" in policy and policy["source"] != document:
         fail("unbound_written_methodology", "The reviewed rules must preserve the exact authorized writing")
     method["writtenPolicy"] = {**policy, "source": document}
