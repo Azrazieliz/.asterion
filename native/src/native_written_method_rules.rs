@@ -1,0 +1,154 @@
+//! Evaluate reviewed, source-anchored rules for authored K02. The host supplies
+//! observations and constructed state, never the rule or its exception.
+use crate::Result;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+fn shape(value: &Value, required: &[&str], optional: &[&str]) -> Result<()> {
+    let fields = value.as_object().ok_or("E_TYPE: written Methodology record")?;
+    if !required.iter().all(|key| fields.contains_key(*key))
+        || fields.keys().any(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
+    {
+        return Err("E_TYPE: exact written Methodology fields required".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check { Pass, Fail, Unknown }
+
+fn scalar(value: &Value) -> bool {
+    value.is_boolean() || value.as_i64().is_some() ||
+        value.as_str().is_some_and(|s| s.len() <= 4096 && !s.contains('\0'))
+}
+
+fn predicate(row: &Value, case: &Value, native: &Value) -> Result<Check> {
+    shape(row, &["from", "path", "op", "value"], &["unit"])?;
+    let root = match row["from"].as_str() {
+        Some("case") => case,
+        Some("native") => native,
+        _ => return Err("E_SCOPE: written rule operand must address the case or produced state".into()),
+    };
+    let path = row["path"].as_str()
+        .filter(|s| s.starts_with('/') && s.len() <= 2048)
+        .ok_or("E_TYPE: exact written rule operand path")?;
+    if path.as_bytes().iter().enumerate().any(|(i, x)| *x == b'~' &&
+        !matches!(path.as_bytes().get(i+1), Some(b'0' | b'1'))) {
+        return Err("E_TYPE: malformed written rule pointer escape".into());
+    }
+    let op = row["op"].as_str().ok_or("E_TYPE: written rule comparator")?;
+    let expected = &row["value"];
+    if !scalar(expected) || !matches!(op, "eq" | "ne" | "lt" | "le" | "gt" | "ge") ||
+        (!matches!(op,"eq"|"ne") && expected.as_i64().is_none()) {
+        return Err("E_TYPE: written rule comparator and operand disagree".into());
+    }
+    let observed = root.pointer(path);
+    let actual = if let Some(unit)=row.get("unit"){
+        let unit=unit.as_str().filter(|s|!s.trim().is_empty()&&s.len()<=64)
+            .ok_or("E_TYPE: written rule quantity unit")?;
+        if expected.as_i64().is_none(){return Err("E_TYPE: written quantity threshold is not an exact integer".into());}
+        observed.filter(|v| v["unit"].as_str()==Some(unit)).and_then(|v|v.get("value"))
+    }else{observed};
+    let Some(actual) = actual.filter(|v| scalar(v)) else { return Ok(Check::Unknown); };
+    if actual.is_boolean() != expected.is_boolean() || actual.is_string() != expected.is_string() {
+        return Ok(Check::Unknown);
+    }
+    let pass = match op {
+        "eq" => actual == expected,
+        "ne" => actual != expected,
+        "lt" => actual.as_i64() < expected.as_i64(),
+        "le" => actual.as_i64() <= expected.as_i64(),
+        "gt" => actual.as_i64() > expected.as_i64(),
+        "ge" => actual.as_i64() >= expected.as_i64(),
+        _ => unreachable!(),
+    };
+    Ok(if pass { Check::Pass } else { Check::Fail })
+}
+
+/// A failed or unknown binding rule does not admit a construction. Preference
+/// trace is independent. A quoted source span is evidence, not an instruction
+/// to interpret prose in Laboratory or a claim that its review was correct.
+pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
+                        mut charge: impl FnMut(u64) -> Result<()>) -> Result<Value> {
+    shape(policy, &["schema", "source", "rules"], &[])?;
+    if policy["schema"] != "asterion.written-method-rules/1" {
+        return Err("E_TYPE: authored rule schema".into());
+    }
+    let source = policy["source"].as_str().filter(|s| !s.trim().is_empty())
+        .ok_or("E_EVIDENCE: exact written Methodology source")?;
+    charge(source.len() as u64 + 1)?;
+    let rules = policy["rules"].as_array().filter(|v| !v.is_empty() && v.len() <= 4096)
+        .ok_or("E_RESOURCE: authored rule collection")?;
+    let mut ids = BTreeSet::new();
+    let mut trace = Vec::new();
+    let mut admitted = true;
+    for rule in rules {
+        charge(2048)?;
+        shape(rule, &["id", "kind", "span", "condition"], &["exceptions"])?;
+        let id = rule["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128 &&
+            s.bytes().all(|x| x.is_ascii_alphanumeric() || matches!(x, b'-' | b'_' | b'.')))
+            .ok_or("E_TYPE: written rule identifier")?;
+        if !ids.insert(id) { return Err("E_IDENTITY: duplicate written rule identifier".into()); }
+        let kind = match rule["kind"].as_str() {
+            Some("constraint") => "constraint",
+            Some("preference") => "preference",
+            _ => return Err("E_TYPE: authored rule needs a constraint or preference class".into()),
+        };
+        let span = &rule["span"];
+        shape(span, &["startByte", "endByte"], &[])?;
+        let offset = |k: &str| span[k].as_u64().and_then(|n| usize::try_from(n).ok())
+            .ok_or("E_EVIDENCE: invalid written rule byte offset");
+        let (start, end) = (offset("startByte")?, offset("endByte")?);
+        if !source.get(start..end).is_some_and(|s| !s.trim().is_empty()) {
+            return Err("E_EVIDENCE: rule not anchored in the exact written source".into());
+        }
+        let primary = predicate(&rule["condition"], case, native)?;
+        let mut exception_pass = None;
+        let mut exception_unknown = false;
+        if let Some(exceptions) = rule.get("exceptions") {
+            let exceptions = exceptions.as_array().filter(|v| !v.is_empty() && v.len() <= 64)
+                .ok_or("E_RESOURCE: authored rule exceptions")?;
+            for (index, exception) in exceptions.iter().enumerate() {
+                charge(2048)?;
+                match predicate(exception, case, native)? {
+                    Check::Pass if exception_pass.is_none() => exception_pass = Some(index),
+                    Check::Unknown => exception_unknown = true,
+                    _ => {}
+                }
+            }
+        }
+        let status = if exception_pass.is_some() { "exempt" }
+            else if primary == Check::Pass { "satisfied" }
+            else if primary == Check::Unknown || exception_unknown { "insufficient-observation" }
+            else { "not-satisfied" };
+        if kind == "constraint" && !matches!(status, "exempt" | "satisfied") { admitted = false; }
+        trace.push(json!({"rule":id,"kind":kind,"span":span,"status":status,"matchedException":exception_pass}));
+    }
+    Ok(json!({"schema":"asterion.written-method-evaluation/1","constraintsSatisfied":admitted,"trace":trace}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn new_cases_separate_constraints_preferences_and_exceptions() -> Result<()> {
+        let mut policy = json!({"schema":"asterion.written-method-rules/1","source":"Clearance ≥ 900 mm. Prefer oak.",
+            "rules":[{"id":"clearance","kind":"constraint","span":{"startByte":0,"endByte":21},
+                "condition":{"from":"native","path":"/clearance","op":"ge","value":900,"unit":"mm"},
+                "exceptions":[{"from":"case","path":"/shallow","op":"eq","value":true}]},
+                {"id":"material","kind":"preference","span":{"startByte":22,"endByte":33},
+                "condition":{"from":"native","path":"/material","op":"eq","value":"oak"}}]});
+        let case = json!({"shallow":false});
+        let native = json!({"clearance":{"value":860,"unit":"mm"},"material":"birch"});
+        assert_eq!(evaluate(&policy,&case,&native, |_| Ok(()))?["constraintsSatisfied"], false);
+        assert_eq!(evaluate(&policy,&json!({}),&native, |_| Ok(()))?["trace"][0]["status"],"insufficient-observation");
+        assert_eq!(evaluate(&policy,&json!({"shallow":true}),&native, |_| Ok(()))?["trace"][0]["status"],"exempt");
+        policy["rules"][0]["condition"]["value"]=json!(850);
+        let revised=evaluate(&policy,&case,&native, |_| Ok(()))?;
+        assert_eq!(revised["constraintsSatisfied"],true);
+        assert_eq!(revised["trace"][1]["status"],"not-satisfied");
+        let wrong_unit=json!({"clearance":{"value":860,"unit":"cm"},"material":"birch"});
+        assert_eq!(evaluate(&policy,&case,&wrong_unit, |_| Ok(()))?["constraintsSatisfied"],false);
+        Ok(())
+    }
+}

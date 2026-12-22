@@ -1960,6 +1960,11 @@ impl NativeSession {
                 // order to inspect an unrelated local retained calculation.
                 let cap=b.limits.memory_bytes;
                 let mut view=self.snapshot_source_bounded(&self.source,None,&mut b)?;
+                if method=="methodologyRewrite"&&crate::knowledge_native::has_written_policy(&view)&&
+                    (self.output_only||!self.compute||self.source.reader.authority()!=AuthorityState::Authorized||
+                     self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(2))){
+                    return Err("E_PERMISSION: written rules require the exact authorized Methodology".into());
+                }
                 let extent=crate::native_program::value_bytes(&view,cap,0)?;
                 let _projection=self.reserve_external(extent)?;
                 let available=cap.checked_sub(extent).ok_or("E_RESOURCE_EXHAUSTED: analytic Knowledge projection")?;
@@ -1982,8 +1987,11 @@ impl NativeSession {
                 let available=available.checked_sub(used).filter(|v|*v>0).ok_or("E_RESOURCE_EXHAUSTED: remaining analytic work memory")?;
                 let result=b.with_memory_cap(available,|b|{
                     b.check()?;
-                    let result=if method=="characterDeform"{crate::knowledge_native::character_deform_bounded(&view,&q,b)?}
-                        else{crate::knowledge_native::request(&view,&q)?};
+                    let result=match method.as_str(){
+                        "characterDeform"=>crate::knowledge_native::character_deform_bounded(&view,&q,b)?,
+                        "methodologyRewrite"=>crate::knowledge_native::methodology_rewrite_bounded(&view,&q,b)?,
+                        _=>crate::knowledge_native::request(&view,&q)?,
+                    };
                     b.output(&result)?;Ok(result)
                 })?;
                 Ok(result)

@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[cfg(test)]
 #[path="native_graph_tests.rs"]mod graph_tests;
+#[path="native_written_method_rules.rs"]mod written_rules;
 
 const MAX_ITEMS: usize = 200_000;
 const MAX_WORK: usize = 2_000_000;
@@ -488,8 +489,19 @@ fn graph_incident(edge:&Value,id:&str)->bool{
 fn compatible_ports(a:&Value,b:&Value)->bool{
     ["role","type","units","frame"].iter().all(|k|a.get(*k).is_none()||b.get(*k).is_none()||a[*k]==b[*k])
 }
+pub(crate) fn has_written_policy(snapshot:&Value)->bool{
+    knowledge(snapshot,"methodology").get("writtenPolicy").is_some()
+}
 /// Apply an owned DPO-style joint production with explicit interface and dangling checks.
 pub fn methodology_rewrite(snapshot:&Value,q:&Value)->Result<Value>{
+    let flag=std::sync::atomic::AtomicBool::new(false);
+    let mut b=crate::operative::Budget::new(crate::operative::Limits::default(),&flag);
+    methodology_rewrite_bounded(snapshot,q,&mut b)
+}
+pub(crate) fn methodology_rewrite_bounded(snapshot:&Value,q:&Value,b:&mut crate::operative::Budget<'_>)->Result<Value>{
+    if q.get("expected").is_some_and(|expected|expected!=&snapshot["revision"]){
+        return Err("E_REVISION_CONFLICT: Methodology rewrite changed".into());
+    }
     let methodology=knowledge(snapshot,"methodology");let rules=keyed(&methodology["rules"])?;
     let rule_id=text(q,"rule")?;let rule=rules.get(rule_id).ok_or("E_UNAVAILABLE: owned production rule")?;
     let mut nodes=keyed(&q["state"]["nodes"])?;let mut edges=keyed(&q["state"]["relations"])?;
@@ -554,10 +566,21 @@ pub fn methodology_rewrite(snapshot:&Value,q:&Value)->Result<Value>{
         edge["id"]=json!(id);witness.push(id.clone());edges.insert(id,edge);
     }
     let scale=text(rule,"scale")?;if !matches!(scale,"macro"|"meso"|"micro"){return Err("E_TYPE: construction scale".into());}
-    Ok(json!({"pin":pin(snapshot),"native":{"nodes":nodes,"relations":edges},"production":rule_id,"scale":scale,
+    let native=json!({"nodes":nodes,"relations":edges});
+    let evaluation=methodology.get("writtenPolicy").map(|policy|
+        written_rules::evaluate(policy,&q["case"],&native,|cost|b.charge(cost,0))).transpose()?;
+    if let Some(rejected)=evaluation.as_ref().filter(|v|v["constraintsSatisfied"]!=true){
+        // A Laboratory can explain why an authored rule rejected the
+        // proposal, but no rejected native candidate escapes this call.
+        return Ok(json!({"pin":pin(snapshot),"status":"written-constraints-blocked",
+            "production":rule_id,"native":null,"writtenEvaluation":rejected,"receiverModified":false}));
+    }
+    let mut result=json!({"pin":pin(snapshot),"native":native,"production":rule_id,"scale":scale,
         "jointConcepts":contributions,"witness":{"type":"typed-joint-rewrite","rule":rule_id,"relations":witness,
             "requiredConcepts":required,"nonfactorizationEvidence":rule["nonfactorizationEvidence"]},
-        "acceptance":"requires-native-invariants-and-independent-artistic-evaluation","receiverModified":false}))
+        "acceptance":"requires-native-invariants-and-independent-artistic-evaluation","receiverModified":false});
+    if let Some(evaluation)=evaluation{result["writtenEvaluation"]=evaluation;}
+    Ok(result)
 }
 
 pub fn methodology_population(snapshot:&Value,q:&Value)->Result<Value>{
