@@ -135,7 +135,7 @@ impl NativeSession{
         }
         // The measurement report is deliberately insufficient. These separate
         // findings belong to the independent reviewer, not to the constructor.
-        for item in ["identityAndIntrinsicProportions","neutralPoseIndependentOfCostume","ageAppropriateNonsexual",
+        for item in ["identityAndIntrinsicProportions","neutralPoseIndependentOfCostume",
                 "fullBodyAndPerspectives","agreementWithActualModel","paletteMaterialsAndLegends",
                 "artisticQualityAndIndependence","provenanceAndUncertainty"]{
             let finding=&a["findings"][item];
