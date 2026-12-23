@@ -739,6 +739,47 @@ impl NativeSession{
             b.output(&slot)?;slots.push(slot);
         }Ok((producers,slots))
     }
+    /// Automation uses the same signed cooperation offers as the interactive
+    /// task. It cannot supply an identity, fabricate a handle, or elevate a
+    /// source into a clip. K07 remains responsible for narrowing candidates;
+    /// E08 compares only the K01 revisions linked by that exact taxonomy.
+    pub(super) fn automatic_recognition_inputs(&self,payload:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<serde_json::Map<String,Value>>{
+        let (_,slots)=self.action_cooperation(payload,b,cancel)?;
+        let mut inputs=serde_json::Map::new();
+        for (id,profile,role,multiple,required) in [
+            ("taxonomy","K07","asterion:taxonomy/revision",false,true),
+            ("characters","K01","asterion:character/observed",true,false),
+        ]{
+            let matching=slots.iter().filter(|slot|slot["id"]==id).collect::<Vec<_>>();
+            if matching.len()!=1{return Err("E_INCOMPLETE: signed E08 canonical recognition slot".into());}
+            let slot=matching[0];
+            if slot["requiredProfile"]!=profile||slot["semanticRole"]!=role||slot["multiple"]!=multiple||slot["profileObject"]!=true||slot["requiresQuery"]!=true{
+                return Err("E_SCOPE: incompatible E08 canonical recognition slot".into());
+            }
+            let offers=slot["offers"].as_array().ok_or("E_INCOMPLETE: verified E08 cooperation offers")?;
+            if !multiple&&offers.len()!=1{
+                return Err("E_INCOMPLETE: one exact authorized K07 taxonomy required for automatic recognition".into());
+            }
+            if required&&offers.is_empty(){return Err("E_INCOMPLETE: automatic recognition knowledge unavailable".into());}
+            let mut selected=Vec::new();
+            for offer in offers{
+                b.check()?;
+                let mut handle=cooperation_handle(offer);
+                handle["object"]=offer["object"].clone();
+                if let Some(related)=slot["requiredRelatedContracts"].as_object(){
+                    for name in related.keys(){
+                        handle[name]=offer.get(name).ok_or("E_INCOMPLETE: required canonical cooperation binding")?.clone();
+                    }
+                }
+                b.charge(1,0)?;
+                selected.push(handle);
+            }
+            inputs.insert(id.into(),if multiple{Value::Array(selected)}else{selected.pop().ok_or("E_INCOMPLETE: taxonomy selection")?});
+        }
+        // An optional independently approved pregraph fit is not inferred
+        // from an arbitrary installed E08. Preserve its signed default.
+        Ok(inputs)
+    }
     pub(super) fn validate_action_cooperation(&self,payload:&Value,inputs:&serde_json::Map<String,Value>,contract:&operative::contracts::Contract,
             b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if payload["cooperationSlots"].as_array().is_none_or(Vec::is_empty){return Ok(());}

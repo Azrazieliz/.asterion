@@ -774,6 +774,20 @@ impl NativeSession{
         }
         Ok(())
     }
+    fn attach_automatic_recognition_context(&mut self,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        // Reopen only policies already signed for this receiver and mounted
+        // by the host. Library discovery grants no cross-package authority.
+        for ((namespace,revision),grant) in self.context_grants(None,b)?{
+            b.check()?;
+            let Some(reader)=self.pinned_sources.get(&(namespace.clone(),revision.clone()))else{continue;};
+            if !matches!(reader.manifest().manifest.profile,Some(Profile::Knowledge(1|7))){continue;}
+            let key=(self.source.namespace().to_owned(),self.source.revision().to_owned(),namespace,revision);
+            let attached=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.contains_key(&key);
+            if !attached{self.attach_clip(&grant,cancel.clone())?;}
+        }
+        Ok(())
+    }
+
     pub(super) fn action_task(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         self.action_task_with_raster_correction(q,None,b,cancel)
     }
@@ -784,6 +798,21 @@ impl NativeSession{
         if raster.is_some()&&operation!="start"{return Err("E_OPERATION: raster correction admission is a task start".into());}
         if operation=="prepare"{
             let(source,object,action,mechanism,name)=self.action_task_binding(q,b)?;
+            if q["automaticRecognition"]==true{
+                if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||
+                    source.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||!name.starts_with("identify/task/")||
+                    q["action"]!="produce"||!self.compute||self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true){
+                    return Err("E_PERMISSION: automatic recognition requires authorized E08 task execution".into());
+                }
+                self.attach_automatic_recognition_context(b,&cancel)?;
+                let inputs=self.automatic_recognition_inputs(&object["payload"],b,&cancel)?;
+                let value=json!({"schema":"asterion.automatic-recognition-preparation/1",
+                    "namespace":source.namespace(),"revision":source.revision(),
+                    "taxonomy":inputs.get("taxonomy"),"characters":inputs.get("characters").and_then(Value::as_array).map(Vec::len),
+                    "canonicalPublication":false});
+                b.output(&value)?;
+                return Ok(value);
+            }
             let mut method_form=Value::Null;
             let mut laboratory=None;
             if source.reader.manifest().manifest.profile==Some(Profile::Knowledge(2))&&name=="methodology.produce-task"{
@@ -884,6 +913,34 @@ impl NativeSession{
                 if q["inputs"].get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: task input conflicts with its signed action binding".into());}
                 supplied.insert(name.clone(),value.clone());
             }}
+            if q["automaticRecognition"]==true{
+                if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||
+                    source.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||
+                    !name.starts_with("identify/task/")||q["action"]!="produce"||host["executionAuthorized"]!=true{
+                    return Err("E_PERMISSION: automatic recognition requires the exact trusted authored E08 task".into());
+                }
+                if q["inputs"].as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"nativeInputs"|"seed"))){
+                    return Err("E_SCOPE: automatic recognition accepts only imported original evidence and its seed".into());
+                }
+                let originals=supplied.get("nativeInputs").and_then(|value|value["source"].as_array()).ok_or("E_INCOMPLETE: automatic recognition original")?;
+                if originals.len()!=1||originals[0]["state"]!="observed_input"||originals[0]["object"]!=originals[0]["resource"]{
+                    return Err("E_SCOPE: exactly one imported original for automatic recognition".into());
+                }
+                self.attach_automatic_recognition_context(b,&cancel)?;
+                for (key,value) in self.automatic_recognition_inputs(&object["payload"],b,&cancel)?{
+                    if action["inputs"].get(&key).is_some_and(|fixed|fixed!=&value){
+                        return Err("E_PERMISSION: automatic recognition cannot replace signed task inputs".into());
+                    }
+                    supplied.insert(key,value);
+                }
+                // The taxonomy, not a user-written instruction, determines
+                // which families must be observed. Actual inference and all
+                // independent quality gates remain in the owned E08 task.
+                if action["inputs"].get("instruction").is_some_and(|value|value!=""){
+                    return Err("E_SCOPE: automatic recognition cannot replace a fixed instruction".into());
+                }
+                supplied.insert("instruction".into(),json!(""));
+            }
             self.bind_action_document(q,&mut supplied,&contract,b,&cancel)?;
             // Context binding must not silently overwrite an owner-signed
             // action input, including a protected document's exact source.
