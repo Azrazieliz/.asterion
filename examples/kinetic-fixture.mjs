@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Azrazieliz
+// SPDX-License-Identifier: MIT
+
 // Independently versioned fixture construction. No external dependencies.
 export function kineticPackages(R){
   const lit=value=>({op:"lit",value}),input=name=>({op:"input",name}),read=(target,...path)=>({op:"read",target,path});

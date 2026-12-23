@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: MIT -->
+
 # Replay a four-package aperture
 
 At tick 0 the opening has a radius of 20. At tick 10 it reaches 60, then closes back to 20 at tick 20. The [viewer](kinetic-viewer.mjs) draws the polygons returned by `Aperture/frame`. Its clock selects a tick. The package computes the geometry.
@@ -37,4 +39,4 @@ python3 -m http.server 8000 --bind 127.0.0.1
 
 Run `node examples/kinetic-test.mjs`. It regenerates the expected packages in memory, compares them with the committed files and checks all 21 frames for exact area and tiling. It also checks phase symmetry, missing dependencies and replay with reordered inputs. Browser interaction is a separate manual check.
 
-The [reference runtime](../reference/runtime.mjs) is MIT-licensed. The example code and bundled packages are outside that [license grant](../LICENSE.md).
+This example, its four bundled packages and the [reference runtime](../reference/runtime.mjs) are [MIT-licensed](../LICENSE.md).

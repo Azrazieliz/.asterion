@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Azrazieliz
+// SPDX-License-Identifier: MIT
+
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {runtime as R} from '../reference/runtime.mjs';
 function demoSpec(R){

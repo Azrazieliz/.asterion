@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Azrazieliz
+// SPDX-License-Identifier: MIT
+
 import {runtime as R} from '../reference/runtime.mjs';
 const $=id=>document.getElementById(id);
 const names=['Aperture.asterion','Mechanism.astk','Motion.astk','Palette.asta'];

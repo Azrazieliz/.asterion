@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 name: Core conformance
 on:
   push:
@@ -17,3 +18,19 @@ jobs:
       - run: node reference/cli.mjs verify examples/generated/Concept.astk
       - run: node reference/cli.mjs run examples/generated/Executor.asterion Executor/scale '{"x":7}' examples/generated/Concept.astk
       - run: node examples/kinetic-test.mjs
+  interoperability:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install only the public SDK
+        run: python -m pip install ./sdk/python
+      - name: Verify storage, migration and cross-runtime results
+        run: python -m unittest discover -s sdk/python/tests -v
+      - name: Check license boundaries
+        run: python tools/check_license_scope.py

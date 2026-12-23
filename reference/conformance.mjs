@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Azrazieliz
+// SPDX-License-Identifier: MIT
+
 import {runtime as R} from './runtime.mjs';
 function conformance(R){
  const report=[];function test(n,f){try{f();report.push({name:n,passed:true});}catch(e){report.push({name:n,passed:false,detail:String(e),code:e.code});}}

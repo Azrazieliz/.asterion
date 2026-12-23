@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asterion-format"
+version = "0.2.0.dev0"
+description = "Indexed Asterion packages, pinned computation and migration from v0.1"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.optional-dependencies]
+wasm = ["wasmtime==51.0.0"]
+
+[tool.setuptools]
+packages = ["asterion_format"]
