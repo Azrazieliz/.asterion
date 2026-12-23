@@ -1,22 +1,40 @@
-# Executable four-package fixture: kinetic aperture
+# Replay a four-package aperture
 
-This example tests the format rather than pretending to implement artistic intelligence. Its four *actual binary files* are committed under [kinetic/](kinetic/). A browser view and headless client invoke the same Asterion entrypoint. The geometry is not a prerecorded animation or an AI-generated image.
+At tick 0 the opening has a radius of 20. At tick 10 it reaches 60, then closes back to 20 at tick 20. The [viewer](kinetic-viewer.mjs) draws the polygons returned by `Aperture/frame`. Its clock selects a tick. The package computes the geometry.
 
-| Package | Authority |
-|---|---|
-| Aperture.asterion | Checked construction operators, representation descriptor, exact imports |
-| Mechanism.astk | Outer and inner octagonal geometry parameters |
-| Motion.astk | Independent deterministic phase operator |
-| Palette.asta | Flat material/color properties |
+| [Bundled package](kinetic/) | Role |
+| --- | --- |
+| `Aperture.asterion` | Declares the entrypoint, builds eight sectors and pins the other packages |
+| `Mechanism.astk` | Defines the inner and outer octagons |
+| `Motion.astk` | Computes the phase for a tick |
+| `Palette.asta` | Supplies the colors |
 
-At every integer tick 0–20, the executor calls Motion/phase, constructs eight annular sectors and an opening with integer coordinates, validates geometric bounds, and returns a renderer-independent frame and full receipt. The SVG viewer projects those polygons; its host clock merely chooses a tick. Identical tick, files and seed produce identical receipts. The exact shoelace area is tested for every tick, as is sector tiling and deterministic replay.
+## Inspect one frame
 
-## Run
+From the repository root with Node.js 20 or newer, run the following command.
+
 ```sh
-node examples/kinetic-test.mjs
-node reference/cli.mjs run examples/kinetic/Aperture.asterion Aperture/frame '{"tick":10}' examples/kinetic/Mechanism.astk examples/kinetic/Motion.astk examples/kinetic/Palette.asta
-python -m http.server 8000
+node reference/cli.mjs run examples/kinetic/Aperture.asterion Aperture/frame '{"tick":10}' \
+  examples/kinetic/Mechanism.astk examples/kinetic/Motion.astk examples/kinetic/Palette.asta
 ```
-Open http://localhost:8000/examples/kinetic.html and select Open bundled packages. Drag the slider or play/pause; inspect the exact dependency hashes and export a machine receipt. The local HTTP server is only for ES modules and binary files, not a cloud or AI dependency. The viewer is a narrow representation-profile implementation, not general Studio conformance. Its browser interaction still requires actual browser smoke testing; machine geometry and binary conformance are checked separately.
 
-The core remains a bounded declarative language with integer arithmetic; a general-purpose graphics system, runtime component ABI, advanced semantic compiler and artistic theory are future work. This fixture establishes reusable composition and machine/visual consistency, not sophisticated art.
+Look for `result.radius` equal to `60` and four entries in `dependencies`. Tick 21 is outside the operator's contract and returns `E_CONSTRAINT`.
+
+## Compare the browser receipt
+
+Start a local server from the same directory with Python 3.
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+1. Open [the viewer](http://127.0.0.1:8000/examples/kinetic.html) and select **Open bundled packages**.
+2. Drag the slider to tick 10. Check the radius and opening area against the CLI output.
+3. Select **Export machine receipt** to compare inputs, dependencies, trace and geometry. Keep playback paused for the comparison.
+4. Stop the local server with Ctrl+C.
+
+## Verify the fixture
+
+Run `node examples/kinetic-test.mjs`. It regenerates the expected packages in memory, compares them with the committed files and checks all 21 frames for exact area and tiling. It also checks phase symmetry, missing dependencies and replay with reordered inputs. Browser interaction is a separate manual check.
+
+The [reference runtime](../reference/runtime.mjs) is MIT-licensed. The example code and bundled packages are outside that [license grant](../LICENSE.md).

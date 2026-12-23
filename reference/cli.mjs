@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Azrazieliz
+// SPDX-License-Identifier: MIT
+
 import {readFileSync,writeFileSync} from 'node:fs';
 import {runtime as R} from './runtime.mjs';
 const [cmd,...args]=process.argv.slice(2);

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Azrazieliz
+// SPDX-License-Identifier: MIT
+
 // Asterion v0.1 reference kernel (ES2022, no dependencies)
 export function createRuntime(){
   const MAGIC=[65,83,84,69,82,73,79,78,0,1,0,0]; // ASTERION, format 0.1.0, flags 0

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Azrazieliz -->
+<!-- SPDX-License-Identifier: MIT -->
+
 # Asterion language and execution contract — v0.1
 
 The long-term language is semantic, formal, procedural, relational, evaluative, visual and evolutionary. The v0.1 canonical machine representation is a small, deliberately bounded JSON expression AST. A textual DSL, static type inference, dependent types, proof checking, spatial reasoning, constraint synthesis, and component compilation are planned; none is silently claimed by the reference.
