@@ -7,7 +7,15 @@
 
 A calculation can change when someone replaces its input file. Asterion lets the author declare exactly which version an operation depends on. A reader can inspect those dependencies before execution. A successful run returns a receipt with the inputs, result, seed, dependency identifiers and execution trace.
 
-This repository contains two MIT-licensed implementations and the [tests that compare them](sdk/python/tests/test_interop.py). You can build a package reader, embed the evaluator or migrate a collection without installing an Asterion application.
+## Why Asterion matters to the open-source ecosystem
+
+**How can a maintainer tell whether a new reader, a format migration or a dependency update changed a computation?** Asterion gives projects a shared way to answer that question. A maintainer can publish a small set of packages, the operation to run and the expected result. Another developer can reproduce the issue offline without the original application or access to its services.
+
+- **Build a compatible tool.** The [binary format](spec/FORMAT.md) and [expression language](spec/LANGUAGE.md) describe what to implement. The [JavaScript runtime](reference/runtime.mjs) and [Python SDK](sdk/python/README.md) give developers working code they can embed, inspect and adapt under the [MIT license](LICENSE.md).
+- **Catch a change in behavior.** Our [interoperability test](sdk/python/tests/test_interop.py) migrates four packages from a binary container to indexed SQLite snapshots, then compares every coordinate, color and area across 21 frames in JavaScript and Python. A new implementation can use the [same public fixtures](examples/KINETIC.md) as a compatibility target.
+- **Trace a regression.** The runtime rejects a replacement package when its digest differs from the declared dependency. Execution receipts record which versions ran, so maintainers can compare two runs and isolate what changed.
+
+The [four first-party integrations](#applications) show where these problems arise in practice. For example, the public Python SDK shares its storage, evaluation, type checking, migration and component code with [Asterion Nexus](https://github.com/Azrazieliz/AsterionNexus/tree/551974c525f3359d2decdac3d4bd2fd06e0e6929/vendor/asterion-format/asterion). Independent projects can reuse those five modules and the tests without adopting Nexus or its proprietary Executables.
 
 ## Try it in a minute
 
